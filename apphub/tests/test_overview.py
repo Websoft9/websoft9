@@ -21,11 +21,11 @@ from src.core.exception import CustomException
 from src.schemas.appResponse import AppResponse
 from src.schemas.coreServices import CoreServiceSummary
 from src.schemas.errorResponse import ErrorResponse
-from src.services.product_auth import PRODUCT_AUTH_COOKIE_NAME
 from src.schemas.overview import OverviewAppsSummary, OverviewTaskItem
 from src.services import overview_service
 from src.services.overview_service import OverviewService
 from src.services.overview_stream_cache import overview_stream_cache
+from src.services.product_auth import PRODUCT_AUTH_COOKIE_NAME
 
 
 def create_test_app() -> FastAPI:

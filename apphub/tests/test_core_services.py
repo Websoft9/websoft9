@@ -19,8 +19,8 @@ from src.core.exception import CustomException
 from src.schemas.coreServices import ServiceLogsQuery
 from src.schemas.errorResponse import ErrorResponse
 from src.services import core_services
-from src.services.product_auth import PRODUCT_AUTH_COOKIE_NAME
 from src.services.core_services import DEFAULT_SERVICE_DEFINITIONS, CoreServicesService, HealthProbeResult, ServiceDefinition
+from src.services.product_auth import PRODUCT_AUTH_COOKIE_NAME
 
 
 def create_test_app() -> FastAPI:

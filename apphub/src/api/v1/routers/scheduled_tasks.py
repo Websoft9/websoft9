@@ -39,9 +39,7 @@ def sync_scheduled_tasks(session_token: Optional[str] = Depends(get_product_sess
     status_code=202,
     responses={400: {"model": ErrorResponse}, 401: {"model": ErrorResponse}, 409: {"model": ErrorResponse}},
 )
-def enqueue_image_prewarm(
-    payload: ImagePrewarmRequest, session_token: Optional[str] = Depends(get_product_session_token)
-):
+def enqueue_image_prewarm(payload: ImagePrewarmRequest, session_token: Optional[str] = Depends(get_product_session_token)):
     service = _get_scheduled_task_service()
     task = service.enqueue_prewarm(session_token, payload.app_name, payload.version, refresh=payload.refresh)
     service.dispatch_prewarm()
@@ -72,9 +70,7 @@ def list_image_prewarm_records(
 
 
 @router.delete("/scheduled-tasks/prewarm/{task_id}/records/{run_id}", status_code=204)
-def delete_image_prewarm_record(
-    task_id: str, run_id: str, session_token: Optional[str] = Depends(get_product_session_token)
-):
+def delete_image_prewarm_record(task_id: str, run_id: str, session_token: Optional[str] = Depends(get_product_session_token)):
     _get_scheduled_task_service().delete_prewarm_record(session_token, task_id, run_id)
     return Response(status_code=204)
 
@@ -91,9 +87,7 @@ def retry_image_prewarm(task_id: str, session_token: Optional[str] = Depends(get
     "/scheduled-tasks/stream",
     responses={200: {"description": "Scheduled task stream established"}, 401: {"model": ErrorResponse}},
 )
-async def stream_scheduled_tasks(
-    request: Request, session_token: Optional[str] = Depends(get_product_session_token)
-):
+async def stream_scheduled_tasks(request: Request, session_token: Optional[str] = Depends(get_product_session_token)):
     async def event_generator():
         last_digest: Optional[str] = None
         while not await request.is_disconnected():
@@ -118,9 +112,7 @@ async def stream_scheduled_tasks(
     "/scheduled-tasks/hosts/{profile_id}/capability",
     responses={400: {"model": ErrorResponse}, 401: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
 )
-def check_scheduled_task_host_capability(
-    profile_id: str, session_token: Optional[str] = Depends(get_product_session_token)
-):
+def check_scheduled_task_host_capability(profile_id: str, session_token: Optional[str] = Depends(get_product_session_token)):
     return _get_scheduled_task_service().check_host_capability(session_token, profile_id)
 
 
@@ -185,9 +177,7 @@ def run_scheduled_task(task_id: str, session_token: Optional[str] = Depends(get_
 @router.post(
     "/scheduled-tasks/{task_id}/refresh-status", responses={401: {"model": ErrorResponse}, 404: {"model": ErrorResponse}}
 )
-def refresh_scheduled_task_status(
-    task_id: str, session_token: Optional[str] = Depends(get_product_session_token)
-):
+def refresh_scheduled_task_status(task_id: str, session_token: Optional[str] = Depends(get_product_session_token)):
     return _get_scheduled_task_service().refresh_status(session_token, task_id)
 
 

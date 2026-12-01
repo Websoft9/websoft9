@@ -207,9 +207,7 @@ def test_embedded_gateway_access_requires_authenticated_session(monkeypatch, tmp
 def _write_platform_gateway_config(target: Path, *, force_https: bool) -> Path:
     config_path = target / "config.ini"
     config_path.write_text(
-        "[platform_gateway]\n"
-        "https_enabled = true\n"
-        f"force_https = {'true' if force_https else 'false'}\n",
+        f"[platform_gateway]\nhttps_enabled = true\nforce_https = {'true' if force_https else 'false'}\n",
         encoding="utf-8",
     )
     return config_path

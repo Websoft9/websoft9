@@ -66,7 +66,7 @@ from src.services.local_app_store import (
     resolve_local_app_store_root,
 )
 from src.services.portainer_manager import PortainerManager
-from src.services.product_auth import get_product_session_token, ProductAuthService
+from src.services.product_auth import ProductAuthService, get_product_session_token
 from src.services.scheduled_tasks import ScheduledTaskService
 
 router = APIRouter()
@@ -82,9 +82,7 @@ router = APIRouter()
         503: {"model": ErrorResponse},
     },
 )
-def enqueue_app_image_prewarm(
-    payload: ImagePrewarmRequest, session_token: Optional[str] = Depends(get_product_session_token)
-):
+def enqueue_app_image_prewarm(payload: ImagePrewarmRequest, session_token: Optional[str] = Depends(get_product_session_token)):
     service = ScheduledTaskService()
     operator = service.auth_service._require_authenticated_operator(session_token)
     require_appstore_assets()

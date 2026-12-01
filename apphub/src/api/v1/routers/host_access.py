@@ -90,13 +90,13 @@ def _run_app_file_operation(session_id: str, handler, grant_targets=()):
     # (instead of blaming the platform account) keeps the client from treating a
     # permission problem as an expired session.
     reason = str(getattr(permission_error, 'details', '') or permission_error)
-    raise HTTPException(403, f'The connection account does not have permission for this file operation: {reason}') from permission_error
+    raise HTTPException(
+        403, f'The connection account does not have permission for this file operation: {reason}'
+    ) from permission_error
 
 
 @router.post('/host-access/app-files/sessions')
-def create_app_sftp_session(
-    payload: AppSftpSessionRequest, session_token: Optional[str] = Depends(get_product_session_token)
-):
+def create_app_sftp_session(payload: AppSftpSessionRequest, session_token: Optional[str] = Depends(get_product_session_token)):
     return _app_sftp_service.create(
         session_token, payload.app_id, payload.volume_id, payload.profile_id, use_platform=payload.use_platform
     )
@@ -313,9 +313,7 @@ def activate_host_access_profile(
         500: {"model": ErrorResponse},
     },
 )
-def test_saved_host_access_profile(
-    profile_id: str, session_token: Optional[str] = Depends(get_product_session_token)
-):
+def test_saved_host_access_profile(profile_id: str, session_token: Optional[str] = Depends(get_product_session_token)):
     return _get_host_access_service().test_saved_profile(session_token=session_token, profile_id=profile_id)
 
 
@@ -330,9 +328,7 @@ def test_saved_host_access_profile(
         500: {"model": ErrorResponse},
     },
 )
-def set_default_host_access_profile(
-    profile_id: str, session_token: Optional[str] = Depends(get_product_session_token)
-):
+def set_default_host_access_profile(profile_id: str, session_token: Optional[str] = Depends(get_product_session_token)):
     return _get_host_access_service().set_default_profile(session_token=session_token, profile_id=profile_id)
 
 
@@ -347,9 +343,7 @@ def set_default_host_access_profile(
         500: {"model": ErrorResponse},
     },
 )
-def delete_host_access_profile(
-    profile_id: str, session_token: Optional[str] = Depends(get_product_session_token)
-):
+def delete_host_access_profile(profile_id: str, session_token: Optional[str] = Depends(get_product_session_token)):
     service = _get_host_access_service()
     operator = service.auth_service._require_authenticated_operator(session_token)
     if profile_id == PLATFORM_ACCOUNT_PROFILE_ID:

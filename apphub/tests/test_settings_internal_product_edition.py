@@ -157,9 +157,7 @@ def test_internal_product_edition_allows_authenticated_operator_read(monkeypatch
         settings_router, "read_product_runtime_state", lambda: _runtime_state(edition_key="free", updated_by="system")
     )
 
-    response = client.get(
-        "/settings/internal/product-edition", cookies={PRODUCT_AUTH_COOKIE_NAME: "valid-session"}
-    )
+    response = client.get("/settings/internal/product-edition", cookies={PRODUCT_AUTH_COOKIE_NAME: "valid-session"})
 
     assert response.status_code == 200
     assert response.json()["edition_key"] == "free"

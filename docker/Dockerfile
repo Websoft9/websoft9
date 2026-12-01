@@ -27,10 +27,9 @@ RUN set -e; \
     export PIP_DISABLE_PIP_VERSION_CHECK=1; \
     if [ -n "$WEBSOFT9_PIP_INDEX_URL" ]; then export PIP_INDEX_URL="$WEBSOFT9_PIP_INDEX_URL"; fi; \
     if [ -n "$WEBSOFT9_PIP_TRUSTED_HOST" ]; then export PIP_TRUSTED_HOST="$WEBSOFT9_PIP_TRUSTED_HOST"; fi; \
-    mkdir -p /tmp/pip-cache; \
     for attempt in 1 2 3; do \
     python -m pip install \
-    --cache-dir /tmp/pip-cache \
+    --no-cache-dir \
     --retries 10 \
     --timeout 120 \
     --target /opt/websoft9-pydeps \
@@ -119,37 +118,8 @@ COPY --from=portainer-init-builder /build/init_portainer /usr/local/bin/init_por
 
 COPY version.json /websoft9/version.json
 COPY apphub /websoft9/apphub
-RUN python3 - <<'PY'
-import os
-import sys
-import json
-from pathlib import Path
-
-sys.path.insert(0, "/websoft9/apphub")
-
-from src.services.product_runtime_state import initialize_product_runtime_state, read_release_version_file
-
-version_path = Path("/websoft9/version.json")
-payload = read_release_version_file(version_path)
-
-version = (os.environ.get("WEBSOFT9_PRODUCT_VERSION") or str(payload.get("version") or "")).strip()
-appstore_channel = (os.environ.get("WEBSOFT9_APPSTORE_CHANNEL") or "release").strip().lower()
-channel = (os.environ.get("WEBSOFT9_PRODUCT_CHANNEL") or appstore_channel).strip().lower()
-
-if not version:
-    raise SystemExit("WEBSOFT9_PRODUCT_VERSION is required for product image builds")
-
-if appstore_channel not in {"release", "dev"}:
-    raise SystemExit(f"Unsupported WEBSOFT9_APPSTORE_CHANNEL: {appstore_channel}")
-if channel not in {"release", "dev"}:
-    raise SystemExit(f"Unsupported WEBSOFT9_PRODUCT_CHANNEL: {channel}")
-
-payload["version"] = version
-payload["channel"] = channel
-version_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-
-initialize_product_runtime_state()
-PY
+COPY docker/scripts/platform-stamp-image-version.py /websoft9/platform-stamp-image-version.py
+RUN PYTHONPATH=/websoft9/apphub python3 /websoft9/platform-stamp-image-version.py
 COPY --from=console-builder /build/console/dist /etc/websoft9/console
 # Runtime source of truth for the platform nginx zone definitions. The data
 # root is bind-mounted from the host at runtime, so the npm start scripts
