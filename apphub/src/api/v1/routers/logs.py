@@ -3,14 +3,14 @@ import hashlib
 import json
 from typing import Any, Optional
 
-from fastapi import APIRouter, Cookie, Query, Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse
 
 from src.core.logger import logger
 from src.schemas.errorResponse import ErrorResponse
 from src.schemas.runtimeLogs import RuntimeLogsQuery, RuntimeLogsResponse, RuntimeLogsSourcesResponse
-from src.services.product_auth import PRODUCT_AUTH_COOKIE_NAME
+from src.services.product_auth import get_product_session_token
 from src.services.runtime_logs import RuntimeLogsService
 
 router = APIRouter()
@@ -46,7 +46,7 @@ def _serialize_stream_snapshot(payload: dict[str, Any]) -> tuple[str, str]:
     responses={200: {"model": RuntimeLogsSourcesResponse}, 401: {"model": ErrorResponse}, 500: {"model": ErrorResponse}},
 )
 def list_runtime_log_sources(
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     return {"sources": _get_runtime_logs_service().list_sources(session_token=session_token)}
 
@@ -67,7 +67,7 @@ def get_runtime_logs(
     keyword: Optional[str] = Query(default=None, description="Case-insensitive keyword filter"),
     time_range: Optional[str] = Query(default=None, description="Time range filter: 15m, 1h, 6h, 24h"),
     limit: int = Query(default=200, ge=1, le=1000, description="Maximum number of matching recent lines to return"),
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     query = RuntimeLogsQuery(level=level, keyword=keyword, time_range=time_range, limit=limit)
     return _build_runtime_logs_response(session_token=session_token, query=query)
@@ -90,7 +90,7 @@ async def stream_runtime_logs(
     keyword: Optional[str] = Query(default=None, description="Case-insensitive keyword filter"),
     time_range: Optional[str] = Query(default=None, description="Time range filter: 15m, 1h, 6h, 24h"),
     limit: int = Query(default=200, ge=1, le=1000, description="Maximum number of matching recent lines to return"),
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     query = RuntimeLogsQuery(level=level, keyword=keyword, time_range=time_range, limit=limit)
 

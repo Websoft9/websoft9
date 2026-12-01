@@ -21,6 +21,7 @@ from src.core.exception import CustomException
 from src.schemas.appResponse import AppResponse
 from src.schemas.coreServices import CoreServiceSummary
 from src.schemas.errorResponse import ErrorResponse
+from src.services.product_auth import PRODUCT_AUTH_COOKIE_NAME
 from src.schemas.overview import OverviewAppsSummary, OverviewTaskItem
 from src.services import overview_service
 from src.services.overview_service import OverviewService
@@ -492,7 +493,7 @@ def test_overview_router_returns_normalized_payload():
     )
     overview_stream_cache._entries.clear()
 
-    response = client.get("/overview", cookies={"websoft9_operator_session": "valid-session"})
+    response = client.get("/overview", cookies={PRODUCT_AUTH_COOKIE_NAME: "valid-session"})
 
     assert response.status_code == 200
     payload = response.json()

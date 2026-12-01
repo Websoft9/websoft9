@@ -97,24 +97,42 @@ render_default_server() {
 server {
 EOF
 
+  # Port 9000 belongs to the stream{} layer in nginx.conf: it peeks at the first
+  # bytes of each connection and forwards TLS to 19001 and plaintext HTTP to
+  # 19002. Both listeners stay on loopback and carry the PROXY protocol header
+  # that restores the real client address in the http{} block.
   if [[ "$https_enabled" == "true" ]]; then
     cat >> "$gateway_root/default.conf" <<'EOF'
-  listen 9000 ssl default_server;
-  listen [::]:9000 ssl default_server;
-EOF
-  else
-    cat >> "$gateway_root/default.conf" <<'EOF'
-  listen 9000 default_server;
-  listen [::]:9000 default_server;
+  listen 127.0.0.1:19001 ssl default_server proxy_protocol;
 EOF
   fi
 
+  cat >> "$gateway_root/default.conf" <<'EOF'
+  listen 127.0.0.1:19002 default_server proxy_protocol;
+EOF
+
   printf '\n' >> "$gateway_root/default.conf"
+  # The public port is owned by the stream{} layer, so $server_port is an internal
+  # 19001/19002 here. Keep redirects relative instead of letting nginx rewrite them
+  # into absolute URLs that leak the internal port to the browser.
+  printf '  absolute_redirect off;\n' >> "$gateway_root/default.conf"
   if [[ -n "$bound_domain" ]]; then
     printf '  server_name %s;\n' "$bound_domain" >> "$gateway_root/default.conf"
   else
     cat >> "$gateway_root/default.conf" <<'EOF'
   server_name _;
+EOF
+  fi
+
+  if [[ "$force_https" == "true" ]]; then
+    cat >> "$gateway_root/default.conf" <<'EOF'
+
+  # force_https: push every plaintext request to TLS on the same port. Keep the
+  # host (including the published port) the browser actually used, because the
+  # host-side port is configurable and is not always 9000.
+  if ($scheme = http) {
+    return 308 https://$http_host$request_uri;
+  }
 EOF
   fi
 
@@ -141,7 +159,7 @@ EOF
     if ($request_uri = /w9gateway/healthz) {
       return 200 '{"status":"ok","service":"platform-gateway"}';
     }
-    return 308 https://$host:9000$request_uri;
+    return 308 https://$http_host$request_uri;
   }
 EOF
   fi

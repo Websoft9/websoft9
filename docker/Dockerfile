@@ -88,6 +88,7 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/*
 
 ARG WEBSOFT9_PRODUCT_VERSION=
+ARG WEBSOFT9_PRODUCT_CHANNEL=
 ARG WEBSOFT9_APPSTORE_CHANNEL=release
 
 COPY --from=npm-runtime /app /app
@@ -118,7 +119,7 @@ COPY --from=portainer-init-builder /build/init_portainer /usr/local/bin/init_por
 
 COPY version.json /websoft9/version.json
 COPY apphub /websoft9/apphub
-RUN WEBSOFT9_PRODUCT_VERSION="${WEBSOFT9_PRODUCT_VERSION}" WEBSOFT9_APPSTORE_CHANNEL="${WEBSOFT9_APPSTORE_CHANNEL}" python3 - <<'PY'
+RUN python3 - <<'PY'
 import os
 import sys
 import json
@@ -132,13 +133,16 @@ version_path = Path("/websoft9/version.json")
 payload = read_release_version_file(version_path)
 
 version = (os.environ.get("WEBSOFT9_PRODUCT_VERSION") or str(payload.get("version") or "")).strip()
-channel = (os.environ.get("WEBSOFT9_APPSTORE_CHANNEL") or str(payload.get("channel") or "release")).strip().lower()
+appstore_channel = (os.environ.get("WEBSOFT9_APPSTORE_CHANNEL") or "release").strip().lower()
+channel = (os.environ.get("WEBSOFT9_PRODUCT_CHANNEL") or appstore_channel).strip().lower()
 
 if not version:
     raise SystemExit("WEBSOFT9_PRODUCT_VERSION is required for product image builds")
 
+if appstore_channel not in {"release", "dev"}:
+    raise SystemExit(f"Unsupported WEBSOFT9_APPSTORE_CHANNEL: {appstore_channel}")
 if channel not in {"release", "dev"}:
-    raise SystemExit(f"Unsupported WEBSOFT9_APPSTORE_CHANNEL: {channel}")
+    raise SystemExit(f"Unsupported WEBSOFT9_PRODUCT_CHANNEL: {channel}")
 
 payload["version"] = version
 payload["channel"] = channel
@@ -187,11 +191,12 @@ RUN chmod 0644 /etc/cron.d/websoft9-maintenance
 # always fetches fresh remote data even when other build args are unchanged.
 ARG WEBSOFT9_CACHE_BUSTER
 
+ENV WEBSOFT9_RUNTIME_ASSET_CHANNEL=${WEBSOFT9_APPSTORE_CHANNEL}
+
 # Pre-populate app store assets during image build so every image includes a
 # usable Appstore baseline. Do not publish an image when this initial download
 # fails; runtime sync is only an update mechanism, not initialization.
 RUN WEBSOFT9_RUNTIME_ASSET_SYNC_MODE=build \
-    WEBSOFT9_RUNTIME_ASSET_CHANNEL="${WEBSOFT9_APPSTORE_CHANNEL}" \
     WEBSOFT9_APP_STORE_SYNC_STATE=/websoft9/appstore/image-state.json \
     python3 /websoft9/script/platform-sync-runtime-assets.py
 

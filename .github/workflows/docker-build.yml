@@ -26,7 +26,15 @@ on:
       appstore_channel:
         type: string
         default: release
-        description: App store channel stamped into image build metadata
+        description: App Store data channel for the image
+      product_channel:
+        type: string
+        default: ''
+        description: Platform upgrade channel (defaults to the App Store channel)
+      source_ref:
+        type: string
+        default: ''
+        description: Source commit to build (defaults to the triggering ref)
       no_cache:
         type: boolean
         default: false
@@ -55,6 +63,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref || github.sha }}
 
       - name: Read product version
         id: version
@@ -128,6 +138,7 @@ jobs:
           no-cache: ${{ inputs.no_cache }}
           build-args: |
             WEBSOFT9_PRODUCT_VERSION=${{ steps.version.outputs.semver }}
+            WEBSOFT9_PRODUCT_CHANNEL=${{ inputs.product_channel }}
             WEBSOFT9_APPSTORE_CHANNEL=${{ inputs.appstore_channel }}
             WEBSOFT9_CACHE_BUSTER=${{ github.run_id }}
           cache-from: type=gha

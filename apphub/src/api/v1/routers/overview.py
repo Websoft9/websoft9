@@ -2,7 +2,7 @@ import asyncio
 import json
 from typing import Optional
 
-from fastapi import APIRouter, Cookie, Query, Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 
 from src.core.logger import logger
@@ -10,7 +10,7 @@ from src.schemas.errorResponse import ErrorResponse
 from src.schemas.overview import OverviewResponse
 from src.services.overview_service import OverviewService
 from src.services.overview_stream_cache import overview_stream_cache
-from src.services.product_auth import PRODUCT_AUTH_COOKIE_NAME
+from src.services.product_auth import get_product_session_token
 
 router = APIRouter()
 _overview_service = OverviewService()
@@ -38,7 +38,7 @@ def get_overview(
     locale: Optional[str] = Query(
         default=None, description="Console language (zh/en); decides which App Store catalogue is counted"
     ),
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     return overview_stream_cache.get_overview(
         session_token=session_token,
@@ -62,7 +62,7 @@ async def stream_overview(
     locale: Optional[str] = Query(
         default=None, description="Console language (zh/en); decides which App Store catalogue is counted"
     ),
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     normalized_locale = _normalize_locale(locale)
 

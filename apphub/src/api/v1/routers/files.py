@@ -1,7 +1,7 @@
 import base64
 from typing import Optional
 
-from fastapi import APIRouter, Body, Cookie, Query
+from fastapi import APIRouter, Body, Depends, Query
 from fastapi.responses import Response
 
 from src.core.exception import CustomException
@@ -23,7 +23,7 @@ from src.schemas.fileManager import (
     FileManagerWriteTextRequest,
 )
 from src.services.file_manager import FileManagerService
-from src.services.product_auth import PRODUCT_AUTH_COOKIE_NAME
+from src.services.product_auth import get_product_session_token
 
 router = APIRouter()
 _file_manager_service = FileManagerService()
@@ -40,7 +40,7 @@ def _get_file_manager_service() -> FileManagerService:
     responses={200: {"model": FileManagerVolumesResponse}, 401: {"model": ErrorResponse}, 500: {"model": ErrorResponse}},
 )
 def list_file_manager_volumes(
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     return {"volumes": _get_file_manager_service().list_volumes(session_token=session_token)}
 
@@ -60,7 +60,7 @@ def list_file_manager_volumes(
 def list_file_manager_tree(
     volume_id: str = Query(..., description="Docker volume name"),
     path: str = Query("/", description="Relative path inside the selected volume"),
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     return _get_file_manager_service().list_directory(session_token=session_token, volume_id=volume_id, relative_path=path)
 
@@ -80,7 +80,7 @@ def list_file_manager_tree(
 def read_file_manager_metadata(
     volume_id: str = Query(..., description="Docker volume name"),
     path: str = Query("/", description="Relative path inside the selected volume"),
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     return _get_file_manager_service().get_metadata(session_token=session_token, volume_id=volume_id, relative_path=path)
 
@@ -92,7 +92,7 @@ def read_file_manager_metadata(
     responses={200: {"model": FileManagerDirectoryResponse}, 401: {"model": ErrorResponse}, 500: {"model": ErrorResponse}},
 )
 def list_file_manager_root_tree(
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     return _get_file_manager_service().get_root_directory(session_token=session_token)
 
@@ -104,7 +104,7 @@ def list_file_manager_root_tree(
     responses={200: {"model": FileManagerMetadataResponse}, 401: {"model": ErrorResponse}, 500: {"model": ErrorResponse}},
 )
 def read_file_manager_root_metadata(
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     return _get_file_manager_service().get_root_metadata(session_token=session_token)
 
@@ -124,7 +124,7 @@ def read_file_manager_root_metadata(
 def read_file_manager_text_content(
     volume_id: str = Query(..., description="Docker volume name"),
     path: str = Query(..., description="Relative file path inside the selected volume"),
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     return _get_file_manager_service().read_text_file(session_token=session_token, volume_id=volume_id, relative_path=path)
 
@@ -143,7 +143,7 @@ def read_file_manager_text_content(
 )
 def save_file_manager_text_content(
     payload: FileManagerWriteTextRequest,
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     return _get_file_manager_service().write_text_file(
         session_token=session_token,
@@ -167,7 +167,7 @@ def save_file_manager_text_content(
 )
 def create_file_manager_folder(
     payload: FileManagerCreateFolderRequest,
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     return _get_file_manager_service().create_directory(
         session_token=session_token,
@@ -191,7 +191,7 @@ def create_file_manager_folder(
 )
 def create_file_manager_item(
     payload: FileManagerCreateFileRequest,
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     return _get_file_manager_service().create_empty_file(
         session_token=session_token,
@@ -215,7 +215,7 @@ def create_file_manager_item(
 )
 def rename_file_manager_item(
     payload: FileManagerRenameRequest,
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     return _get_file_manager_service().rename_path(
         session_token=session_token,
@@ -239,7 +239,7 @@ def rename_file_manager_item(
 )
 def copy_file_manager_item(
     payload: FileManagerCopyItemRequest,
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     return _get_file_manager_service().copy_path(
         session_token=session_token,
@@ -263,7 +263,7 @@ def copy_file_manager_item(
 )
 def move_file_manager_item(
     payload: FileManagerCopyItemRequest,
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     return _get_file_manager_service().move_path(
         session_token=session_token,
@@ -287,7 +287,7 @@ def move_file_manager_item(
 )
 def update_file_manager_item_attributes(
     payload: FileManagerUpdateAttributesRequest,
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     return _get_file_manager_service().update_attributes(
         session_token=session_token,
@@ -310,7 +310,7 @@ def update_file_manager_item_attributes(
 )
 def delete_file_manager_item(
     payload: FileManagerDeleteRequest = Body(...),
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     return _get_file_manager_service().delete_path(
         session_token=session_token,
@@ -333,7 +333,7 @@ def delete_file_manager_item(
 )
 def upload_file_manager_item(
     payload: FileManagerUploadRequest,
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     try:
         file_payload = base64.b64decode(payload.content_base64.encode("utf-8"), validate=True)
@@ -365,7 +365,7 @@ def upload_file_manager_item(
 def download_file_manager_item(
     volume_id: str = Query(..., description="Docker volume name"),
     path: str = Query(..., description="Relative file path inside the selected volume"),
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     file_name, payload = _get_file_manager_service().download_file(
         session_token=session_token,

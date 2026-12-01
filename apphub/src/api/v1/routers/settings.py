@@ -3,7 +3,7 @@ import os
 import re
 from typing import Optional
 
-from fastapi import APIRouter, BackgroundTasks, Cookie, Path, Query, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, Path, Query, Request, Response
 
 from src.core.exception import CustomException
 from src.core.logger import logger
@@ -24,7 +24,12 @@ from src.schemas.settingsSummary import SettingsSummaryResponse
 from src.services import upgrade_manager
 from src.services.docker_mirror_store import validate_mirror_url
 from src.services.mirror_registry import Accelerator, MirrorRegistry, read_region
-from src.services.product_auth import PRODUCT_AUTH_COOKIE_NAME, ProductAuthService
+from src.services.product_auth import (
+    ProductAuthService,
+    get_product_session_cookie_name,
+    get_product_session_token,
+    is_secure_product_request,
+)
 from src.services.product_runtime_state import read_product_runtime_state, read_release_channel, read_release_version
 from src.services.release_checker import ARTIFACT_BASE_URL, ReleaseVersionChecker
 from src.services.settings_manager import SettingsManager
@@ -183,7 +188,7 @@ def apply_platform_gateway_settings(
     manager = SettingsManager()
     was_https_enabled = manager._is_platform_https_enabled()
     will_enable_https = manager._parse_bool(payload.https_enabled)
-    request_is_https = (request.headers.get("x-forwarded-proto") or request.url.scheme) == "https"
+    request_is_https = is_secure_product_request(request)
 
     result = manager.write_platform_gateway_settings(
         bound_domain=payload.bound_domain,
@@ -196,7 +201,7 @@ def apply_platform_gateway_settings(
 
     if was_https_enabled and not will_enable_https and request_is_https:
         response.delete_cookie(
-            key=PRODUCT_AUTH_COOKIE_NAME,
+            key=get_product_session_cookie_name(request),
             path="/",
             samesite="lax",
             secure=True,
@@ -279,7 +284,7 @@ def get_upgrade_status():
 def get_upgrade_log(
     run_id: str = Query(..., description="Upgrade run id reported by the status endpoint"),
     tail: int = Query(200, ge=1, le=1000, description="Number of trailing lines to return"),
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     # A log can name internal paths and image digests, so it stays behind the operator session.
     ProductAuthService()._require_authenticated_operator(session_token)
@@ -298,7 +303,7 @@ def get_upgrade_log(
     },
 )
 def check_upgrade(
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     ProductAuthService()._require_authenticated_operator(session_token)
     return _upgrade_status_payload(refresh_latest=True)
@@ -343,7 +348,7 @@ def dispatch_prepare(request: Request):
     },
 )
 def prepare_upgrade(
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     ProductAuthService()._require_authenticated_operator(session_token)
     return UpgradeManager().start_prepare()
@@ -362,7 +367,7 @@ def prepare_upgrade(
     },
 )
 def apply_upgrade(
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     ProductAuthService()._require_authenticated_operator(session_token)
     return UpgradeManager().apply()
@@ -382,7 +387,7 @@ def apply_upgrade(
     },
 )
 def retry_upgrade(
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     ProductAuthService()._require_authenticated_operator(session_token)
     return UpgradeManager().retry()
@@ -399,7 +404,7 @@ def retry_upgrade(
     },
 )
 def get_internal_product_edition_state(
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     auth_service = ProductAuthService()
     auth_service._require_authenticated_operator(session_token)
@@ -522,7 +527,7 @@ def _require_system_admin_for_smtp(session_token: Optional[str]) -> None:
     responses={200: {"model": dict}, 401: {"model": ErrorResponse}, 403: {"model": ErrorResponse}},
 )
 def get_smtp_settings(
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     _require_system_admin_for_smtp(session_token)
     return SmtpService().get_masked_settings()
@@ -541,7 +546,7 @@ def get_smtp_settings(
 )
 def put_smtp_settings(
     payload: SmtpSettingsPayload,
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     _require_system_admin_for_smtp(session_token)
     return SmtpService().save_settings(
@@ -570,7 +575,7 @@ def put_smtp_settings(
 )
 def test_smtp_settings(
     payload: SmtpTestEmailRequest,
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     _require_system_admin_for_smtp(session_token)
     return SmtpService().send_test_email(

@@ -1,10 +1,11 @@
-import { Alert, Box, Button, CircularProgress, IconButton, LinearProgress, Paper, Stack, SvgIcon, Tooltip, Typography } from '@mui/material'
+import { Alert, Box, Button, CircularProgress, LinearProgress, Paper, Stack, SvgIcon, Typography } from '@mui/material'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { SurfaceStateCard, SurfaceStatusBadge } from '../../shared/design-system/standard-surfaces'
 import { PageDescriptionHeader } from '../../shared/design-system/page-description-header'
+import { PageHeaderActionButton, PageHeaderActionGroup } from '../../shared/design-system/page-header-actions'
 import { useAppColorMode } from '../../app/providers/color-mode'
 import { useConnectionUnavailable } from '../../shared/connection/connection-provider'
 import { isPlatformUnavailableError } from '../../shared/lib/api-error'
@@ -221,22 +222,18 @@ export function OverviewPage() {
                     description={t('overviewPage.description')}
                     descriptionColor={colorMode === 'dark' ? '#94a3b8' : '#64748b'}
                     actions={(
-                        <Tooltip title={isManualRefreshing ? t('overviewPage.actions.refreshing') : t('overviewPage.actions.refresh')}>
-                            <span>
-                                <IconButton
-                                    color="inherit"
-                                    onClick={() => {
-                                        void handleManualRefresh()
-                                    }}
-                                    size="small"
-                                    disabled={isManualRefreshing}
-                                    className="app-shell-page-action"
-                                    title={isManualRefreshing ? t('overviewPage.actions.refreshing') : t('overviewPage.actions.refresh')}
-                                >
-                                    {isManualRefreshing ? <CircularProgress size={14} color="inherit" /> : <RefreshIcon />}
-                                </IconButton>
-                            </span>
-                        </Tooltip>
+                        <PageHeaderActionGroup>
+                            <PageHeaderActionButton
+                                darkMode={isDarkMode}
+                                disabled={isManualRefreshing}
+                                label={isManualRefreshing ? t('overviewPage.actions.refreshing') : t('overviewPage.actions.refresh')}
+                                onClick={() => {
+                                    void handleManualRefresh()
+                                }}
+                            >
+                                {isManualRefreshing ? <CircularProgress size={16} color="inherit" /> : <RefreshIcon />}
+                            </PageHeaderActionButton>
+                        </PageHeaderActionGroup>
                     )}
                 />
 

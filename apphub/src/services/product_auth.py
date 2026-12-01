@@ -14,6 +14,8 @@ from pathlib import Path
 from typing import Any, Iterator, Optional, Tuple
 from urllib.parse import urlparse
 
+from starlette.requests import HTTPConnection
+
 from src.core.config import ConfigManager
 from src.core.exception import CustomException
 from src.core.logger import logger
@@ -38,11 +40,28 @@ def _resolve_product_auth_cookie_name() -> str:
     return base_name
 
 
-PRODUCT_AUTH_COOKIE_NAME = _resolve_product_auth_cookie_name()
+_PRODUCT_AUTH_COOKIE_BASE = _resolve_product_auth_cookie_name()
+PRODUCT_AUTH_COOKIE_NAME = f"{_PRODUCT_AUTH_COOKIE_BASE}_http"
+PRODUCT_AUTH_HTTPS_COOKIE_NAME = f"__Host-{_PRODUCT_AUTH_COOKIE_BASE}_https"
 SESSION_TTL_HOURS = int(os.getenv("WEBSOFT9_SESSION_TTL_HOURS", "24"))
 PASSWORD_HASH_ITERATIONS = 310_000
 DOCKER_BOOTSTRAP_ACTOR = "docker-bootstrap"
 PENDING_MIGRATED_FAVORITES_KEY = "migrated_favorite_apps_pending"
+
+
+def is_secure_product_request(connection: HTTPConnection) -> bool:
+    scheme = connection.headers.get("x-forwarded-proto") or connection.url.scheme
+    return scheme in {"https", "wss"}
+
+
+def get_product_session_cookie_name(connection: HTTPConnection) -> str:
+    if is_secure_product_request(connection):
+        return PRODUCT_AUTH_HTTPS_COOKIE_NAME
+    return PRODUCT_AUTH_COOKIE_NAME
+
+
+def get_product_session_token(connection: HTTPConnection) -> Optional[str]:
+    return connection.cookies.get(get_product_session_cookie_name(connection))
 
 
 class ProductAuthService:

@@ -5,6 +5,16 @@ All notable changes to Websoft9 are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.4.6] - 2026-12-01
+
+### Changed
+- New installations support both HTTP and HTTPS on the same console port when accessed by IP. HTTPS for a bound domain remains opt-in.
+- Standardized action buttons across Overview, My Apps, and App Store.
+- Switched Websoft9 to AGPL-3.0.
+
+### Fixed
+- Separated HTTP and HTTPS login cookies and restored `Secure` protection for HTTPS. Sign in again after upgrading.
+
 ## [2.4.5] - 2026-11-13
 
 ### Added

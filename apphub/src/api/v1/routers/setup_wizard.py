@@ -1,6 +1,6 @@
 from typing import Optional
 
-from fastapi import APIRouter, Cookie, Query
+from fastapi import APIRouter, Depends, Query
 
 from src.schemas.errorResponse import ErrorResponse
 from src.schemas.setupWizard import (
@@ -12,7 +12,7 @@ from src.schemas.setupWizard import (
     SetupWizardPlatformInitCompleteResponse,
     SetupWizardStateResponse,
 )
-from src.services.product_auth import PRODUCT_AUTH_COOKIE_NAME
+from src.services.product_auth import get_product_session_token
 from src.services.setup_wizard import SetupWizardService
 
 router = APIRouter()
@@ -24,7 +24,7 @@ router = APIRouter()
     responses={200: {"model": SetupWizardStateResponse}, 400: {"model": ErrorResponse}, 500: {"model": ErrorResponse}},
 )
 def get_setup_wizard_state(
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     service = SetupWizardService()
     service.require_enabled()
@@ -59,7 +59,7 @@ def get_setup_wizard_app(
     },
 )
 def complete_platform_initialization(
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     service = SetupWizardService()
     service.require_enabled()
@@ -79,7 +79,7 @@ def complete_platform_initialization(
 def install_marketplace_app(
     payload: SetupWizardInstallRequest,
     endpointId: int = Query(None, description="Endpoint ID to install app on, if not set install on the local endpoint"),
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     service = SetupWizardService()
     service.require_enabled()
@@ -108,7 +108,7 @@ def get_marketplace_app_install_status(tracking_id: str):
     },
 )
 def complete_setup_wizard(
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     service = SetupWizardService()
     service.require_enabled()
