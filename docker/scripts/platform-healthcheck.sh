@@ -27,7 +27,9 @@ esac
 portainer_marker="${WEBSOFT9_PORTAINER_BOOTSTRAP_MARKER:-$portainer_default_marker}"
 npm_marker="${WEBSOFT9_NPM_BOOTSTRAP_MARKER:-$npm_default_marker}"
 npm_cert_marker="${WEBSOFT9_NPM_CERT_MARKER:-$npm_default_cert_marker}"
-apphub_config_path="${WEBSOFT9_APPHUB_CONFIG_PATH:-/websoft9/apphub/src/config/config.ini}"
+custom_root="${WEBSOFT9_CUSTOM_ROOT:-$data_root/config}"
+apphub_config_dir="${WEBSOFT9_APPHUB_CONFIG_DIR:-$custom_root/apphub}"
+apphub_config_path="${WEBSOFT9_APPHUB_CONFIG_PATH:-$apphub_config_dir/config.ini}"
 
 platform_gateway_health_url() {
   python3 - "$apphub_config_path" <<'PY'
