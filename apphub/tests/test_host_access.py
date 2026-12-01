@@ -934,6 +934,8 @@ async def test_terminal_websocket_refresh_does_not_report_pty_exit(monkeypatch, 
         accept=accept,
         send_text=send_text,
         receive_text=receive_text,
+        headers={},
+        url=SimpleNamespace(scheme="wss"),
         cookies={},
         query_params={'session_id': 'refresh-session'},
     )

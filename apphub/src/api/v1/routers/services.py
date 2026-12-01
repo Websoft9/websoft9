@@ -3,7 +3,7 @@ import hashlib
 import json
 from typing import Any, Optional
 
-from fastapi import APIRouter, Cookie, Path, Query, Request
+from fastapi import APIRouter, Depends, Path, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import StreamingResponse
 
@@ -11,7 +11,7 @@ from src.core.logger import logger
 from src.schemas.coreServices import CoreServicesInventoryResponse, ServiceLogsQuery, ServiceLogsResponse
 from src.schemas.errorResponse import ErrorResponse
 from src.services.core_services import CoreServicesService
-from src.services.product_auth import PRODUCT_AUTH_COOKIE_NAME
+from src.services.product_auth import get_product_session_token
 
 router = APIRouter()
 _core_services_service = CoreServicesService()
@@ -40,7 +40,7 @@ def _serialize_stream_snapshot(payload: dict[str, Any]) -> tuple[str, str]:
     responses={200: {"model": CoreServicesInventoryResponse}, 401: {"model": ErrorResponse}, 500: {"model": ErrorResponse}},
 )
 def list_core_services(
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     return CoreServicesInventoryResponse(services=_get_core_services_service().list_services(session_token=session_token))
 
@@ -63,7 +63,7 @@ def get_service_logs(
     level: Optional[str] = Query(default=None, description="Optional log level filter: info, warning, error, fatal"),
     time_range: str = Query(default="all", description="Optional time range filter: all, 15m, 1h, 6h, 24h, 7d"),
     limit: int = Query(default=200, ge=1, le=20000, description="Maximum number of matching recent lines to return"),
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     query = ServiceLogsQuery(keyword=keyword, level=level, time_range=time_range, limit=limit)
     return _build_service_logs_response(session_token=session_token, service_key=service_key, query=query)
@@ -88,7 +88,7 @@ async def stream_service_logs(
     level: Optional[str] = Query(default=None, description="Optional log level filter: info, warning, error, fatal"),
     time_range: str = Query(default="all", description="Optional time range filter: all, 15m, 1h, 6h, 24h, 7d"),
     limit: int = Query(default=200, ge=1, le=20000, description="Maximum number of matching recent lines to return"),
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     query = ServiceLogsQuery(keyword=keyword, level=level, time_range=time_range, limit=limit)
 

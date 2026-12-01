@@ -3,7 +3,7 @@ import hashlib
 import json
 from typing import Optional
 
-from fastapi import APIRouter, Cookie, Query, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import StreamingResponse
 
 from src.schemas.errorResponse import ErrorResponse
@@ -13,7 +13,7 @@ from src.schemas.scheduledTasks import (
     ScheduledTaskWriteRequest,
     SystemTaskScheduleRequest,
 )
-from src.services.product_auth import PRODUCT_AUTH_COOKIE_NAME
+from src.services.product_auth import get_product_session_token
 from src.services.scheduled_tasks import ScheduledTaskService
 
 router = APIRouter()
@@ -25,12 +25,12 @@ def _get_scheduled_task_service() -> ScheduledTaskService:
 
 
 @router.get("/scheduled-tasks", responses={200: {"model": dict}, 401: {"model": ErrorResponse}})
-def list_scheduled_tasks(session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME)):
+def list_scheduled_tasks(session_token: Optional[str] = Depends(get_product_session_token)):
     return _get_scheduled_task_service().list_tasks(session_token)
 
 
 @router.post("/scheduled-tasks/sync", status_code=202, responses={401: {"model": ErrorResponse}})
-def sync_scheduled_tasks(session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME)):
+def sync_scheduled_tasks(session_token: Optional[str] = Depends(get_product_session_token)):
     return _get_scheduled_task_service().start_sync(session_token)
 
 
@@ -39,9 +39,7 @@ def sync_scheduled_tasks(session_token: Optional[str] = Cookie(default=None, ali
     status_code=202,
     responses={400: {"model": ErrorResponse}, 401: {"model": ErrorResponse}, 409: {"model": ErrorResponse}},
 )
-def enqueue_image_prewarm(
-    payload: ImagePrewarmRequest, session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME)
-):
+def enqueue_image_prewarm(payload: ImagePrewarmRequest, session_token: Optional[str] = Depends(get_product_session_token)):
     service = _get_scheduled_task_service()
     task = service.enqueue_prewarm(session_token, payload.app_name, payload.version, refresh=payload.refresh)
     service.dispatch_prewarm()
@@ -55,7 +53,7 @@ def enqueue_image_prewarm(
     status_code=204,
     responses={401: {"model": ErrorResponse}, 404: {"model": ErrorResponse}},
 )
-def cancel_image_prewarm(task_id: str, session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME)):
+def cancel_image_prewarm(task_id: str, session_token: Optional[str] = Depends(get_product_session_token)):
     _get_scheduled_task_service().cancel_prewarm(session_token, task_id)
     return Response(status_code=204)
 
@@ -66,15 +64,13 @@ def list_image_prewarm_records(
     limit: int = Query(default=20, ge=1, le=100),
     search: str = Query(default="", max_length=128),
     status: str = Query(default="all", pattern="^(all|queued|running|success|failed|cancelled|skipped)$"),
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     return _get_scheduled_task_service().list_prewarm_records(session_token, offset, limit, search, status)
 
 
 @router.delete("/scheduled-tasks/prewarm/{task_id}/records/{run_id}", status_code=204)
-def delete_image_prewarm_record(
-    task_id: str, run_id: str, session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME)
-):
+def delete_image_prewarm_record(task_id: str, run_id: str, session_token: Optional[str] = Depends(get_product_session_token)):
     _get_scheduled_task_service().delete_prewarm_record(session_token, task_id, run_id)
     return Response(status_code=204)
 
@@ -83,7 +79,7 @@ def delete_image_prewarm_record(
     "/scheduled-tasks/prewarm/{task_id}/retry",
     responses={401: {"model": ErrorResponse}, 404: {"model": ErrorResponse}, 409: {"model": ErrorResponse}},
 )
-def retry_image_prewarm(task_id: str, session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME)):
+def retry_image_prewarm(task_id: str, session_token: Optional[str] = Depends(get_product_session_token)):
     return _get_scheduled_task_service().retry_prewarm(session_token, task_id)
 
 
@@ -91,9 +87,7 @@ def retry_image_prewarm(task_id: str, session_token: Optional[str] = Cookie(defa
     "/scheduled-tasks/stream",
     responses={200: {"description": "Scheduled task stream established"}, 401: {"model": ErrorResponse}},
 )
-async def stream_scheduled_tasks(
-    request: Request, session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME)
-):
+async def stream_scheduled_tasks(request: Request, session_token: Optional[str] = Depends(get_product_session_token)):
     async def event_generator():
         last_digest: Optional[str] = None
         while not await request.is_disconnected():
@@ -118,9 +112,7 @@ async def stream_scheduled_tasks(
     "/scheduled-tasks/hosts/{profile_id}/capability",
     responses={400: {"model": ErrorResponse}, 401: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
 )
-def check_scheduled_task_host_capability(
-    profile_id: str, session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME)
-):
+def check_scheduled_task_host_capability(profile_id: str, session_token: Optional[str] = Depends(get_product_session_token)):
     return _get_scheduled_task_service().check_host_capability(session_token, profile_id)
 
 
@@ -130,7 +122,7 @@ def check_scheduled_task_host_capability(
     responses={400: {"model": ErrorResponse}, 401: {"model": ErrorResponse}, 409: {"model": ErrorResponse}},
 )
 def create_scheduled_task(
-    payload: ScheduledTaskWriteRequest, session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME)
+    payload: ScheduledTaskWriteRequest, session_token: Optional[str] = Depends(get_product_session_token)
 ):
     return _get_scheduled_task_service().create_task(session_token, payload.model_dump())
 
@@ -142,7 +134,7 @@ def create_scheduled_task(
 def update_scheduled_task(
     task_id: str,
     payload: ScheduledTaskWriteRequest,
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     return _get_scheduled_task_service().update_task(session_token, task_id, payload.model_dump())
 
@@ -151,7 +143,7 @@ def update_scheduled_task(
 def toggle_scheduled_task(
     task_id: str,
     payload: ScheduledTaskToggleRequest,
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     return _get_scheduled_task_service().toggle_task(session_token, task_id, payload.enabled)
 
@@ -160,7 +152,7 @@ def toggle_scheduled_task(
 def update_system_task_schedule(
     task_id: str,
     payload: SystemTaskScheduleRequest,
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     return _get_scheduled_task_service().update_system_schedule(session_token, task_id, payload.schedule)
 
@@ -168,7 +160,7 @@ def update_system_task_schedule(
 @router.delete(
     "/scheduled-tasks/{task_id}", status_code=204, responses={401: {"model": ErrorResponse}, 404: {"model": ErrorResponse}}
 )
-def delete_scheduled_task(task_id: str, session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME)):
+def delete_scheduled_task(task_id: str, session_token: Optional[str] = Depends(get_product_session_token)):
     _get_scheduled_task_service().delete_task(session_token, task_id)
     return Response(status_code=204)
 
@@ -178,16 +170,14 @@ def delete_scheduled_task(task_id: str, session_token: Optional[str] = Cookie(de
     status_code=202,
     responses={401: {"model": ErrorResponse}, 404: {"model": ErrorResponse}, 503: {"model": ErrorResponse}},
 )
-def run_scheduled_task(task_id: str, session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME)):
+def run_scheduled_task(task_id: str, session_token: Optional[str] = Depends(get_product_session_token)):
     return _get_scheduled_task_service().run_task(session_token, task_id)
 
 
 @router.post(
     "/scheduled-tasks/{task_id}/refresh-status", responses={401: {"model": ErrorResponse}, 404: {"model": ErrorResponse}}
 )
-def refresh_scheduled_task_status(
-    task_id: str, session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME)
-):
+def refresh_scheduled_task_status(task_id: str, session_token: Optional[str] = Depends(get_product_session_token)):
     return _get_scheduled_task_service().refresh_status(session_token, task_id)
 
 
@@ -196,7 +186,7 @@ def list_scheduled_task_runs(
     task_id: str,
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=20, ge=1, le=100),
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     return _get_scheduled_task_service().list_runs(session_token, task_id, offset, limit)
 
@@ -208,7 +198,7 @@ def get_scheduled_task_run_log(
     task_id: str,
     run_id: str,
     before: Optional[int] = Query(default=None, ge=0),
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     return _get_scheduled_task_service().get_run_log(session_token, task_id, run_id, before)
 
@@ -218,7 +208,7 @@ def get_scheduled_task_run_log(
     responses={401: {"model": ErrorResponse}, 404: {"model": ErrorResponse}},
 )
 def download_scheduled_task_run_log(
-    task_id: str, run_id: str, session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME)
+    task_id: str, run_id: str, session_token: Optional[str] = Depends(get_product_session_token)
 ):
     content = _get_scheduled_task_service().download_run_log(session_token, task_id, run_id)
     filename = f"scheduled-task-{task_id}-{run_id}.log"

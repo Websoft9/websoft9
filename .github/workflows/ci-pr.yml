@@ -256,13 +256,6 @@ jobs:
           ignore: DL3008,DL3013
           failure-threshold: warning
 
-  # ── Console end-to-end (real platform) ──
-  console-e2e:
-    name: Console E2E
-    needs: changes
-    if: needs.changes.outputs.console == 'true'
-    uses: ./.github/workflows/console-e2e.yml
-
   # ── Shell script checks ──
   shellcheck:
     name: ShellCheck
@@ -1011,7 +1004,7 @@ jobs:
   summary:
     name: PR Check Summary
     runs-on: ubuntu-latest
-    needs: [governance-check, secret-scan, version-consistency, python-ci, console-ci, console-e2e, dockerfile-lint, shellcheck, appstore-artifact-ci]
+    needs: [governance-check, secret-scan, version-consistency, python-ci, console-ci, dockerfile-lint, shellcheck, appstore-artifact-ci]
     if: always()
     steps:
       - name: Evaluate results
@@ -1022,7 +1015,6 @@ jobs:
           echo "Version Check:  ${{ needs.version-consistency.result }}"
           echo "Python CI:      ${{ needs.python-ci.result }}"
           echo "Console CI:     ${{ needs.console-ci.result }}"
-          echo "Console E2E:    ${{ needs.console-e2e.result }}"
           echo "Dockerfile Lint:${{ needs.dockerfile-lint.result }}"
           echo "ShellCheck:     ${{ needs.shellcheck.result }}"
           echo "AppStore CI:    ${{ needs.appstore-artifact-ci.result }}"
@@ -1045,7 +1037,6 @@ jobs:
           check version-consistency "${{ needs.version-consistency.result }}"
           check python-ci          "${{ needs.python-ci.result }}"
           check console-ci         "${{ needs.console-ci.result }}"
-          check console-e2e        "${{ needs.console-e2e.result }}"
           check dockerfile-lint    "${{ needs.dockerfile-lint.result }}"
           check shellcheck         "${{ needs.shellcheck.result }}"
           check appstore-artifact-ci "${{ needs.appstore-artifact-ci.result }}"

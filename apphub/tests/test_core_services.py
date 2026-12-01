@@ -20,6 +20,7 @@ from src.schemas.coreServices import ServiceLogsQuery
 from src.schemas.errorResponse import ErrorResponse
 from src.services import core_services
 from src.services.core_services import DEFAULT_SERVICE_DEFINITIONS, CoreServicesService, HealthProbeResult, ServiceDefinition
+from src.services.product_auth import PRODUCT_AUTH_COOKIE_NAME
 
 
 def create_test_app() -> FastAPI:
@@ -492,7 +493,7 @@ def test_core_services_router_returns_inventory_payload(tmp_path: Path):
         now_provider=lambda: datetime(2026, 5, 6, 8, 50, tzinfo=timezone.utc),
     )
 
-    response = client.get("/services", cookies={"websoft9_operator_session": "valid-session"})
+    response = client.get("/services", cookies={PRODUCT_AUTH_COOKIE_NAME: "valid-session"})
 
     assert response.status_code == 200
     payload = response.json()

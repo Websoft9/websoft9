@@ -7,7 +7,7 @@ from collections.abc import Callable
 from io import BytesIO
 from typing import Any, Optional
 
-from fastapi import APIRouter, Body, Cookie, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ValidationError
 from uvicorn.protocols.utils import ClientDisconnected
@@ -38,7 +38,7 @@ from src.schemas.hostAccess import (
 )
 from src.services.app_sftp import AppSftpService
 from src.services.host_access import HostAccessService
-from src.services.product_auth import PRODUCT_AUTH_COOKIE_NAME
+from src.services.product_auth import get_product_session_token
 from src.services.sftp_path_authorization import PLATFORM_ACCOUNT_PROFILE_ID
 
 router = APIRouter()
@@ -90,25 +90,25 @@ def _run_app_file_operation(session_id: str, handler, grant_targets=()):
     # (instead of blaming the platform account) keeps the client from treating a
     # permission problem as an expired session.
     reason = str(getattr(permission_error, 'details', '') or permission_error)
-    raise HTTPException(403, f'The connection account does not have permission for this file operation: {reason}') from permission_error
+    raise HTTPException(
+        403, f'The connection account does not have permission for this file operation: {reason}'
+    ) from permission_error
 
 
 @router.post('/host-access/app-files/sessions')
-def create_app_sftp_session(
-    payload: AppSftpSessionRequest, session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME)
-):
+def create_app_sftp_session(payload: AppSftpSessionRequest, session_token: Optional[str] = Depends(get_product_session_token)):
     return _app_sftp_service.create(
         session_token, payload.app_id, payload.volume_id, payload.profile_id, use_platform=payload.use_platform
     )
 
 
 @router.get('/host-access/app-files/account')
-def get_app_sftp_account(session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME)):
+def get_app_sftp_account(session_token: Optional[str] = Depends(get_product_session_token)):
     return _app_sftp_service.account_status(session_token)
 
 
 @router.post('/host-access/app-files/account/prepare')
-def prepare_app_sftp_account(session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME)):
+def prepare_app_sftp_account(session_token: Optional[str] = Depends(get_product_session_token)):
     return _app_sftp_service.account_prepare(session_token)
 
 
@@ -119,7 +119,7 @@ def app_sftp_file_operation(
     request: Request,
     path: str = Query(''),
     payload: Optional[dict] = Body(None),
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     if request.method == 'DELETE' and operation == 'session':
         _app_sftp_service.host_service.auth_service._require_authenticated_operator(session_token)
@@ -214,7 +214,7 @@ def _get_host_access_service() -> HostAccessService:
     description="Get the current local-host SSH profile bound to the authenticated product operator",
     responses={200: {"model": HostAccessProfileResponse}, 401: {"model": ErrorResponse}, 500: {"model": ErrorResponse}},
 )
-def get_host_access_profile(session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME)):
+def get_host_access_profile(session_token: Optional[str] = Depends(get_product_session_token)):
     return _get_host_access_service().get_profile(session_token=session_token)
 
 
@@ -231,7 +231,7 @@ def get_host_access_profile(session_token: Optional[str] = Cookie(default=None, 
 )
 def save_host_access_profile(
     payload: HostAccessProfileUpsertRequest,
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     return _get_host_access_service().save_profile(session_token=session_token, payload=payload.model_dump())
 
@@ -240,7 +240,7 @@ def save_host_access_profile(
     "/host-access/profile/local",
     responses={200: {"model": HostAccessProfileResponse}, 400: {"model": ErrorResponse}, 401: {"model": ErrorResponse}},
 )
-def create_local_host_access_profile(session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME)):
+def create_local_host_access_profile(session_token: Optional[str] = Depends(get_product_session_token)):
     return _get_host_access_service().create_local_profile(session_token, allow_recreate=True)
 
 
@@ -257,7 +257,7 @@ def create_local_host_access_profile(session_token: Optional[str] = Cookie(defau
 )
 def test_host_access_profile(
     payload: HostAccessProfileUpsertRequest,
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     return _get_host_access_service().test_profile(session_token=session_token, payload=payload.model_dump())
 
@@ -268,7 +268,7 @@ def test_host_access_profile(
     description="Delete the saved local-host SSH profile for the current authenticated operator",
     responses={200: {"model": HostAccessProfileResponse}, 401: {"model": ErrorResponse}, 500: {"model": ErrorResponse}},
 )
-def clear_host_access_profile(session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME)):
+def clear_host_access_profile(session_token: Optional[str] = Depends(get_product_session_token)):
     return _get_host_access_service().clear_profile(session_token=session_token)
 
 
@@ -286,7 +286,7 @@ def clear_host_access_profile(session_token: Optional[str] = Cookie(default=None
 def activate_host_access_profile(
     profile_id: str,
     payload: Optional[HostAccessActivateRequest] = Body(None),
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     password = payload.password if payload else ""
     private_key = payload.private_key if payload else ""
@@ -313,9 +313,7 @@ def activate_host_access_profile(
         500: {"model": ErrorResponse},
     },
 )
-def test_saved_host_access_profile(
-    profile_id: str, session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME)
-):
+def test_saved_host_access_profile(profile_id: str, session_token: Optional[str] = Depends(get_product_session_token)):
     return _get_host_access_service().test_saved_profile(session_token=session_token, profile_id=profile_id)
 
 
@@ -330,9 +328,7 @@ def test_saved_host_access_profile(
         500: {"model": ErrorResponse},
     },
 )
-def set_default_host_access_profile(
-    profile_id: str, session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME)
-):
+def set_default_host_access_profile(profile_id: str, session_token: Optional[str] = Depends(get_product_session_token)):
     return _get_host_access_service().set_default_profile(session_token=session_token, profile_id=profile_id)
 
 
@@ -347,9 +343,7 @@ def set_default_host_access_profile(
         500: {"model": ErrorResponse},
     },
 )
-def delete_host_access_profile(
-    profile_id: str, session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME)
-):
+def delete_host_access_profile(profile_id: str, session_token: Optional[str] = Depends(get_product_session_token)):
     service = _get_host_access_service()
     operator = service.auth_service._require_authenticated_operator(session_token)
     if profile_id == PLATFORM_ACCOUNT_PROFILE_ID:
@@ -368,7 +362,7 @@ def delete_host_access_profile(
 )
 def update_host_access_preferences(
     payload: HostAccessFilePreferencesUpdateRequest,
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     return _get_host_access_service().update_file_preferences(session_token=session_token, payload=payload.model_dump())
 
@@ -384,7 +378,7 @@ def read_host_access_file_elevation(
     scope: str = Query('host', description="Elevation scope: host or app"),
     app_id: Optional[str] = Query(None, description="Application identifier for scope=app"),
     volume_id: Optional[str] = Query(None, description="Volume identifier for scope=app"),
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     return _get_host_access_service().file_elevation_status(
         session_token=session_token,
@@ -408,7 +402,7 @@ def read_host_access_file_elevation(
 )
 def update_host_access_file_elevation(
     payload: HostAccessFileElevationRequest,
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     return _get_host_access_service().set_file_elevation(session_token=session_token, payload=payload.model_dump())
 
@@ -427,7 +421,7 @@ def update_host_access_file_elevation(
 def list_host_access_tree(
     path: str = Query("/", description="Absolute host path"),
     profile_id: Optional[str] = Query(None, description="Saved host profile identifier"),
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     return _get_host_access_service().list_directory(session_token=session_token, path=path, profile_id=profile_id)
 
@@ -446,7 +440,7 @@ def list_host_access_tree(
 def read_host_access_text_content(
     path: str = Query(..., description="Absolute host file path"),
     profile_id: Optional[str] = Query(None, description="Saved host profile identifier"),
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     return _get_host_access_service().read_text_file(session_token=session_token, path=path, profile_id=profile_id)
 
@@ -465,7 +459,7 @@ def read_host_access_text_content(
 def save_host_access_text_content(
     payload: HostAccessWriteTextRequest,
     profile_id: Optional[str] = Query(None, description="Saved host profile identifier"),
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     return _get_host_access_service().write_text_file(
         session_token=session_token, path=payload.path, content=payload.content, profile_id=profile_id
@@ -486,7 +480,7 @@ def save_host_access_text_content(
 def create_host_access_folder(
     payload: HostAccessCreateFolderRequest,
     profile_id: Optional[str] = Query(None, description="Saved host profile identifier"),
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     return _get_host_access_service().create_directory(
         session_token=session_token, parent_path=payload.parent_path, name=payload.name, profile_id=profile_id
@@ -507,7 +501,7 @@ def create_host_access_folder(
 def create_host_access_file(
     payload: HostAccessCreateFileRequest,
     profile_id: Optional[str] = Query(None, description="Saved host profile identifier"),
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     return _get_host_access_service().create_empty_file(
         session_token=session_token, parent_path=payload.parent_path, name=payload.name, profile_id=profile_id
@@ -528,7 +522,7 @@ def create_host_access_file(
 def rename_host_access_item(
     payload: HostAccessRenameItemRequest,
     profile_id: Optional[str] = Query(None, description="Saved host profile identifier"),
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     return _get_host_access_service().rename_item(
         session_token=session_token, source_path=payload.source_path, target_name=payload.target_name, profile_id=profile_id
@@ -549,7 +543,7 @@ def rename_host_access_item(
 def delete_host_access_item(
     payload: HostAccessDeleteItemRequest,
     profile_id: Optional[str] = Query(None, description="Saved host profile identifier"),
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     return _get_host_access_service().delete_item(session_token=session_token, path=payload.path, profile_id=profile_id)
 
@@ -568,7 +562,7 @@ def delete_host_access_item(
 def copy_host_access_item(
     payload: HostAccessCopyItemRequest,
     profile_id: Optional[str] = Query(None, description="Saved host profile identifier"),
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     return _get_host_access_service().copy_item(
         session_token=session_token,
@@ -592,7 +586,7 @@ def copy_host_access_item(
 def move_host_access_item(
     payload: HostAccessCopyItemRequest,
     profile_id: Optional[str] = Query(None, description="Saved host profile identifier"),
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     return _get_host_access_service().move_item(
         session_token=session_token,
@@ -616,7 +610,7 @@ def move_host_access_item(
 def update_host_access_item_attributes(
     payload: HostAccessUpdateAttributesRequest,
     profile_id: Optional[str] = Query(None, description="Saved host profile identifier"),
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     return _get_host_access_service().update_item_attributes(
         session_token=session_token, payload=payload.model_dump(), profile_id=profile_id
@@ -632,7 +626,7 @@ def update_host_access_item_attributes(
 def download_host_access_item(
     path: str = Query(..., description="Absolute host file path"),
     profile_id: Optional[str] = Query(None, description="Saved host profile identifier"),
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     payload = _get_host_access_service().download_file(session_token=session_token, path=path, profile_id=profile_id)
     response = StreamingResponse(BytesIO(payload["content"]), media_type=payload["media_type"])
@@ -654,7 +648,7 @@ def download_host_access_item(
 def upload_host_access_file(
     payload: HostAccessUploadRequest,
     profile_id: Optional[str] = Query(None, description="Saved host profile identifier"),
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     try:
         file_payload = base64.b64decode(payload.content_base64.encode("utf-8"), validate=True)
@@ -675,7 +669,7 @@ def upload_host_access_file(
 async def host_access_terminal_ws(websocket: WebSocket):
     await websocket.accept()
     service = _get_host_access_service()
-    session_token = websocket.cookies.get(PRODUCT_AUTH_COOKIE_NAME)
+    session_token = get_product_session_token(websocket)
     session_id = str(websocket.query_params.get("session_id") or "")
     try:
         cols = int(websocket.query_params.get("cols", "120"))

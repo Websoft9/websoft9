@@ -19,6 +19,7 @@ from src.api.v1.routers import logs as logs_router
 from src.core.exception import CustomException
 from src.schemas.errorResponse import ErrorResponse
 from src.schemas.runtimeLogs import RuntimeLogsQuery
+from src.services.product_auth import PRODUCT_AUTH_COOKIE_NAME
 from src.services.runtime_logs import RuntimeLogsService
 
 
@@ -284,7 +285,7 @@ def test_runtime_logs_router_returns_normalized_payload(monkeypatch):
     logs_router._runtime_logs_service = RuntimeLogsService(log_path=str(log_path), auth_service=FakeAuthService())
 
     response = client.get(
-        "/logs/runtime", cookies={"websoft9_operator_session": "valid-session"}, params={"limit": 50, "level": "error"}
+        "/logs/runtime", cookies={PRODUCT_AUTH_COOKIE_NAME: "valid-session"}, params={"limit": 50, "level": "error"}
     )
 
     assert response.status_code == 200
@@ -303,7 +304,7 @@ def test_runtime_logs_router_validates_limit(monkeypatch):
     log_path = write_runtime_log_file(PROJECT_ROOT / "tests", [], file_name="platform-runtime-empty.log")
     logs_router._runtime_logs_service = RuntimeLogsService(log_path=str(log_path), auth_service=FakeAuthService())
 
-    response = client.get("/logs/runtime", cookies={"websoft9_operator_session": "valid-session"}, params={"limit": 50000})
+    response = client.get("/logs/runtime", cookies={PRODUCT_AUTH_COOKIE_NAME: "valid-session"}, params={"limit": 50000})
 
     assert response.status_code == 400
     assert response.json()["message"] == "Request Validation Error"

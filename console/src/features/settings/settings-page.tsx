@@ -386,6 +386,9 @@ export function SettingsPage() {
     const [savingModule, setSavingModule] = useState<SettingsModuleId | null>(null)
     const [reuseLogo, setReuseLogo] = useState<boolean>(false)
     const [useDomain, setUseDomain] = useState<boolean>(false)
+    // Switching back from domain mode must restore the IP-mode choice instead of
+    // leaving HTTPS switched off in the drafts.
+    const ipModeGatewayDraftRef = useRef<{ https: string; forceHttps: string } | null>(null)
     const [uploadingLogo, setUploadingLogo] = useState(false)
     const [uploadingBackground, setUploadingBackground] = useState(false)
     const [letsEncryptEmail, setLetsEncryptEmail] = useState('')
@@ -653,7 +656,7 @@ export function SettingsPage() {
     const currentSslKey = httpsItem?.metadata?.key_path?.trim() || ''
     const certExpiry = httpsItem?.metadata?.cert_expiry || ''
     const certSubjectCn = httpsItem?.metadata?.cert_subject_cn || ''
-    const httpsEnabled = (drafts[PLATFORM_GATEWAY_HTTPS_DRAFT_KEY] ?? httpsItem?.value ?? 'false') === 'true'
+    const httpsEnabled = (drafts[PLATFORM_GATEWAY_HTTPS_DRAFT_KEY] ?? httpsItem?.value ?? 'true') === 'true'
     const forceHttpsEnabled = httpsEnabled && (drafts[PLATFORM_GATEWAY_FORCE_HTTPS_DRAFT_KEY] ?? forceHttpsItem?.value ?? 'false') === 'true'
     const boundDomainValue = drafts[PLATFORM_GATEWAY_BOUND_DOMAIN_DRAFT_KEY] ?? boundDomainItem?.value ?? ''
     // Derived cert state — used by both the save logic and the card render
@@ -1578,12 +1581,28 @@ export function SettingsPage() {
         function handleModeSelect(domain: boolean) {
             setUseDomain(domain)
             if (domain) {
+                // Binding a domain starts without HTTPS; the operator enables it
+                // deliberately once a certificate source is chosen. Remember the
+                // IP-mode choice first so switching back restores it.
+                ipModeGatewayDraftRef.current = {
+                    https: drafts[PLATFORM_GATEWAY_HTTPS_DRAFT_KEY] ?? (httpsItem?.value ?? 'true'),
+                    forceHttps: drafts[PLATFORM_GATEWAY_FORCE_HTTPS_DRAFT_KEY] ?? (forceHttpsItem?.value ?? 'false'),
+                }
                 setDraftValue(PLATFORM_GATEWAY_HTTPS_DRAFT_KEY, 'false')
                 setDraftValue(PLATFORM_GATEWAY_FORCE_HTTPS_DRAFT_KEY, 'false')
                 setCertAction('letsencrypt')
             } else {
                 if (boundDraftKey) setDraftValue(boundDraftKey, '')
-                setDraftValue(PLATFORM_GATEWAY_FORCE_HTTPS_DRAFT_KEY, 'false')
+                const remembered = ipModeGatewayDraftRef.current
+                setDraftValue(
+                    PLATFORM_GATEWAY_HTTPS_DRAFT_KEY,
+                    remembered?.https ?? (httpsItem?.value ?? 'true'),
+                )
+                setDraftValue(
+                    PLATFORM_GATEWAY_FORCE_HTTPS_DRAFT_KEY,
+                    remembered?.forceHttps ?? (forceHttpsItem?.value ?? 'false'),
+                )
+                ipModeGatewayDraftRef.current = null
             }
         }
 
@@ -1774,10 +1793,6 @@ export function SettingsPage() {
                                 </div>
                             </div>
                         ) : null}
-                        {/* FIXME: force_https toggle currently has no backend consumer.
-                           The 497 redirect (HTTP→HTTPS) is now always active when
-                           HTTPS is enabled.  Keep the code commented for future use. */}
-                        {/*
                         <div className="settings-ssl-card">
                             <div className="settings-ssl-card-header">
                                 <div className="settings-ssl-card-headline">
@@ -1788,7 +1803,6 @@ export function SettingsPage() {
                                     onChange={(_, n) => setDraftValue(PLATFORM_GATEWAY_FORCE_HTTPS_DRAFT_KEY, n ? 'true' : 'false')} />
                             </div>
                         </div>
-                        */}
                     </>
                 ) : null}
             </>

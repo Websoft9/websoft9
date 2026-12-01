@@ -32,6 +32,7 @@ import { useTranslation } from 'react-i18next'
 
 import { getSurfaceFieldSx } from '../../shared/design-system/form-field-sx'
 import { PageDescriptionHeader } from '../../shared/design-system/page-description-header'
+import { PageHeaderActionButton, PageHeaderActionGroup } from '../../shared/design-system/page-header-actions'
 import { PrewarmStatusChip, type PrewarmStatusState } from '../../shared/design-system/prewarm-status-chip'
 import { PrewarmResumeDialog } from '../../shared/design-system/prewarm-resume-dialog'
 import { SurfaceFeedbackToast, SurfaceNoticeAlert, SurfaceStateCard } from '../../shared/design-system/standard-surfaces'
@@ -2637,148 +2638,58 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
                                 descriptionColor={palette.subtleText}
                                 sx={{ mb: 0.75 }}
                                 actions={(
-                                    <Box
-                                        sx={{
-                                            display: { xs: 'flex', md: 'grid' },
-                                            gridTemplateColumns: { md: '26px 26px 26px' },
-                                            gridTemplateRows: { md: '20px' },
-                                            columnGap: { md: 0 },
-                                            gap: { xs: 0.75, md: 0 },
-                                            justifyContent: 'flex-end',
-                                            justifyItems: { md: 'center' },
-                                            alignItems: 'center',
-                                            flexShrink: 0,
-                                            alignSelf: 'start',
-                                            pt: 0,
-                                            mt: 0.05,
-                                        }}
-                                    >
-                                        <Tooltip title={t('appStorePage.actions.favoriteList', { count: favoriteApps.length }).replace(/\s*\(\d+\)$/, '')}>
-                                            <IconButton
-                                                color="inherit"
-                                                onClick={() => {
-                                                    openFavoritesDialog()
-                                                }}
-                                                size="small"
-                                                aria-label={favoriteListAriaLabel}
-                                                className="app-shell-page-action"
-                                                sx={{
-                                                    width: { xs: 34, md: 26 },
-                                                    minWidth: { xs: 34, md: 26 },
-                                                    maxWidth: { xs: 34, md: 26 },
-                                                    height: { xs: 34, md: 26 },
-                                                    minHeight: { xs: 34, md: 26 },
-                                                    maxHeight: { xs: 34, md: 26 },
-                                                    padding: 0.25,
-                                                    borderRadius: { xs: '10px', md: '2px' },
-                                                    color: palette.subtleText,
-                                                    gridColumn: { md: '1' },
-                                                    gridRow: { md: '1' },
-                                                    '&:hover': {
-                                                        background: palette.panelSoft,
-                                                        color: palette.text,
-                                                        boxShadow: '0 1px 2px rgba(15, 23, 42, 0.06)',
-                                                    },
-                                                    '& .MuiSvgIcon-root': {
-                                                        fontSize: 18,
-                                                    },
-                                                    '& .MuiBadge-badge': {
-                                                        backgroundColor: palette.danger,
-                                                        color: palette.accentContrast,
-                                                        minWidth: 13,
-                                                        height: 13,
-                                                        padding: '0 3px',
-                                                        fontSize: 8,
-                                                        lineHeight: 1,
-                                                        transform: 'translate(42%, -42%) scale(0.92)',
-                                                        transformOrigin: '100% 0%',
-                                                    },
-                                                }}
-                                                title={favoriteListAriaLabel}
+                                    <PageHeaderActionGroup>
+                                        <PageHeaderActionButton
+                                            ariaLabel={favoriteListAriaLabel}
+                                            darkMode={isDarkMode}
+                                            label={t('appStorePage.actions.favoriteList', { count: favoriteApps.length }).replace(/\s*\(\d+\)$/, '')}
+                                            onClick={() => {
+                                                openFavoritesDialog()
+                                            }}
+                                            sx={{
+                                                '& .MuiBadge-badge': {
+                                                    backgroundColor: palette.danger,
+                                                    color: palette.accentContrast,
+                                                    minWidth: 13,
+                                                    height: 13,
+                                                    padding: '0 3px',
+                                                    fontSize: 8,
+                                                    lineHeight: 1,
+                                                    transform: 'translate(42%, -42%) scale(0.92)',
+                                                    transformOrigin: '100% 0%',
+                                                },
+                                            }}
+                                        >
+                                            <Badge
+                                                badgeContent={favoriteApps.length}
+                                                color="error"
+                                                max={99}
+                                                overlap="circular"
+                                                anchorOrigin={{ vertical: 'top', horizontal: 'right' }}
                                             >
-                                                <Badge
-                                                    badgeContent={favoriteApps.length}
-                                                    color="error"
-                                                    max={99}
-                                                    overlap="circular"
-                                                    anchorOrigin={{ vertical: 'top', horizontal: 'right' }}
-                                                >
-                                                    <FavoriteIcon />
-                                                </Badge>
-                                            </IconButton>
-                                        </Tooltip>
-                                        <Tooltip title={isLocalRefreshing ? t('appStorePage.actions.localRefreshing') : t('appStorePage.actions.localRefresh')}>
-                                            <IconButton
-                                                color="inherit"
-                                                onClick={() => {
-                                                    void handleLocalRefresh()
-                                                }}
-                                                size="small"
-                                                title={t('appStorePage.actions.localRefresh')}
-                                                disabled={isLocalRefreshing}
-                                                className="app-shell-page-action"
-                                                sx={{
-                                                    width: { xs: 34, md: 26 },
-                                                    minWidth: { xs: 34, md: 26 },
-                                                    maxWidth: { xs: 34, md: 26 },
-                                                    height: { xs: 34, md: 26 },
-                                                    minHeight: { xs: 34, md: 26 },
-                                                    maxHeight: { xs: 34, md: 26 },
-                                                    padding: 0.25,
-                                                    borderRadius: { xs: '10px', md: '2px' },
-                                                    color: palette.subtleText,
-                                                    gridColumn: { md: '2' },
-                                                    gridRow: { md: '1' },
-                                                    ml: { xs: 0, md: -0.2 },
-                                                    '&:hover': {
-                                                        background: palette.panelSoft,
-                                                        color: palette.text,
-                                                        boxShadow: '0 1px 2px rgba(15, 23, 42, 0.06)',
-                                                    },
-                                                    '& .MuiSvgIcon-root': {
-                                                        fontSize: 16.5,
-                                                    },
-                                                }}
-                                            >
-                                                {isLocalRefreshing ? <CircularProgress size={14} color="inherit" /> : <RefreshIcon />}
-                                            </IconButton>
-                                        </Tooltip>
-                                        <Tooltip title={syncStatusTitle}>
-                                            <IconButton
-                                                color="inherit"
-                                                onClick={() => {
-                                                    void handleRefreshStore()
-                                                }}
-                                                size="small"
-                                                title={syncStatusTitle}
-                                                className="app-shell-page-action"
-                                                sx={{
-                                                    width: { xs: 34, md: 26 },
-                                                    minWidth: { xs: 34, md: 26 },
-                                                    maxWidth: { xs: 34, md: 26 },
-                                                    height: { xs: 34, md: 26 },
-                                                    minHeight: { xs: 34, md: 26 },
-                                                    maxHeight: { xs: 34, md: 26 },
-                                                    padding: 0.25,
-                                                    borderRadius: { xs: '10px', md: '2px' },
-                                                    color: palette.subtleText,
-                                                    gridColumn: { md: '3' },
-                                                    gridRow: { md: '1' },
-                                                    ml: { xs: 0, md: -0.2 },
-                                                    '&:hover': {
-                                                        background: palette.panelSoft,
-                                                        color: palette.text,
-                                                        boxShadow: '0 1px 2px rgba(15, 23, 42, 0.06)',
-                                                    },
-                                                    '& .MuiSvgIcon-root': {
-                                                        fontSize: 16.5,
-                                                    },
-                                                }}
-                                            >
-                                                {effectiveIsSyncRunning ? <CircularProgress size={14} color="inherit" /> : <SyncIcon />}
-                                            </IconButton>
-                                        </Tooltip>
-                                    </Box>
+                                                <FavoriteIcon />
+                                            </Badge>
+                                        </PageHeaderActionButton>
+                                        <PageHeaderActionButton
+                                            darkMode={isDarkMode}
+                                            disabled={isLocalRefreshing}
+                                            label={isLocalRefreshing ? t('appStorePage.actions.localRefreshing') : t('appStorePage.actions.localRefresh')}
+                                            onClick={() => {
+                                                void handleLocalRefresh()
+                                            }}
+                                        >
+                                            {isLocalRefreshing ? <CircularProgress size={16} color="inherit" /> : <RefreshIcon />}
+                                        </PageHeaderActionButton>
+                                        <PageHeaderActionButton
+                                            darkMode={isDarkMode}
+                                            label={syncStatusTitle}
+                                            onClick={() => {
+                                                void handleRefreshStore()
+                                            }}
+                                        >
+                                            {effectiveIsSyncRunning ? <CircularProgress size={16} color="inherit" /> : <SyncIcon />}
+                                        </PageHeaderActionButton>
+                                    </PageHeaderActionGroup>
                                 )}
                             />
                             {appStoreNotice ? (

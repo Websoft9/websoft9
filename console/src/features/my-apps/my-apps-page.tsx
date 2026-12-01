@@ -7,6 +7,7 @@ import {
     CircularProgress,
     IconButton,
     Link,
+    SvgIcon,
     Switch,
     Tooltip,
     Typography,
@@ -20,6 +21,7 @@ import { useTranslation } from 'react-i18next'
 
 import { useAppColorMode } from '../../app/providers/color-mode'
 import { PageDescriptionHeader } from '../../shared/design-system/page-description-header'
+import { PageHeaderActionButton, PageHeaderActionGroup } from '../../shared/design-system/page-header-actions'
 import { SurfaceDialog, SurfaceFeedbackToast } from '../../shared/design-system/standard-surfaces'
 import { getSurfacePalette } from '../../shared/design-system/surface-theme'
 import { useContentScopeRect, getContentScopeContainer, type ContentScopeRect } from '../../shared/hooks/useContentScopeRect'
@@ -70,26 +72,26 @@ function getStatusBadgeClass(status: number): string {
 // =====================
 function IconRedeploy() {
     return (
-        <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
+        <SvgIcon viewBox="0 0 24 24">
             <path d="M12 5a7 7 0 1 1-6.32 10H8a5 5 0 1 0 .53-4.25L11 13H4V6l2.58 2.58A6.96 6.96 0 0 1 12 5z" />
-        </svg>
+        </SvgIcon>
     )
 }
 
 function IconRefresh() {
+    // Same glyph as the other pages' refresh action so the toolbar reads consistently.
     return (
-        <svg viewBox="0 0 24 24" width="16" height="16" fill="none">
-            <path d="M20 12A8 8 0 1 1 17.66 6.34" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-            <path d="M20 4v6h-6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
+        <SvgIcon viewBox="0 0 24 24">
+            <path d="M17.65 6.35A7.95 7.95 0 0 0 12 4a8 8 0 1 0 7.75 10h-2.08A6 6 0 1 1 12 6c1.3 0 2.5.42 3.47 1.13L13 10h7V3l-2.35 3.35Z" />
+        </SvgIcon>
     )
 }
 
 function IconCompose() {
     return (
-        <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
+        <SvgIcon viewBox="0 0 24 24">
             <path d="M4 6.5A2.5 2.5 0 0 1 6.5 4H11v2H6.5a.5.5 0 0 0-.5.5V11H4V6.5Zm9-2.5h4.5A2.5 2.5 0 0 1 20 6.5V11h-2V6.5a.5.5 0 0 0-.5-.5H13V4ZM4 13h2v4.5a.5.5 0 0 0 .5.5H11v2H6.5A2.5 2.5 0 0 1 4 17.5V13Zm14 0h2v4.5a2.5 2.5 0 0 1-2.5 2.5H13v-2h4.5a.5.5 0 0 0 .5-.5V13Zm-7-4 5 3-5 3V9Z" />
-        </svg>
+        </SvgIcon>
     )
 }
 
@@ -940,93 +942,25 @@ export function MyAppsPage() {
                 description={t('myAppsPage.hero.description')}
                 descriptionColor={palette.subtleText}
                 actions={(
-                    <Box
-                        sx={{
-                            display: { xs: 'flex', md: 'grid' },
-                            gridTemplateColumns: { md: '26px 26px' },
-                            gridTemplateRows: { md: '20px' },
-                            columnGap: { md: 0 },
-                            gap: { xs: 0.75, md: 0 },
-                            justifyContent: 'flex-end',
-                            justifyItems: { md: 'center' },
-                            alignItems: 'center',
-                            flexShrink: 0,
-                            alignSelf: 'start',
-                            pt: 0,
-                            mt: 0.05,
-                        }}
-                    >
-                        <Tooltip title={t('applicationsHubPage.menu.action')}>
-                            <IconButton
-                                color="inherit"
-                                onClick={() => {
-                                    navigate('/applications/deploy')
-                                }}
-                                size="small"
-                                className="app-shell-page-action"
-                                title={t('applicationsHubPage.menu.action')}
-                                sx={{
-                                    width: { xs: 34, md: 26 },
-                                    minWidth: { xs: 34, md: 26 },
-                                    maxWidth: { xs: 34, md: 26 },
-                                    height: { xs: 34, md: 26 },
-                                    minHeight: { xs: 34, md: 26 },
-                                    maxHeight: { xs: 34, md: 26 },
-                                    padding: 0.25,
-                                    borderRadius: { xs: '10px', md: '2px' },
-                                    color: palette.subtleText,
-                                    gridColumn: { md: '1' },
-                                    gridRow: { md: '1' },
-                                    '&:hover': {
-                                        background: palette.panelSoft,
-                                        color: palette.text,
-                                        boxShadow: '0 1px 2px rgba(15, 23, 42, 0.06)',
-                                    },
-                                    '& .MuiSvgIcon-root': {
-                                        fontSize: 16.5,
-                                    },
-                                }}
-                            >
-                                <IconCompose />
-                            </IconButton>
-                        </Tooltip>
-                        <Tooltip title={manualRefreshing ? t('myAppsPage.hero.refreshing') : t('myAppsPage.hero.refresh')}>
-                            <IconButton
-                                color="inherit"
-                                onClick={() => {
-                                    void handleManualRefresh()
-                                }}
-                                size="small"
-                                disabled={manualRefreshing}
-                                className="app-shell-page-action"
-                                title={manualRefreshing ? t('myAppsPage.hero.refreshing') : t('myAppsPage.hero.refresh')}
-                                sx={{
-                                    width: { xs: 34, md: 26 },
-                                    minWidth: { xs: 34, md: 26 },
-                                    maxWidth: { xs: 34, md: 26 },
-                                    height: { xs: 34, md: 26 },
-                                    minHeight: { xs: 34, md: 26 },
-                                    maxHeight: { xs: 34, md: 26 },
-                                    padding: 0.25,
-                                    borderRadius: { xs: '10px', md: '2px' },
-                                    color: palette.subtleText,
-                                    gridColumn: { md: '2' },
-                                    gridRow: { md: '1' },
-                                    ml: { xs: 0, md: -0.2 },
-                                    '&:hover': {
-                                        background: palette.panelSoft,
-                                        color: palette.text,
-                                        boxShadow: '0 1px 2px rgba(15, 23, 42, 0.06)',
-                                    },
-                                    '& .MuiSvgIcon-root': {
-                                        fontSize: 16.5,
-                                    },
-                                }}
-                            >
-                                {manualRefreshing ? <CircularProgress size={14} color="inherit" /> : <IconRefresh />}
-                            </IconButton>
-                        </Tooltip>
-                    </Box>
+                    <PageHeaderActionGroup>
+                        <PageHeaderActionButton
+                            label={t('applicationsHubPage.menu.action')}
+                            onClick={() => {
+                                navigate('/applications/deploy')
+                            }}
+                        >
+                            <IconCompose />
+                        </PageHeaderActionButton>
+                        <PageHeaderActionButton
+                            disabled={manualRefreshing}
+                            label={manualRefreshing ? t('myAppsPage.hero.refreshing') : t('myAppsPage.hero.refresh')}
+                            onClick={() => {
+                                void handleManualRefresh()
+                            }}
+                        >
+                            {manualRefreshing ? <CircularProgress size={16} color="inherit" /> : <IconRefresh />}
+                        </PageHeaderActionButton>
+                    </PageHeaderActionGroup>
                 )}
                 sx={{ mb: 1.5 }}
             />

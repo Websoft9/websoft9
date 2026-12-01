@@ -8,6 +8,13 @@ on:
         required: false
         default: dev
         type: string
+      appstore_channel:
+        description: App Store data channel (platform upgrade channel stays dev)
+        default: dev
+        type: choice
+        options:
+          - dev
+          - release
   push:
     branches: [dev]
     paths-ignore:
@@ -111,7 +118,9 @@ jobs:
       push: true
       platforms: linux/amd64
       tags: ${{ needs.meta.outputs.tags }}
-      appstore_channel: ${{ needs.meta.outputs.channel }}
+      source_ref: ${{ needs.meta.outputs.source_ref }}
+      product_channel: ${{ needs.meta.outputs.channel }}
+      appstore_channel: ${{ inputs.appstore_channel || 'dev' }}
       no_cache: false
     secrets: inherit
 

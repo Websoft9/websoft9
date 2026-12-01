@@ -1,7 +1,7 @@
 import contextlib
 from typing import Optional
 
-from fastapi import APIRouter, Cookie, Header, Request, Response
+from fastapi import APIRouter, Depends, Header, Request, Response
 
 from src.core.exception import CustomException
 from src.schemas.errorResponse import ErrorResponse
@@ -23,7 +23,13 @@ from src.schemas.productAuth import (
 from src.services.app_sftp import AppSftpService
 from src.services.host_access import HostAccessService
 from src.services.platform_readiness import PlatformReadinessService
-from src.services.product_auth import PRODUCT_AUTH_COOKIE_NAME, SESSION_TTL_HOURS, ProductAuthService
+from src.services.product_auth import (
+    SESSION_TTL_HOURS,
+    ProductAuthService,
+    get_product_session_cookie_name,
+    get_product_session_token,
+    is_secure_product_request,
+)
 from src.services.setup_wizard import SetupWizardService
 
 router = APIRouter()
@@ -33,13 +39,13 @@ _app_sftp_service = AppSftpService(_host_access_service)
 
 def _set_session_cookie(request: Request, response: Response, session_token: str) -> None:
     response.set_cookie(
-        key=PRODUCT_AUTH_COOKIE_NAME,
+        key=get_product_session_cookie_name(request),
         value=session_token,
         httponly=True,
         samesite="lax",
         path="/",
         max_age=60 * 60 * SESSION_TTL_HOURS,
-        secure=(request.headers.get("x-forwarded-proto") or request.url.scheme) == "https",
+        secure=is_secure_product_request(request),
     )
 
 
@@ -50,7 +56,7 @@ def _set_session_cookie(request: Request, response: Response, session_token: str
     responses={200: {"model": ProductAuthStatusResponse}, 400: {"model": ErrorResponse}, 500: {"model": ErrorResponse}},
 )
 def get_product_auth_status(
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     return ProductAuthService().get_status(session_token=session_token)
 
@@ -62,7 +68,7 @@ def get_product_auth_status(
     responses={200: {"model": ProductAuthStatusResponse}, 400: {"model": ErrorResponse}, 500: {"model": ErrorResponse}},
 )
 def get_product_auth_session(
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     return ProductAuthService().get_status(session_token=session_token)
 
@@ -79,7 +85,7 @@ def get_product_auth_session(
     },
 )
 def check_embedded_gateway_access(
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     status_payload = ProductAuthService().get_status(session_token=session_token)
 
@@ -114,7 +120,7 @@ def check_embedded_gateway_access(
     responses={204: {"description": "Setup route available"}, 403: {"model": ErrorResponse}},
 )
 def check_setup_wizard_access(
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     setup_wizard = SetupWizardService()
     if not setup_wizard.should_use_wizard():
@@ -164,7 +170,7 @@ def check_setup_wizard_access(
     description="List active and disabled product-side operators for the user-management module",
     responses={200: {"model": ProductAuthUsersResponse}, 401: {"model": ErrorResponse}, 500: {"model": ErrorResponse}},
 )
-def list_product_auth_users(session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME)):
+def list_product_auth_users(session_token: Optional[str] = Depends(get_product_session_token)):
     return {"users": ProductAuthService().list_operators(session_token=session_token)}
 
 
@@ -215,7 +221,7 @@ def initialize_first_operator(
 def create_product_auth_user(
     payload: ProductAuthCreateUserRequest,
     request: Request,
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
     user_agent: Optional[str] = Header(default=None),
 ):
     return ProductAuthService().create_operator(
@@ -248,7 +254,7 @@ def update_product_auth_user(
     operator_id: str,
     payload: ProductAuthUpdateUserRequest,
     request: Request,
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
     user_agent: Optional[str] = Header(default=None),
 ):
     return ProductAuthService().update_operator(
@@ -306,7 +312,7 @@ def login_operator(
 def disable_product_auth_user(
     operator_id: str,
     request: Request,
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
     user_agent: Optional[str] = Header(default=None),
 ):
     return ProductAuthService().disable_operator(
@@ -332,7 +338,7 @@ def disable_product_auth_user(
 def enable_product_auth_user(
     operator_id: str,
     request: Request,
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
     user_agent: Optional[str] = Header(default=None),
 ):
     return ProductAuthService().enable_operator(
@@ -360,7 +366,7 @@ def reset_product_auth_user_password(
     operator_id: str,
     payload: ProductAuthResetPasswordRequest,
     request: Request,
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
     user_agent: Optional[str] = Header(default=None),
 ):
     return ProductAuthService().reset_operator_password(
@@ -387,7 +393,7 @@ def reset_product_auth_user_password(
 def delete_product_auth_user(
     operator_id: str,
     request: Request,
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
     user_agent: Optional[str] = Header(default=None),
 ):
     return ProductAuthService().delete_operator(
@@ -463,7 +469,7 @@ def reset_forgot_password_with_code(
 def logout_operator(
     request: Request,
     response: Response,
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
     user_agent: Optional[str] = Header(default=None),
 ):
     auth_service = ProductAuthService()
@@ -485,7 +491,12 @@ def logout_operator(
         ):
             with contextlib.suppress(Exception):
                 cleanup()
-    response.delete_cookie(key=PRODUCT_AUTH_COOKIE_NAME, path="/", samesite="lax")
+    response.delete_cookie(
+        key=get_product_session_cookie_name(request),
+        path="/",
+        samesite="lax",
+        secure=is_secure_product_request(request),
+    )
     return status_payload
 
 
@@ -495,7 +506,7 @@ def logout_operator(
     description="List app-store favorites for the current authenticated product-side user",
     responses={200: {"model": ProductAuthFavoritesResponse}, 401: {"model": ErrorResponse}, 500: {"model": ErrorResponse}},
 )
-def list_product_auth_favorites(session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME)):
+def list_product_auth_favorites(session_token: Optional[str] = Depends(get_product_session_token)):
     return {"favorites": ProductAuthService().list_favorites(session_token=session_token)}
 
 
@@ -513,7 +524,7 @@ def list_product_auth_favorites(session_token: Optional[str] = Cookie(default=No
 def create_product_auth_favorite(
     payload: ProductAuthFavoriteRequest,
     request: Request,
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
     user_agent: Optional[str] = Header(default=None),
 ):
     return {
@@ -535,7 +546,7 @@ def create_product_auth_favorite(
 def delete_product_auth_favorite(
     app_key: str,
     request: Request,
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
     user_agent: Optional[str] = Header(default=None),
 ):
     return {

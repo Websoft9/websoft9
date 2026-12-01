@@ -4,7 +4,7 @@ import json
 from threading import Thread
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Body, Cookie, Path, Query, Request, Response
+from fastapi import APIRouter, Body, Depends, Path, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -66,7 +66,7 @@ from src.services.local_app_store import (
     resolve_local_app_store_root,
 )
 from src.services.portainer_manager import PortainerManager
-from src.services.product_auth import PRODUCT_AUTH_COOKIE_NAME, ProductAuthService
+from src.services.product_auth import ProductAuthService, get_product_session_token
 from src.services.scheduled_tasks import ScheduledTaskService
 
 router = APIRouter()
@@ -82,9 +82,7 @@ router = APIRouter()
         503: {"model": ErrorResponse},
     },
 )
-def enqueue_app_image_prewarm(
-    payload: ImagePrewarmRequest, session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME)
-):
+def enqueue_app_image_prewarm(payload: ImagePrewarmRequest, session_token: Optional[str] = Depends(get_product_session_token)):
     service = ScheduledTaskService()
     operator = service.auth_service._require_authenticated_operator(session_token)
     require_appstore_assets()
@@ -108,7 +106,7 @@ def enqueue_app_image_prewarm(
 def get_app_image_prewarm_status(
     app_name: str = Query(...),
     version: str = Query(...),
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     status = ImagePrewarmService().status(app_name, version)
     status["task"] = ScheduledTaskService().get_prewarm_task(session_token, app_name, version)
@@ -326,7 +324,7 @@ def read_app_credential(
     app_id: str = Path(...),
     field: str = Path(..., pattern="^(username|password|token)$"),
     endpointId: int = Query(None),
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     ProductAuthService()._require_authenticated_operator(session_token)
     response.headers["Cache-Control"] = "no-store"
@@ -344,7 +342,7 @@ def execute_app_cli_command(
     payload: AppCliCommandRequest = Body(...),
     app_id: str = Path(...),
     endpointId: int = Query(None),
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     ProductAuthService()._require_authenticated_operator(session_token)
     response.headers["Cache-Control"] = "no-store"
@@ -1007,7 +1005,7 @@ def list_app_repository_files(
     app_id: str = Path(..., description="App ID whose repository files should be listed"),
     path: str = Query("", max_length=512, description="Optional directory path inside repository"),
     endpointId: Optional[int] = Query(None, description="Endpoint ID"),
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     ProductAuthService()._require_authenticated_operator(session_token)
     response.headers["Cache-Control"] = "no-store"
@@ -1041,7 +1039,7 @@ def read_app_repository_file(
     response: Response,
     app_id: str = Path(..., description="App ID"),
     path: str = Query(..., min_length=1, max_length=512, description="Repository-relative file path"),
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     ProductAuthService()._require_authenticated_operator(session_token)
     response.headers["Cache-Control"] = "no-store"
@@ -1065,7 +1063,7 @@ def update_app_repository_file(
     payload: AppRepositoryFileWriteRequest = Body(...),
     app_id: str = Path(..., description="App ID"),
     endpointId: Optional[int] = Query(None, description="Endpoint ID"),
-    session_token: Optional[str] = Cookie(default=None, alias=PRODUCT_AUTH_COOKIE_NAME),
+    session_token: Optional[str] = Depends(get_product_session_token),
 ):
     ProductAuthService()._require_authenticated_operator(session_token)
     response.headers["Cache-Control"] = "no-store"

@@ -1,4 +1,5 @@
 import sys
+from copy import copy
 from pathlib import Path
 
 import pytest
@@ -16,7 +17,11 @@ from src.api.v1.routers import auth as auth_router
 from src.core.exception import CustomException
 from src.core.request_auth import has_valid_internal_gateway_auth
 from src.schemas.errorResponse import ErrorResponse
-from src.services.product_auth import ProductAuthService
+from src.services.product_auth import (
+    PRODUCT_AUTH_COOKIE_NAME,
+    PRODUCT_AUTH_HTTPS_COOKIE_NAME,
+    ProductAuthService,
+)
 
 
 def create_test_app() -> FastAPI:
@@ -199,9 +204,69 @@ def test_embedded_gateway_access_requires_authenticated_session(monkeypatch, tmp
     assert anonymous_response.json()["message"] == "Authentication Required"
 
 
-def test_product_auth_initialize_sets_secure_cookie_on_https(monkeypatch, tmp_path):
+def _write_platform_gateway_config(target: Path, *, force_https: bool) -> Path:
+    config_path = target / "config.ini"
+    config_path.write_text(
+        f"[platform_gateway]\nhttps_enabled = true\nforce_https = {'true' if force_https else 'false'}\n",
+        encoding="utf-8",
+    )
+    return config_path
+
+
+def test_product_auth_keeps_http_and_https_sessions_separate(monkeypatch, tmp_path):
     monkeypatch.setenv("WEBSOFT9_PRODUCT_AUTH_ENABLED", "true")
     monkeypatch.setenv("WEBSOFT9_PRODUCT_AUTH_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv(
+        "WEBSOFT9_APPHUB_CONFIG_PATH",
+        str(_write_platform_gateway_config(tmp_path, force_https=False)),
+    )
+
+    app = create_test_app()
+
+    https_url = "https://console.test:9000"
+    http_url = "http://console.test:9000"
+    credentials = {"username": "admin", "password": "StrongPass123!"}
+
+    with TestClient(app, base_url=https_url) as client:
+        response = client.post(
+            "/auth/initialize",
+            json={**credentials, "display_name": "Platform Admin"},
+        )
+        assert response.status_code == 200
+        https_cookie = response.headers["set-cookie"]
+        assert https_cookie.startswith(f"{PRODUCT_AUTH_HTTPS_COOKIE_NAME}=")
+        assert "Secure" in https_cookie
+        assert "HttpOnly" in https_cookie
+
+        legacy_cookie = copy(next(iter(response.cookies.jar)))
+        legacy_cookie.name = PRODUCT_AUTH_COOKIE_NAME.removesuffix("_http")
+        client.cookies.jar.set_cookie(legacy_cookie)
+        status = client.get(f"{http_url}/auth/status")
+        assert "cookie" not in status.request.headers
+        assert not status.json()["authenticated"]
+
+        response = client.post(f"{http_url}/auth/login", json=credentials)
+        assert response.status_code == 200
+        http_cookie = response.headers["set-cookie"]
+        assert http_cookie.startswith(f"{PRODUCT_AUTH_COOKIE_NAME}=")
+        assert "Secure" not in http_cookie
+        assert "HttpOnly" in http_cookie
+        assert client.get(f"{http_url}/auth/status").json()["authenticated"]
+        assert client.get("/auth/status").json()["authenticated"]
+        assert client.get("/auth/gateway-access").status_code == 204
+
+        assert client.post("/auth/logout").status_code == 200
+        assert not client.get("/auth/status").json()["authenticated"]
+        assert client.get(f"{http_url}/auth/status").json()["authenticated"]
+
+
+def test_product_auth_initialize_sets_secure_cookie_when_https_is_forced(monkeypatch, tmp_path):
+    monkeypatch.setenv("WEBSOFT9_PRODUCT_AUTH_ENABLED", "true")
+    monkeypatch.setenv("WEBSOFT9_PRODUCT_AUTH_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv(
+        "WEBSOFT9_APPHUB_CONFIG_PATH",
+        str(_write_platform_gateway_config(tmp_path, force_https=True)),
+    )
 
     app = create_test_app()
 
@@ -579,7 +644,7 @@ def test_product_auth_prevents_deleting_initialized_user(monkeypatch, tmp_path):
     app = create_test_app()
 
     with TestClient(app) as client:
-        client.cookies.set("websoft9_operator_session", session_token)
+        client.cookies.set(PRODUCT_AUTH_COOKIE_NAME, session_token)
 
         delete_response = client.delete(f"/auth/users/{bootstrap_user['id']}")
 

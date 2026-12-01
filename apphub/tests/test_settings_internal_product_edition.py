@@ -68,6 +68,7 @@ stub_module("src.services.settings_manager", settings_manager_module)
 from src.api.v1.routers import settings as settings_router
 from src.core.exception import CustomException
 from src.schemas.errorResponse import ErrorResponse
+from src.services.product_auth import PRODUCT_AUTH_COOKIE_NAME, PRODUCT_AUTH_HTTPS_COOKIE_NAME
 from src.services.product_runtime_state import ProductRuntimeState
 
 restore_module_stubs()
@@ -156,9 +157,7 @@ def test_internal_product_edition_allows_authenticated_operator_read(monkeypatch
         settings_router, "read_product_runtime_state", lambda: _runtime_state(edition_key="free", updated_by="system")
     )
 
-    response = client.get(
-        "/settings/internal/product-edition", cookies={settings_router.PRODUCT_AUTH_COOKIE_NAME: "valid-session"}
-    )
+    response = client.get("/settings/internal/product-edition", cookies={PRODUCT_AUTH_COOKIE_NAME: "valid-session"})
 
     assert response.status_code == 200
     assert response.json()["edition_key"] == "free"
@@ -277,7 +276,7 @@ def test_upgrade_prepare_reports_a_conflict_while_another_job_holds_the_lock(tmp
     try:
         response = client.post(
             "/settings/upgrade/prepare",
-            cookies={settings_router.PRODUCT_AUTH_COOKIE_NAME: "valid-session"},
+            cookies={PRODUCT_AUTH_COOKIE_NAME: "valid-session"},
         )
     finally:
         manager._release_lock(held)
@@ -296,7 +295,7 @@ def test_upgrade_apply_requires_a_prepared_task(tmp_path, monkeypatch):
 
     response = client.post(
         "/settings/upgrade/apply",
-        cookies={settings_router.PRODUCT_AUTH_COOKIE_NAME: "valid-session"},
+        cookies={PRODUCT_AUTH_COOKIE_NAME: "valid-session"},
     )
 
     assert response.status_code == 409
@@ -376,7 +375,7 @@ def test_upgrade_log_returns_the_requested_tail(tmp_path, monkeypatch):
     response = client.get(
         "/settings/upgrade/logs",
         params={"run_id": "run-1", "tail": 2},
-        cookies={settings_router.PRODUCT_AUTH_COOKIE_NAME: "valid-session"},
+        cookies={PRODUCT_AUTH_COOKIE_NAME: "valid-session"},
     )
 
     assert response.status_code == 200
@@ -396,7 +395,7 @@ def test_upgrade_log_rejects_a_run_id_that_is_a_path(tmp_path, monkeypatch):
     response = client.get(
         "/settings/upgrade/logs",
         params={"run_id": "../../etc/passwd"},
-        cookies={settings_router.PRODUCT_AUTH_COOKIE_NAME: "valid-session"},
+        cookies={PRODUCT_AUTH_COOKIE_NAME: "valid-session"},
     )
 
     assert response.status_code == 400
@@ -419,7 +418,7 @@ def test_upgrade_check_forces_a_fresh_release_lookup(monkeypatch):
 
     response = client.post(
         "/settings/upgrade/check",
-        cookies={settings_router.PRODUCT_AUTH_COOKIE_NAME: "valid-session"},
+        cookies={PRODUCT_AUTH_COOKIE_NAME: "valid-session"},
     )
 
     assert response.status_code == 200
@@ -448,7 +447,7 @@ def test_upgrade_check_only_reports_a_newer_release(monkeypatch):
 
     response = client.post(
         "/settings/upgrade/check",
-        cookies={settings_router.PRODUCT_AUTH_COOKIE_NAME: "valid-session"},
+        cookies={PRODUCT_AUTH_COOKIE_NAME: "valid-session"},
     )
 
     assert response.status_code == 200
@@ -492,6 +491,7 @@ def test_disabling_https_clears_secure_product_session_before_gateway_restart(mo
     )
 
     assert response.status_code == 200
+    assert response.headers["set-cookie"].startswith(f"{PRODUCT_AUTH_HTTPS_COOKIE_NAME}=")
     assert "Max-Age=0" in response.headers["set-cookie"]
     assert "Secure" in response.headers["set-cookie"]
     assert manager.restart_calls == 1
