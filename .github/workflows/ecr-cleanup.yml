@@ -32,6 +32,8 @@ jobs:
         with:
           registry-type: public
 
+      # Cleanup is housekeeping: it must never fail a release. A registry listing can be
+      # inconsistent with the manifests it points at, so every uncertain outcome is a warning.
       - name: Remove untagged manifests not referenced by a tagged image index
         env:
           REPOSITORY_NAME: ${{ inputs.repository_name }}
@@ -39,48 +41,64 @@ jobs:
         run: |
           set -euo pipefail
 
+          # A tag pushed while this pass is collecting (for example the release that is still
+          # running) would have its children classified as orphans, so recently pushed manifests
+          # are never candidates.
+          GRACE_SECONDS="${ECR_CLEANUP_GRACE_SECONDS:-3600}"
+          MAX_PASSES=6
+          RETRY_DELAY=5
+
+          # 0 = complete protection set, 1 = unusable listing, 2 = a tagged index is unreadable.
           collect_orphans() {
             aws ecr-public describe-images \
               --repository-name "$REPOSITORY_NAME" \
               --region us-east-1 \
-              --output json > images.json
+              --output json > images.json || return 1
 
-            # Keep every tagged manifest and the image/SBOM/provenance manifests it references.
             jq -r '.imageDetails[] | select((.imageTags // []) | length > 0) | .imageDigest' images.json \
               | sort -u > protected-digests.txt
             jq -r '.imageDetails[] | select((.imageTags // []) | length > 0) | .imageTags[]' images.json \
               | sort -u > tagged-image-tags.txt
+
+            incomplete=0
             while IFS= read -r tag; do
+              [ -n "$tag" ] || continue
               if ! manifest=$(docker buildx imagetools inspect --raw "${REPOSITORY_URI}:${tag}" 2>&1); then
-                echo "::warning::ECR Public metadata for ${tag} is not readable yet: ${manifest}"
-                return 2
+                echo "::warning::ECR Public metadata for ${tag} is not readable: ${manifest}"
+                incomplete=1
+                continue
               fi
               jq -r '.manifests[]?.digest // empty' <<< "$manifest" >> protected-digests.txt
             done < tagged-image-tags.txt
-
             sort -u -o protected-digests.txt protected-digests.txt
-            jq -r --rawfile protected protected-digests.txt '
-              .imageDetails[]
+
+            # An unparseable push time is treated as recent: an unverifiable age is never a
+            # reason to delete a manifest.
+            jq -r --rawfile protected protected-digests.txt --argjson grace "$GRACE_SECONDS" '
+              def epoch: sub("\\+00:00$"; "Z") | sub("\\.[0-9]+Z$"; "Z") | try fromdateiso8601 catch null;
+              ($protected | split("\n")) as $keep
+              | .imageDetails[]
               | select((.imageTags // []) | length == 0)
-              | select(.imageDigest as $digest | ($protected | split("\n") | index($digest) | not))
+              | select(.imageDigest as $digest | ($keep | index($digest) | not))
+              | select((.imagePushedAt | epoch) as $pushed | $pushed != null and (now - $pushed) > $grace)
               | .imageDigest
-            ' images.json > orphaned-digests.txt
+            ' images.json > orphaned-digests.txt || return 1
+
+            [ "$incomplete" -eq 0 ] || return 2
+            return 0
           }
 
-          # ECR rejects a child manifest while an untagged Image Index still references it,
-          # and its image listing may briefly outlive the corresponding registry manifest.
-          # Never delete from an incomplete protection set; wait and recalculate instead.
-          for attempt in {1..6}; do
+          for attempt in $(seq 1 "$MAX_PASSES"); do
             collect_status=0
             collect_orphans || collect_status=$?
             if [[ "$collect_status" -ne 0 ]]; then
-              if [[ "$collect_status" -eq 2 && "$attempt" -lt 6 ]]; then
-                echo "ECR Public metadata has not converged; retrying cleanup in 5 seconds."
-                sleep 5
+              if [[ "$attempt" -lt "$MAX_PASSES" ]]; then
+                echo "ECR Public metadata has not converged; retrying cleanup in ${RETRY_DELAY} seconds."
+                sleep "$RETRY_DELAY"
                 continue
               fi
-              echo "::error::Unable to collect a complete ECR Public protection set."
-              exit 1
+              echo "::warning::Skipping ECR Public cleanup: the protection set could not be collected completely."
+              exit 0
             fi
             if [[ ! -s orphaned-digests.txt ]]; then
               echo "No unreferenced ECR Public manifests remain."
@@ -104,22 +122,25 @@ jobs:
             done
 
             if (( deleted_count == 0 )); then
-              echo "::error::ECR Public cleanup made no progress; retained orphan manifests require investigation."
-              exit 1
+              # ECR refuses to delete a manifest a tagged index still references, which means the
+              # listing and the registry disagree. Leave it for the next run instead of retrying.
+              echo "::warning::No orphan could be deleted; leaving ECR Public cleanup to the next run."
+              exit 0
             fi
 
-            if [[ "$attempt" -lt 6 ]]; then
-              echo "Waiting 5 seconds for ECR Public deletion metadata to converge."
-              sleep 5
+            if [[ "$attempt" -lt "$MAX_PASSES" ]]; then
+              echo "Waiting ${RETRY_DELAY} seconds for ECR Public deletion metadata to converge."
+              sleep "$RETRY_DELAY"
             fi
           done
 
-          if ! collect_orphans; then
-            echo "::error::Unable to collect a complete ECR Public protection set after retries."
-            exit 1
+          collect_status=0
+          collect_orphans || collect_status=$?
+          if [[ "$collect_status" -ne 0 ]]; then
+            echo "::warning::ECR Public metadata is still incomplete; the remaining orphans are left for the next run."
+            exit 0
           fi
           if [[ -s orphaned-digests.txt ]]; then
-            echo "::error::ECR Public cleanup left the following unreferenced manifests after six passes:"
+            echo "::warning::Unreferenced ECR Public manifests remain after ${MAX_PASSES} passes and are left for the next run:"
             cat orphaned-digests.txt
-            exit 1
           fi
