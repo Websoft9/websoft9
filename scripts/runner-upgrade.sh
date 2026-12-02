@@ -190,6 +190,27 @@ ensure_env_default() {
   grep -q "^${key}=" "$INSTALL_PATH/.env" || set_env_value "$key" "$value"
 }
 
+enable_console_https() {
+  docker exec "$CONTAINER_NAME" sh -ec '
+    export WEBSOFT9_APPHUB_CONFIG_PATH="${WEBSOFT9_APPHUB_CONFIG_PATH:-${WEBSOFT9_APPHUB_CONFIG_DIR:-${WEBSOFT9_CUSTOM_ROOT:-${WEBSOFT9_DATA_ROOT:-/opt/websoft9/data}/config}/apphub}/config.ini}"
+    [ -z "$(websoft9 getconfig --section platform_gateway --key bound_domain | tr -d "[:space:]")" ] || exit 0
+    case "$(websoft9 getconfig --section platform_gateway --key https_enabled | tr "[:upper:]" "[:lower:]" | tr -d "[:space:]")" in
+      ""|false|0|no|off)
+        websoft9 setconfig --section platform_gateway --key https_enabled --value true >/dev/null
+        case "$(websoft9 getconfig --section platform_gateway --key force_https | tr "[:upper:]" "[:lower:]" | tr -d "[:space:]")" in
+          true|1|yes|on) websoft9 setconfig --section platform_gateway --key force_https --value false >/dev/null ;;
+        esac
+        for _ in 1 2 3 4 5 6 7 8 9 10; do
+          sleep 1
+          curl -ksf --max-time 2 https://127.0.0.1:9000/w9gateway/healthz >/dev/null && exit 0
+        done
+        websoft9 setconfig --section platform_gateway --key https_enabled --value false >/dev/null
+        sleep 2
+        exit 1 ;;
+    esac
+  ' >/dev/null 2>&1 || log_warn "skipped automatic HTTPS setup for IP console"
+}
+
 # The reason code is what the console turns into an explanation and a next step; the detail stays
 # human readable for the operator who reads the raw state file or the log.
 restore_and_restart() {
@@ -306,6 +327,7 @@ main() {
     restore_and_restart health_check_timeout
   fi
   log_info "container is healthy after $(elapsed_seconds "$RUN_STARTED_AT")s"
+  enable_console_https
 
   write_state applying "validating platform health" "" verify
   log_step "running the platform health check"
