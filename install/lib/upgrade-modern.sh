@@ -67,6 +67,27 @@ _export_modern_runtime_config_to_data_root() {
   [ -s "$runtime_system_config_path" ] || log_warn "Failed to export runtime system config; new runtime will use the available persistent or image defaults"
 }
 
+_enable_modern_ip_console_https() {
+  docker exec "$MODERN_CONTAINER_NAME" sh -ec '
+    export WEBSOFT9_APPHUB_CONFIG_PATH="${WEBSOFT9_APPHUB_CONFIG_PATH:-${WEBSOFT9_APPHUB_CONFIG_DIR:-${WEBSOFT9_CUSTOM_ROOT:-${WEBSOFT9_DATA_ROOT:-/opt/websoft9/data}/config}/apphub}/config.ini}"
+    [ -z "$(websoft9 getconfig --section platform_gateway --key bound_domain | tr -d "[:space:]")" ] || exit 0
+    case "$(websoft9 getconfig --section platform_gateway --key https_enabled | tr "[:upper:]" "[:lower:]" | tr -d "[:space:]")" in
+      ""|false|0|no|off)
+        websoft9 setconfig --section platform_gateway --key https_enabled --value true >/dev/null
+        case "$(websoft9 getconfig --section platform_gateway --key force_https | tr "[:upper:]" "[:lower:]" | tr -d "[:space:]")" in
+          true|1|yes|on) websoft9 setconfig --section platform_gateway --key force_https --value false >/dev/null ;;
+        esac
+        for _ in 1 2 3 4 5 6 7 8 9 10; do
+          sleep 1
+          curl -ksf --max-time 2 https://127.0.0.1:9000/w9gateway/healthz >/dev/null && exit 0
+        done
+        websoft9 setconfig --section platform_gateway --key https_enabled --value false >/dev/null
+        sleep 2
+        exit 1 ;;
+    esac
+  ' >/dev/null 2>&1 || log_warn "Skipped automatic HTTPS setup for IP console"
+}
+
 # 回退到升级前备份点：物料 + 主数据卷
 _upgrade_modern_rollback() {
   local install_path="$1"
@@ -253,6 +274,8 @@ run_upgrade_modern() {
     _upgrade_modern_rollback "$install_path" "$backup_dir"
     die "$EXIT_VALIDATE" "Upgrade failed (scheduled task recovery)"
   fi
+
+  _enable_modern_ip_console_https
 
   log_info "==== Upgrade successful ===="
   print_runtime_summary upgrade "$install_path" "$console_port" "$backup_dir"
