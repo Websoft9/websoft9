@@ -17,10 +17,13 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import yaml
+from dotenv import dotenv_values
 
 from src.core.exception import CustomException
 from src.schemas.appInstall import appInstall
 from src.services import app_manager as app_module
+from src.services import common_check
 from src.services.app_manager import AppManger
 
 APP_NAME = 'wpplugin'
@@ -241,6 +244,91 @@ def _stages(install):
     return [entry[1] for entry in install.state.logs]
 
 
+@pytest.fixture
+def caddy_install(install, monkeypatch):
+    template = install.library / 'caddy'
+    template.mkdir()
+    (template / '.env').write_text('# Caddy\n')
+    (template / 'variables.json').write_text(json.dumps({
+        'name': 'caddy', 'edition': [{'dist': 'community', 'version': ['2.11', 'latest']}],
+        'services': {'caddy': {
+            'scope': 'public', 'image': {'tagFrom': 'edition'}, 'ports': [{
+                'port': 80, 'public': True, 'endpoints': [{'roles': ['gateway'], 'scheme': 'http', 'path': '/'}],
+            }],
+        }},
+    }))
+    (template / 'docker-compose.yml').write_text(yaml.safe_dump({'services': {'caddy': {
+        'image': 'caddy:2.11', 'ports': ['9001:80'], 'env_file': ['.env'],
+    }}}))
+    captured = {}
+
+    def push(path, url):
+        workspace = Path(path)
+        captured['compose'] = yaml.safe_load((workspace / 'docker-compose.yml').read_text())
+        captured['env'] = dotenv_values(workspace / '.env')
+        captured['variables'] = json.loads((workspace / 'variables.json').read_text())
+        captured['workspace'] = workspace
+
+    monkeypatch.setattr(install.manager, '_init_local_repo_and_push_to_remote', push)
+    return install, captured
+
+
+@pytest.mark.parametrize('proxy_enabled', [True, False])
+def test_caddy_deploys_from_a_rendered_snapshot(caddy_install, proxy_enabled):
+    install, captured = caddy_install
+    payload = _payload('caddy', edition={'dist': 'community', 'version': 'latest'},
+                       proxy_enabled=proxy_enabled, settings={} if proxy_enabled else {'W9_HTTP_PORT_SET': '19001'})
+
+    _install(install, payload, tracked_app_id='caddy_ab123')
+
+    service = captured['compose']['services']['caddy']
+    assert service['image'] == 'caddy:latest'
+    assert service['container_name'] == 'caddy_ab123'
+    assert service.get('ports') == (None if proxy_enabled else ['19001:80'])
+    assert captured['env']['W9_APP_NAME'] == 'caddy'
+    assert 'W9_URL' not in captured['env']
+    assert 'services' in captured['variables']
+    assert install.state.secrets == []
+    assert install.portainer.created[0][:2] == ('caddy_ab123', 42)
+    if proxy_enabled:
+        proxy, = install.proxy.created
+        assert (proxy['app_id'], proxy['forward_port'], proxy['forward_scheme']) == ('caddy_ab123', 80, 'http')
+        assert proxy['domain_names'] == payload.domain_names
+    else:
+        assert install.proxy.created == []
+    assert not captured['workspace'].exists()
+
+
+def test_caddy_gateway_failure_rolls_back(caddy_install):
+    install, captured = caddy_install
+    install.proxy.create_error = CustomException(400, 'Invalid Request', 'Gateway failed')
+    payload = _payload('caddy', edition={'dist': 'community', 'version': '2.11'}, proxy_enabled=True)
+    with pytest.raises(CustomException, match='Gateway failed'):
+        _install(install, payload, tracked_app_id='caddy_ab123')
+    assert install.portainer.removed_stacks == [(77, 42)]
+    assert install.gitea.removed == ['caddy_ab123']
+    assert not captured['workspace'].exists()
+
+
+def test_caddy_precheck_only_checks_explicitly_published_ports(caddy_install, monkeypatch):
+    install, _ = caddy_install
+    monkeypatch.setattr(common_check, 'PortainerManager', lambda: install.portainer)
+    monkeypatch.setattr(common_check, 'GiteaManager', lambda: install.gitea)
+    monkeypatch.setattr(common_check, 'check_appId', lambda *args: None)
+    monkeypatch.setattr(common_check, 'check_endpointId', lambda *args: None)
+    monkeypatch.setattr(common_check, 'check_domain_names', lambda *args: None)
+    monkeypatch.setattr(common_check, '_get_host_bound_ports', lambda: {9001})
+    payload = _payload('caddy', edition={'dist': 'community', 'version': '2.11'}, proxy_enabled=True)
+
+    common_check.install_validate(payload, 42, str(install.library))
+
+    direct = payload.model_copy(update={'proxy_enabled': False, 'settings': {'W9_HTTP_PORT_SET': '9001'}})
+    with pytest.raises(CustomException) as exc:
+        common_check.install_validate(direct, 42, str(install.library))
+    assert exc.value.status_code == 400
+    assert 'Port 9001 is already in use' in exc.value.details
+
+
 def test_explicit_local_library_can_install_while_official_assets_are_unavailable(install, monkeypatch, tmp_path):
     marker = tmp_path / 'unavailable.json'
     marker.write_text('{"status":"unavailable"}')
@@ -356,6 +444,37 @@ def test_the_local_endpoint_is_used_when_none_is_given(install):
 
 
 # ── URL rewriting ─────────────────────────────────────────────────────────
+
+
+def test_wordpress_push_receives_materialized_runtime_without_legacy_env(install, monkeypatch):
+    app_dir = install.library / 'wordpress'
+    app_dir.mkdir()
+    (app_dir / '.env').write_text('WORDPRESS_DB_PASSWORD=template-default\n')
+    (app_dir / 'docker-compose.yml').write_text('services: {}\n')
+    render = {
+        'services': {
+            'wordpress': {'container_name': 'wptest', 'environment': {'WP_HOME': 'wp.example.com', 'WORDPRESS_DB_PASSWORD': 'generated'}},
+            'mysql': {'environment': {'MYSQL_PASSWORD': 'generated'}},
+        },
+    }
+    monkeypatch.setattr(app_module, 'prepare_service_package', lambda *args: render)
+
+    def push(path, url):
+        directory = Path(path)
+        environment = dotenv_values(directory / '.env')
+        compose = yaml.safe_load((directory / 'docker-compose.yml').read_text())
+        assert environment == {'WP_HOME': 'wp.example.com', 'WORDPRESS_DB_PASSWORD': 'generated'}
+        assert compose['services']['wordpress']['env_file'] == '.env'
+        assert compose['services']['mysql']['environment']['MYSQL_PASSWORD'] == 'generated'
+        install.state.pushed.append((path, url))
+
+    install.manager._init_local_repo_and_push_to_remote = push
+    _install(install, payload=_payload(app_name='wordpress', app_id='wptest', proxy_enabled=True),
+             tracked_app_id='wptest', endpointId=42)
+
+    assert len(install.state.pushed) == 1
+    assert install.state.secrets == []
+    assert install.proxy.created[0]['forward_port'] == 80
 
 
 def test_an_ip_gets_the_published_port_appended(install):

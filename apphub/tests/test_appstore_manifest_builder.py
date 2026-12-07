@@ -132,6 +132,55 @@ def test_build_manifests_includes_complete_wordpress_metadata(tmp_path):
     assert wordpress["help"] == {"en": "https://example.test/help"}
 
 
+@pytest.mark.parametrize("schema, access_content, valid", [
+    ("2", None, True), ("3", None, False), ("3", b"verified", True), ("3", b"tampered", False),
+])
+def test_library_schema_three_verifies_access_types(tmp_path, monkeypatch, schema, access_content, valid):
+    metadata_folder = tmp_path / "metadata"
+    metadata_folder.mkdir()
+    (tmp_path / "library.json").write_text(json.dumps({"schemaVersion": schema}))
+    metadata = {}
+    for key, filename in runtime_assets.SHARED_DICTIONARIES:
+        value = access_content if key == "accessTypes" else b"verified"
+        if value is not None:
+            (metadata_folder / filename).write_bytes(value)
+            metadata[key] = {"path": f"metadata/{filename}", "sha256": hashlib.sha256(b"verified").hexdigest()}
+    bundle = {
+        "library_manifest": {"schemaVersion": schema, "metadata": metadata},
+        "library_manifest_url": "https://example.test/library/manifest.json",
+    }
+    monkeypatch.setattr(runtime_assets, "fetch_library_apps_index_payload", lambda bundle: None)
+
+    runtime_assets.check_schema_version(schema, "library")
+    if valid:
+        runtime_assets.verify_library_source(tmp_path, bundle, full_package=True)
+    else:
+        with pytest.raises(runtime_assets.AppStoreTransientError, match="accessTypes"):
+            runtime_assets.verify_library_source(tmp_path, bundle, full_package=True)
+
+
+def test_official_services_preview_does_not_require_legacy_env(tmp_path):
+    media_root = tmp_path / "media"
+    (media_root / "json").mkdir(parents=True)
+    _write_product(media_root / "json" / "product_en.json")
+    library_root = tmp_path / "library"
+    _write_wordpress_library(library_root)
+    app_dir = library_root / "apps" / "wordpress"
+    (app_dir / ".env").write_text("")
+    (app_dir / "variables.json").write_text(json.dumps({
+        "edition": [{"dist": "community", "version": ["6.6"]}],
+        "services": {"wordpress": {"scope": "public", "ports": [
+            {"port": 443, "public": False, "endpoints": [{"scheme": "https", "path": "/"}]},
+        ]}},
+    }))
+
+    preview = runtime_assets.build_app_store_manifest(media_root / "json", library_root / "apps", "en")
+
+    app, = preview["apps"]
+    assert app["is_web_app"] is True
+    assert app["default_scheme"] == "https"
+
+
 def test_build_manifest_adds_library_catalog_metadata_without_changing_product_entries(tmp_path):
     media_root = tmp_path / "media"
     media_json = media_root / "json"

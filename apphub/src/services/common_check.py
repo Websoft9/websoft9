@@ -21,6 +21,7 @@ from src.services.install_profile import (
 from src.services.portainer_manager import PortainerManager
 from src.services.product_metadata import read_product_edition
 from src.services.proxy_manager import ProxyManager
+from src.services.service_package import prepare_service_package
 
 
 def _get_host_bound_ports() -> set:
@@ -266,9 +267,6 @@ def install_validate(appInstall: appInstall, endpointId: int, library_path: str 
     if not library_path:
         require_appstore_assets()
     try:
-        portainerManager = PortainerManager()
-        giteaManager = GiteaManager()
-
         # Get the app_name and app_version
         app_name = appInstall.app_name
         app_version = appInstall.edition.version
@@ -279,14 +277,26 @@ def install_validate(appInstall: appInstall, endpointId: int, library_path: str 
 
         # Check the app_name and app_version is exists in docker library
         check_appName_and_appVersion(app_name, app_version, library_path)
-
         library_path = library_path or ConfigManager("system.ini").get_value("docker_library", "path")
+        app_directory = os.path.join(library_path, app_name)
+        service_compose = prepare_service_package(app_directory, appInstall, app_id)
+
+        portainerManager = PortainerManager()
+        giteaManager = GiteaManager()
+
+        if service_compose is not None:
+            check_appId(app_id, endpointId, giteaManager, portainerManager)
+            if proxy_enabled:
+                check_domain_names(domain_names or [])
+            check_endpointId(endpointId, portainerManager)
+            check_port_conflicts(appInstall.settings)
+            return
+
         validate_profile_settings(
             os.path.join(library_path, app_name),
             appInstall.profile,
             appInstall.settings,
         )
-        app_directory = os.path.join(library_path, app_name)
         if is_external_database_profile(app_directory, appInstall.profile):
             # ``validate_external_database_connection`` already rejects empty
             # values with a 400; reading the fields defensively keeps a missing

@@ -53,6 +53,7 @@ EXTERNAL_DATABASE_PROFILE = "external-db"
 SHARED_DICTIONARIES: tuple[tuple[str, str], ...] = (
     ("databaseTypes", "database-types.json"),
     ("secretRules", "secret-rules.json"),
+    ("accessTypes", "access-types.json"),
 )
 EXTERNAL_DATABASE_SETTING_KEYS = (
     "W9_DB_HOST_SET",
@@ -70,7 +71,7 @@ _V2_APPSTORE_MANIFEST_PATH = "appstore/{channel}/manifests/appstore-manifest.jso
 SUPPORTED_APPSTORE_SCHEMAS = {
     "root": frozenset({"1", "2"}),
     "catalog": frozenset({"1"}),
-    "library": frozenset({"1", "2"}),
+    "library": frozenset({"1", "2", "3"}),
 }
 LOCAL_MANIFEST_SCHEMA = "1"
 
@@ -900,8 +901,8 @@ def fetch_appstore_manifests(
         "catalog_manifest": catalog_manifest,
         "library_manifest": library_manifest,
     }
-    if appstore_manifest["schemaVersion"] == "2":
-        for entry_key, _ in SHARED_DICTIONARIES:
+    if appstore_manifest["schemaVersion"] == "2" or library_manifest.get("schemaVersion") == "3":
+        for entry_key in required_library_dictionaries(library_manifest):
             if library_dictionary_entry(bundle, entry_key) is None:
                 raise AppStoreTransientError(f"missing required {entry_key} declaration")
     return bundle
@@ -1311,7 +1312,7 @@ def _fetch_library_json(manifest_bundle: dict[str, object], key: str) -> dict[st
         check_schema_version(payload.get("schemaVersion"), "library")
     if (
         key == "appsIndex"
-        and library_manifest.get("schemaVersion") == "2"
+        and library_manifest.get("schemaVersion") in {"2", "3"}
         and payload.get("metadata") != library_manifest.get("metadata")
     ):
         raise AppStoreTransientError("appsIndex metadata does not match the library manifest")
@@ -1392,6 +1393,12 @@ def _verify_apps_tree(library_root: Path, payload: dict[str, object]) -> None:
             raise AppStoreTransientError(f"app fingerprint mismatch for {key}: expected {expected}, got {actual}")
 
 
+def required_library_dictionaries(manifest: dict) -> set[str]:
+    if manifest.get("schemaVersion") == "3":
+        return {key for key, _ in SHARED_DICTIONARIES}
+    return {"databaseTypes", "secretRules"}
+
+
 def verify_library_source(
     library_root: Path, manifest_bundle: dict[str, object] | None, *, full_package: bool = False
 ) -> None:
@@ -1400,7 +1407,7 @@ def verify_library_source(
         _verify_apps_tree(library_root, payload)
     manifest = (manifest_bundle or {}).get("library_manifest", {})
     strict_metadata = (
-        isinstance(manifest, dict) and manifest.get("schemaVersion") == "2"
+        isinstance(manifest, dict) and manifest.get("schemaVersion") in {"2", "3"}
     ) or ((manifest_bundle or {}).get("appstore_manifest") or {}).get("schemaVersion") == "2"
     metadata_path = library_root / "library.json"
     if isinstance(manifest, dict) and (strict_metadata or metadata_path.is_file()):
@@ -1415,6 +1422,8 @@ def verify_library_source(
         if full_package and strict_metadata:
             for entry_key, file_name in SHARED_DICTIONARIES:
                 entry = library_dictionary_entry(manifest_bundle, entry_key)
+                if entry is None and entry_key not in required_library_dictionaries(manifest):
+                    continue
                 dictionary = library_root / "metadata" / file_name
                 if entry is None or not dictionary.is_file() or file_sha256(dictionary) != entry["sha256"]:
                     raise AppStoreTransientError(f"embedded {entry_key} does not match the library manifest")
@@ -2539,6 +2548,12 @@ def build_app_store_manifest(media_json_root: Path, library_root: Path, locale: 
             if not distribution:
                 raise ValueError("variables.json has no valid edition")
             env_values = load_env_values(env_path)
+            service_fields = {}
+            if "services" in variables_metadata or isinstance(variables_metadata.get("access"), list):
+                from src.services.service_package import service_install_fields, service_preview_fields
+
+                service_fields = service_preview_fields(variables_metadata)
+                service_fields.update(service_install_fields(variables_metadata, app_dir))
         except (OSError, json.JSONDecodeError, ValueError) as exc:
             skipped["invalid-library-metadata"] += 1
             verbose_log(f"[platform-assets] skipping {app_key}: invalid Library metadata: {exc}")
@@ -2557,6 +2572,7 @@ def build_app_store_manifest(media_json_root: Path, library_root: Path, locale: 
             "settings": get_install_settings(env_values),
             "is_web_app": "W9_URL" in env_values,
             "default_scheme": default_scheme,
+            **service_fields,
         })
         updated_at = updated_at_by_key.get(app_key)
         if updated_at:

@@ -355,6 +355,21 @@ def test_install_validation_runs_every_gate(orchestration):
     assert ("ports", {"W9_HTTP_PORT_SET": 8080}) in orchestration.calls
 
 
+@pytest.mark.parametrize("metadata", [{"services": {}}, {"access": []}])
+def test_legacy_install_rejects_new_package_formats_before_deployment(tmp_path, monkeypatch, metadata):
+    library = _library(tmp_path)
+    variables_path = library / "wordpress" / "variables.json"
+    variables = json.loads(variables_path.read_text())
+    variables_path.write_text(json.dumps({**variables, **metadata}))
+    monkeypatch.setattr(check_module, "PortainerManager", lambda: pytest.fail("must not connect to Portainer"))
+    monkeypatch.setattr(check_module, "GiteaManager", lambda: pytest.fail("must not connect to Gitea"))
+
+    with pytest.raises(CustomException) as exc:
+        check_module.install_validate(_install_payload(), 21, str(library))
+
+    assert exc.value.status_code == 409
+
+
 def test_install_validation_skips_the_proxy_check_without_a_proxy(orchestration):
     check_module.install_validate(_install_payload(proxy_enabled=False, domain_names=["192.0.2.10"]), 21)
 
@@ -462,7 +477,7 @@ def test_container_port_sources_include_stopped_containers(monkeypatch):
         lambda: SimpleNamespace(containers=SimpleNamespace(list=lambda all=False: containers)),
     )
 
-    assert port_module._container_port_sources() == {9001: "container"}
+    assert port_module._container_port_sources() == {(9001, "tcp"): "container"}
 
 
 def test_a_broken_docker_socket_yields_no_container_ports(monkeypatch):
@@ -478,7 +493,10 @@ def test_installing_port_sources_come_from_the_install_tasks(monkeypatch):
     ]
     monkeypatch.setattr(port_module, "list_install_tasks_readonly", lambda statuses: tasks)
 
-    assert port_module._installing_port_sources() == {9002: "installing"}
+    assert port_module._installing_port_sources() == {
+        (9002, "tcp"): "installing",
+        (9002, "udp"): "installing",
+    }
 
 
 def test_an_install_task_read_failure_yields_no_ports(monkeypatch):
@@ -492,8 +510,8 @@ def test_an_install_task_read_failure_yields_no_ports(monkeypatch):
 
 
 def test_installing_ports_take_precedence_over_container_ports(monkeypatch):
-    monkeypatch.setattr(port_module, "_container_port_sources", lambda: {9001: "container"})
-    monkeypatch.setattr(port_module, "_installing_port_sources", lambda: {9001: "installing"})
+    monkeypatch.setattr(port_module, "_container_port_sources", lambda: {(9001, "tcp"): "container"})
+    monkeypatch.setattr(port_module, "_installing_port_sources", lambda: {(9001, "udp"): "installing"})
 
     assert port_module.collect_port_sources() == {9001: "installing"}
 

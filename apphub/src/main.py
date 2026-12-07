@@ -15,6 +15,7 @@ from src.api.v1.routers import appstore_sync as api_appstore_sync
 from src.api.v1.routers import auth as api_auth
 from src.api.v1.routers import backup as api_backup
 from src.api.v1.routers import compose_app as api_compose_app
+from src.api.v1.routers import domains as api_domains
 from src.api.v1.routers import host_access as api_host_access
 from src.api.v1.routers import integrations as api_integrations
 from src.api.v1.routers import logs as api_logs
@@ -226,5 +227,6 @@ app.include_router(api_appstore_sync.router, tags=["appstore-sync"])
 app.include_router(api_setup_wizard.router, tags=["setup-wizard"])
 app.include_router(api_scheduled_tasks.router, tags=["scheduled-tasks"])
 app.include_router(api_ports.router, tags=["ports"])
+app.include_router(api_domains.router, tags=["domains"])
 
 remove_422_responses()

@@ -62,6 +62,25 @@ def test_refresh_skips_invalid_app_and_keeps_valid_apps(tmp_path):
     assert [app["key"] for app in get_local_app_store_apps(tmp_path)] == ["canvas"]
 
 
+def test_services_preview_does_not_require_legacy_env(tmp_path):
+    _write_app(tmp_path, "caddy")
+    app_dir = tmp_path / "apps" / "caddy"
+    (app_dir / ".env").write_text("")
+    (app_dir / "variables.json").write_text(json.dumps({
+        "edition": [{"dist": "community", "version": ["2.11"]}],
+        "services": {"caddy": {"scope": "public", "ports": [
+            {"port": 80, "public": False, "endpoints": [{"scheme": "http", "path": "/"}]},
+        ]}},
+    }))
+
+    reload_local_app_catalog(tmp_path)
+
+    app, = get_local_app_store_apps(tmp_path)
+    assert app["is_web_app"] is True
+    assert app["default_scheme"] == "http"
+    assert app["settings"] == {}
+
+
 def test_refresh_preserves_previous_manifest_when_no_valid_apps_exist(tmp_path):
     _write_app(tmp_path, "canvas")
     reload_local_app_catalog(tmp_path)

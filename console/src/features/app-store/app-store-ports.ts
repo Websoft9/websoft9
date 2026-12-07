@@ -24,7 +24,10 @@ export function isPortSettingKey(key: string, options: PortSettingKeyOptions = {
     return !(Boolean(options.externalDatabase) && normalizedKey === 'W9_DB_PORT_SET')
 }
 
-export async function fetchPortSuggestions(keys: string[], signal?: AbortSignal): Promise<PortSuggestion[]> {
+export async function fetchPortSuggestions(
+    keys: string[],
+    options: { exclude?: number[]; signal?: AbortSignal } = {},
+): Promise<PortSuggestion[]> {
     const response = await fetch('/api/ports/suggest', {
         method: 'POST',
         credentials: 'include',
@@ -32,8 +35,12 @@ export async function fetchPortSuggestions(keys: string[], signal?: AbortSignal)
             Accept: 'application/json',
             'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ ports: keys.map((key) => ({ key })) }),
-        signal,
+        body: JSON.stringify({
+            ports: keys.map((key) => ({ key })),
+            // Ports already shown in the dialog must not come back as suggestions.
+            exclude: options.exclude ?? [],
+        }),
+        signal: options.signal,
     })
 
     if (!response.ok) {

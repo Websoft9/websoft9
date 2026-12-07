@@ -1213,7 +1213,7 @@ ${customCertIntermediate.trim()}`
                 </div>
             ) : null}
 
-            {(serviceAccessCards.length > 0 || accountEntries.length > 0 || Boolean(data?.credentials?.length || data?.cli_commands?.length)) ? (
+            {(serviceAccessCards.length > 0 || accountEntries.length > 0 || Boolean(data?.credentials?.length || data?.cli_commands?.length || data?.credential_login_help)) ? (
                 <div className="myapps-creds-section">
                     <div className="myapps-creds-section-head">
                         <div className="myapps-section-label-bar">

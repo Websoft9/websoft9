@@ -72,6 +72,16 @@ function scanFileForChinese(relativePath) {
 const shellResources = normalizeLocaleNamespaces(loadShellResources())
 const guardedResourcePairs = [
     {
+        label: 'appStorePage.install',
+        enPath: 'shell.appStorePage.install',
+        zhPath: 'shell.appStorePage.install',
+    },
+    {
+        label: 'appStorePage.detail',
+        enPath: 'shell.appStorePage.detail',
+        zhPath: 'shell.appStorePage.detail',
+    },
+    {
         label: 'servicesPage.descriptions',
         enPath: 'shell.servicesPage.descriptions',
         zhPath: 'shell.servicesPage.descriptions',

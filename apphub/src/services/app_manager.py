@@ -6,7 +6,6 @@ import contextlib
 import ipaddress
 import json
 import os
-import random
 import re
 import shutil
 import tempfile
@@ -79,6 +78,7 @@ from src.services.install_secrets import forget_install_secrets, initialize_inst
 from src.services.integration_credentials import IntegrationCredentialProvider
 from src.services.portainer_manager import PortainerManager
 from src.services.proxy_manager import ProxyManager
+from src.services.service_package import SERVICE_HTTP_PORT, prepare_service_package, write_wordpress_runtime
 from src.utils.async_utils import AsyncWrapper
 from src.utils.file_manager import FileHelper
 from src.utils.password_generator import PasswordGenerator
@@ -1435,6 +1435,18 @@ class AppManger:
         tracking_id: str | None = None,
         library_path: str | None = None,
     ):
+        with tempfile.TemporaryDirectory(prefix="w9-install-") as workspace:
+            return self._deploy_app(appInstall, endpointId, tracked_app_id, tracking_id, library_path, workspace)
+
+    def _deploy_app(
+        self,
+        appInstall: appInstall,
+        endpointId: int | None,
+        tracked_app_id: str | None,
+        tracking_id: str | None,
+        library_path: str | None,
+        app_tmp_dir_path: str,
+    ):
         """
         Install app
 
@@ -1496,41 +1508,30 @@ class AppManger:
             if uses_external_database and not external_database_type:
                 raise CustomException(400, "Invalid Request", "The external database type could not be resolved")
 
-            # Create a temporary directory.
-            app_tmp_dir = "/tmp"
-            # Get system time
-            now = datetime.now()
-            # Convert the time to a string
-            timestamp_str = now.strftime("%Y%m%d%H%M%S%f")
-            # Generate a random number
-            rand_num = random.randint(1000, 9999)
-
-            # The temporary directory path.
-            app_tmp_dir_path = f"{app_tmp_dir}/{app_name}_{timestamp_str}_{rand_num}"
-
-            # If the temporary directory does not exist, create it.
-            if not os.path.exists(app_tmp_dir):
-                os.makedirs(app_tmp_dir)
-
-            # If the specific target folder already exists, remove it before copying.
-            if os.path.exists(app_tmp_dir_path):
-                shutil.rmtree(app_tmp_dir_path)
-
-            # Copy the entire directory.
-            shutil.copytree(local_path, app_tmp_dir_path)
+            shutil.copytree(local_path, app_tmp_dir_path, dirs_exist_ok=True)
             os.chmod(app_tmp_dir_path, 0o700)
 
-            materialize_profile_template(app_tmp_dir_path, profile)
+            service_compose = prepare_service_package(app_tmp_dir_path, appInstall, app_id)
+            native_wordpress = service_compose is not None and app_name == "wordpress"
+            if native_wordpress:
+                write_wordpress_runtime(app_tmp_dir_path, service_compose)
+            elif service_compose is not None:
+                Path(app_tmp_dir_path, "docker-compose.yml").write_text(
+                    yaml.safe_dump(service_compose, sort_keys=False), encoding="utf-8"
+                )
+            else:
+                materialize_profile_template(app_tmp_dir_path, profile)
 
             # Modify the env file
             env_file_path = f"{app_tmp_dir_path}/.env"
             envHelper = EnvHelper(env_file_path)
 
             # Set the install info to env file
-            envHelper.set_value("W9_ID", app_id)
-            envHelper.set_value("W9_APP_NAME", app_name)
-            envHelper.set_value("W9_DIST", "community")
-            envHelper.set_value("W9_VERSION", app_version)
+            if not native_wordpress:
+                envHelper.set_value("W9_ID", app_id)
+                envHelper.set_value("W9_APP_NAME", app_name)
+                envHelper.set_value("W9_DIST", "community")
+                envHelper.set_value("W9_VERSION", app_version)
 
             # Connection keys the template itself declares stay in ``.env``. The
             # install form keys of a declaration-only template are inputs only.
@@ -1538,10 +1539,11 @@ class AppManger:
                 key for key in EXTERNAL_DATABASE_CONNECTION_SETTING_KEYS if key in (envHelper.get_all_values() or {})
             }
 
-            initialize_install_secrets(app_tmp_dir_path, app_id, app_name, settings)
+            if service_compose is None:
+                initialize_install_secrets(app_tmp_dir_path, app_id, app_name, settings)
 
             # Set the settings to env file
-            if settings:
+            if settings and service_compose is None:
                 for key, value in settings.items():
                     envHelper.set_value(key, value)
 
@@ -1584,7 +1586,7 @@ class AppManger:
             # url_with_port = envHelper.get_value("W9_URL_WITH_PORT")
             w9_url_with_replace = envHelper.get_value("W9_URL_REPLACE")
 
-            if is_web_app is not None:
+            if service_compose is None and is_web_app is not None:
                 if not domain_names:
                     # A web application without domain names used to fail later with an obscure
                     # IndexError; report it as a request problem instead.
@@ -1734,7 +1736,10 @@ class AppManger:
         # Install app - Step 5 : create proxy in nginx proxy manager
         try:
             # check the app is web app
-            if is_web_app is not None and proxy_enabled and domain_names:
+            if service_compose is not None and proxy_enabled and domain_names:
+                add_installing_logs(app_uuid, "Configuring the domain", f"Configuring reverse proxy for {app_id}:{SERVICE_HTTP_PORT}")
+                ProxyManager().create_proxy_by_app(domain_names, app_id, SERVICE_HTTP_PORT, forward_scheme="http")
+            elif is_web_app is not None and proxy_enabled and domain_names:
                 # Get the forward port form env file
                 http_port = EnvHelper(env_file_path).get_value("W9_HTTP_PORT")
                 https_port = EnvHelper(env_file_path).get_value("W9_HTTPS_PORT")
@@ -1814,8 +1819,6 @@ class AppManger:
         # remove app from installing
         remove_app_installation(app_uuid)
 
-        # Remove the tmp dir
-        shutil.rmtree(app_tmp_dir_path)
         # 等待1秒
         time.sleep(1)
 

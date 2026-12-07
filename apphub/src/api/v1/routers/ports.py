@@ -2,7 +2,7 @@ from fastapi import APIRouter, Query
 
 from src.core.exception import CustomException
 from src.schemas.errorResponse import ErrorResponse
-from src.schemas.portAllocation import PortCheckResponse, PortSuggestRequest, PortSuggestResponse
+from src.schemas.portAllocation import PortCheckResponse, PortProtocol, PortSuggestRequest, PortSuggestResponse
 from src.services.port_allocator import check_ports, suggest_ports
 
 router = APIRouter()
@@ -20,7 +20,14 @@ router = APIRouter()
 )
 def suggest_install_ports(payload: PortSuggestRequest):
     keys = [item.key for item in payload.ports]
-    return {"suggestions": suggest_ports(keys)}
+    protocols = [list[str](item.protocols) if item.protocols else None for item in payload.ports]
+    return {
+        "suggestions": suggest_ports(
+            keys,
+            protocols if any(protocols) else None,
+            [port for port in payload.exclude if isinstance(port, int)],
+        )
+    }
 
 
 @router.get(
@@ -35,6 +42,7 @@ def suggest_install_ports(payload: PortSuggestRequest):
 )
 def check_host_ports(
     ports: str = Query(..., description="Comma-separated host port list, e.g. 9001,9002"),
+    protocol: PortProtocol | None = None,
 ):
     parsed_ports: list[int] = []
     for raw_port in ports.split(","):
@@ -51,4 +59,4 @@ def check_host_ports(
     if not parsed_ports:
         raise CustomException(400, "Invalid Request", "No ports provided")
 
-    return {"results": check_ports(parsed_ports)}
+    return {"results": check_ports(parsed_ports, protocol)}

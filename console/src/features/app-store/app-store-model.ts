@@ -13,15 +13,36 @@ export function getAppStoreSyncFeedback(status: string | undefined, requestFaile
     }
 }
 
+export type AppStoreSyncFailureKind = 'network' | 'integrity' | 'unavailable' | 'schema' | 'unknown'
+
 export type AppStoreNoticeDescriptor = {
     severity: 'warning' | 'error'
     titleKey: string
     detailKind: 'incompatible' | 'assetsUnavailable' | 'refreshFailed'
+    failureKind?: AppStoreSyncFailureKind
+}
+
+export const APP_STORE_SYNC_FAILURE_MESSAGE_KEYS: Record<AppStoreSyncFailureKind, string> = {
+    network: 'appStorePage.feedback.syncFailure.network',
+    integrity: 'appStorePage.feedback.syncFailure.integrity',
+    unavailable: 'appStorePage.feedback.syncFailure.unavailable',
+    schema: 'appStorePage.feedback.syncFailure.schema',
+    unknown: 'appStorePage.feedback.syncFailure.unknown',
+}
+
+const APP_STORE_SYNC_FAILURE_KINDS: readonly string[] = Object.keys(APP_STORE_SYNC_FAILURE_MESSAGE_KEYS)
+
+export function resolveAppStoreSyncFailureKind(code?: string | null): AppStoreSyncFailureKind {
+    const normalized = (code ?? '').trim().toLowerCase()
+    return APP_STORE_SYNC_FAILURE_KINDS.includes(normalized)
+        ? (normalized as AppStoreSyncFailureKind)
+        : 'unknown'
 }
 
 export function resolveAppStoreNotice(
     syncStatus: string | undefined,
     assetsStatus: string | undefined,
+    lastSyncErrorCode?: string | null,
 ): AppStoreNoticeDescriptor | null {
     const unavailable = assetsStatus === 'unavailable' || assetsStatus === 'updating'
     if (syncStatus === 'incompatible') {
@@ -36,6 +57,7 @@ export function resolveAppStoreNotice(
             severity: 'error',
             titleKey: 'appStorePage.incompatibility.lastSyncTitle',
             detailKind: unavailable ? 'assetsUnavailable' : 'refreshFailed',
+            failureKind: resolveAppStoreSyncFailureKind(lastSyncErrorCode),
         }
     }
     if (assetsStatus === 'updating') {
@@ -90,7 +112,28 @@ export type AppStoreInstallProfile = {
     is_external_database?: boolean
 }
 
+type AppStoreAccessPort = {
+    service: string
+    container_port: number
+    protocol: 'tcp' | 'udp'
+    /** URL-capable listener: only these groups can take a domain. */
+    can_bind_domain?: boolean
+    /** Classified from the endpoint roles: `ui` groups are the ones recommended a domain. */
+    main_kind?: 'ui' | 'api' | 'infra'
+    purpose?: string
+    /** Every listener of the group, carrying the roles that describe what it serves. */
+    endpoints?: Array<{ roles?: string[]; scheme?: string; path?: string }>
+    scope?: 'public' | 'internal' | 'none'
+    port_setting?: string
+}
+
 export type AppStoreApp = {
+    service_install?: {
+        service: string; container_port: number; protocol: 'tcp'; role: string
+        ports?: (AppStoreAccessPort & { scope: NonNullable<AppStoreAccessPort['scope']>; setting: string })[]
+    } | null
+    access?: (AppStoreAccessPort & { id: string; public: boolean; default_mapped_port?: number | null })[] | null
+    unmanaged_ports?: (AppStoreAccessPort & { mapped_port: number })[] | null
     key?: string
     app_origin?: 'local' | 'development'
     hot?: number

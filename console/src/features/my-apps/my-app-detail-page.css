@@ -2,7 +2,8 @@
    My App Detail Page - Legacy Plugin Alignment
    ============================================ */
 
-.myapps-detail-overlay {
+.myapps-detail-overlay,
+.myapps-access-dialog-surface {
     --myapps-detail-overlay: rgba(15, 23, 42, 0.18);
     --myapps-detail-shell-bg: #ffffff;
     --myapps-detail-surface: #ffffff;
@@ -52,6 +53,9 @@
     --myapps-detail-form-field-shadow: inset 0 0 0 1px rgba(148, 163, 184, 0.12);
     --myapps-detail-form-panel-border: #d7dee9;
     --myapps-detail-form-panel-shadow: inset 0 0 0 1px rgba(148, 163, 184, 0.08);
+}
+
+.myapps-detail-overlay {
     background-color: var(--myapps-detail-overlay);
     padding: 24px 16px;
     overflow: auto;
@@ -62,7 +66,8 @@
 }
 
 .app-shell-root--dark .myapps-detail-overlay,
-.myapps-detail-overlay.is-dark {
+.myapps-detail-overlay.is-dark,
+.myapps-access-dialog-surface.is-dark {
     --myapps-detail-overlay: rgba(2, 6, 23, 0.3);
     --myapps-detail-shell-bg: #111827;
     --myapps-detail-surface: #111827;

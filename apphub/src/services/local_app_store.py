@@ -150,6 +150,10 @@ def _build_app(media_path: Path, library_root: Path) -> dict[str, object]:
             "app_origin": "local",
         }
     )
+    from src.services.service_package import service_install_fields, service_preview_fields
+
+    manifest.update(service_preview_fields(variables))
+    manifest.update(service_install_fields(variables, app_dir))
     profiles = _discover_profiles(app_dir, variables)
     if profiles:
         manifest["profiles"] = profiles

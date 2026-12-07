@@ -1,14 +1,19 @@
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
+
+PortProtocol = Literal["tcp", "udp"]
 
 
 class PortSuggestItem(BaseModel):
     key: str = Field(..., title="Install setting key that needs a host port")
+    protocols: list[PortProtocol] | None = Field(None, min_length=1, max_length=2, title="Protocols that must share one port")
 
 
 class PortSuggestRequest(BaseModel):
     ports: list[PortSuggestItem] = Field(..., title="Install setting keys in display order")
+    # Ports the dialog already shows; they are claimed even before the install request.
+    exclude: list[int] = Field(default_factory=list, title="Host ports to avoid")
 
 
 class PortSuggestResult(BaseModel):
