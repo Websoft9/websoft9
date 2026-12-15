@@ -1,6 +1,6 @@
 import { Alert, Box, Button, CircularProgress, IconButton, Menu, MenuItem, Portal, Radio, Switch, Typography } from '@mui/material'
 import { Check, EllipsisVertical, House, Info, KeyRound, Plug, PlugZap, ShieldCheck, ShieldOff, Undo2, X } from 'lucide-react'
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { SurfaceDialog, SurfaceFeedbackToast } from '../../shared/design-system/standard-surfaces'
@@ -1369,42 +1369,65 @@ ${customCertIntermediate.trim()}`
                                                 </div>}</td>
                                                 <td className="myapps-access-entry-cell">{usage || '—'}</td>
                                                 <td>
-                                                    {sortedBindings.map((binding, index) => (
-                                                        <div className="myapps-access-domain-cell" key={binding.proxy_id}>
-                                                            <div className="myapps-access-domain-cell-main">
-                                                                <span className={`myapps-access-domain-ssl${binding.certificate_id ? ' is-secure' : ''}`} title={binding.certificate_id ? 'HTTPS' : 'HTTP'}>
-                                                                    {binding.certificate_id ? <ShieldCheck size={16} /> : <ShieldOff size={16} />}
-                                                                </span>
-                                                                <div className="myapps-access-chips">
-                                                                    {[...binding.domain_names].sort((left, right) =>
-                                                                        Number(right === primaryDomain) - Number(left === primaryDomain)
-                                                                    ).map(domain => {
-                                                                        const url = `${binding.certificate_id ? 'https' : 'http'}://${domain}`
-                                                                        return <div className="myapps-access-domain-line" key={domain}>
-                                                                            <a className="myapps-access-address-link" href={url} rel="noreferrer" target="_blank" title={url}>{domain}</a>
-                                                                            {showPrimaryDomain && (domain === primaryDomain ? (
-                                                                                <span className="myapps-access-chip-star is-on" title={t('myAppsDetailPage.accessPanel.rootUrlBadge')}><House size={14} strokeWidth={2.8} /></span>
-                                                                            ) : binding.enabled !== false && (
-                                                                                <button className="myapps-access-chip-star" type="button" disabled={isRootUrlSubmitting} title={`${t('myAppsDetailPage.accessPanel.setAsRootUrl')}: ${domain}`} aria-label={`${t('myAppsDetailPage.accessPanel.setAsRootUrl')}: ${domain}`} onClick={() => setPendingRootDomain(domain)}><House size={14} /></button>
-                                                                            ))}
-                                                                        </div>
-                                                                    })}
-                                                                </div>
+                                                    {(() => {
+                                                        if (!sortedBindings.length) {
+                                                            return canBind
+                                                                ? <button className="myapps-access-domain-add" onClick={() => openBindDialog(null, domainTarget)} type="button"><IconPlus />{t('myAppsDetailPage.accessPanel.addDomain')}</button>
+                                                                : <span className="myapps-access-domain-unsupported">{t('myAppsDetailPage.accessPanel.domainUnsupported')}</span>
+                                                        }
+                                                        const items: ReactNode[] = []
+                                                        let rowNumber = 0
+                                                        sortedBindings.forEach((binding, bindingIndex) => {
+                                                            if (bindingIndex > 0) {
+                                                                rowNumber += 1
+                                                                items.push(<div className="myapps-access-domain-separator" key={`separator-${binding.proxy_id}`} style={{ gridColumn: '1 / -1', gridRow: rowNumber }} />)
+                                                            }
+                                                            const domains = [...binding.domain_names].sort((left, right) =>
+                                                                Number(right === primaryDomain) - Number(left === primaryDomain)
+                                                            )
+                                                            const displayDomains: Array<string | null> = domains.length ? domains : [null]
+                                                            const firstRow = rowNumber + 1
+                                                            const rowSpan = displayDomains.length
+                                                            displayDomains.forEach((domain, domainIndex) => {
+                                                                rowNumber += 1
+                                                                const currentRow = rowNumber
+                                                                const url = domain ? `${binding.certificate_id ? 'https' : 'http'}://${domain}` : ''
+                                                                items.push(
+                                                                    <Fragment key={`${binding.proxy_id}-${domain ?? 'empty'}`}>
+                                                                        {domainIndex === 0 && (
+                                                                            <span className={`myapps-access-domain-ssl${binding.certificate_id ? ' is-secure' : ''}`} style={{ gridColumn: 1, gridRow: `${firstRow} / span ${rowSpan}` }} title={binding.certificate_id ? 'HTTPS' : 'HTTP'}>
+                                                                                {binding.certificate_id ? <ShieldCheck size={16} /> : <ShieldOff size={16} />}
+                                                                            </span>
+                                                                        )}
+                                                                        {domain && (
+                                                                            <a className="myapps-access-address-link" href={url} rel="noreferrer" target="_blank" style={{ gridColumn: 2, gridRow: currentRow }} title={url}>{domain}</a>
+                                                                        )}
+                                                                        {showPrimaryDomain && domain && (domain === primaryDomain ? (
+                                                                            <span className="myapps-access-chip-star is-on" style={{ gridColumn: 3, gridRow: currentRow }} title={t('myAppsDetailPage.accessPanel.rootUrlBadge')}><House size={14} strokeWidth={2.8} /></span>
+                                                                        ) : binding.enabled !== false ? (
+                                                                            <button className="myapps-access-chip-star" type="button" disabled={isRootUrlSubmitting} style={{ gridColumn: 3, gridRow: currentRow }} title={`${t('myAppsDetailPage.accessPanel.setAsRootUrl')}: ${domain}`} aria-label={`${t('myAppsDetailPage.accessPanel.setAsRootUrl')}: ${domain}`} onClick={() => setPendingRootDomain(domain)}><House size={14} /></button>
+                                                                        ) : null)}
+                                                                        {domainIndex === 0 && (
+                                                                            <div className="myapps-access-domain-cell-actions" style={{ gridColumn: showPrimaryDomain ? 4 : 3, gridRow: `${firstRow} / span ${rowSpan}` }}>
+                                                                                {canBind && bindingIndex === sortedBindings.length - 1 && (
+                                                                                    <button className="myapps-access-domain-add" onClick={() => openBindDialog(null, domainTarget)} type="button" title={t('myAppsDetailPage.accessPanel.addDomain')} aria-label={t('myAppsDetailPage.accessPanel.addDomain')}>
+                                                                                        <IconPlus /><span className="myapps-access-domain-add-label">{t('myAppsDetailPage.accessPanel.addDomain')}</span>
+                                                                                    </button>
+                                                                                )}
+                                                                                {canBind && <IconButton onClick={() => openBindDialog(binding.proxy_id, domainTarget)} size="small" title={t('myAppsDetailPage.accessPanel.edit')}><IconEdit /></IconButton>}
+                                                                                {canBind && <IconButton className="is-danger" onClick={() => openDeleteDialog(binding.proxy_id)} size="small" title={t('myAppsDetailPage.accessPanel.deleteDomain')}><IconDelete /></IconButton>}
+                                                                            </div>
+                                                                        )}
+                                                                    </Fragment>
+                                                                )
+                                                            })
+                                                        })
+                                                        return (
+                                                            <div className={`myapps-access-domain-list${showPrimaryDomain ? ' has-root-actions' : ''}`}>
+                                                                {items}
                                                             </div>
-                                                            <div className="myapps-access-domain-cell-actions">
-                                                                {canBind && index === group.bindings.length - 1 && (
-                                                                    <button className="myapps-access-domain-add" onClick={() => openBindDialog(null, domainTarget)} type="button" title={t('myAppsDetailPage.accessPanel.addDomain')} aria-label={t('myAppsDetailPage.accessPanel.addDomain')}>
-                                                                        <IconPlus /><span className="myapps-access-domain-add-label">{t('myAppsDetailPage.accessPanel.addDomain')}</span>
-                                                                    </button>
-                                                                )}
-                                                                {canBind && <IconButton onClick={() => openBindDialog(binding.proxy_id, domainTarget)} size="small" title={t('myAppsDetailPage.accessPanel.edit')}><IconEdit /></IconButton>}
-                                                                {canBind && <IconButton className="is-danger" onClick={() => openDeleteDialog(binding.proxy_id)} size="small" title={t('myAppsDetailPage.accessPanel.deleteDomain')}><IconDelete /></IconButton>}
-                                                            </div>
-                                                        </div>
-                                                    ))}
-                                                    {!group.bindings.length && (canBind
-                                                        ? <button className="myapps-access-domain-add" onClick={() => openBindDialog(null, domainTarget)} type="button"><IconPlus />{t('myAppsDetailPage.accessPanel.addDomain')}</button>
-                                                        : <span className="myapps-access-domain-unsupported">{t('myAppsDetailPage.accessPanel.domainUnsupported')}</span>)}
+                                                        )
+                                                    })()}
                                                 </td>
                                             </tr>
                                         )

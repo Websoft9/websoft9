@@ -1,0 +1,1104 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>服务与域名 - 批量编辑端口预览</title>
+<style>
+    :root {
+        --border: #e3e7ee;
+        --border-strong: #cbd2dd;
+        --text: #1f2937;
+        --subtle: #6b7280;
+        --accent: #1f6feb;
+        --accent-soft: #eef4ff;
+        --danger: #dc2626;
+        --danger-soft: #fef2f2;
+        --success: #15803d;
+        --radius: 6px;
+        --surface: #ffffff;
+        --muted-bg: #f5f7fa;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+        margin: 0;
+        padding: 28px;
+        background: #f0f2f5;
+        color: var(--text);
+        font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+        font-size: 13px;
+        line-height: 1.5;
+    }
+
+    .card {
+        max-width: 1240px;
+        margin: 0 auto;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        position: relative;
+    }
+
+    .card-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 14px 18px;
+        border-bottom: 1px solid var(--border);
+    }
+
+    .port-head-main {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        width: 100%;
+    }
+
+    .port-head-label {
+        font-size: 12px;
+        color: var(--subtle);
+        white-space: nowrap;
+    }
+
+    .port-head-actions {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        flex-wrap: nowrap;
+    }
+
+    .port-head-actions .btn {
+        height: 24px;
+        padding: 0 8px;
+        font-size: 11.5px;
+        border-radius: 3px;
+        white-space: nowrap;
+    }
+
+    .port-head-actions .enter-batch {
+        border-color: transparent;
+        color: var(--accent);
+        padding: 0 4px;
+    }
+
+    .port-head-actions .enter-batch:hover {
+        background: var(--accent-soft);
+        color: var(--accent);
+    }
+
+    .port-head-actions #exitBatch { display: none !important; }
+    .port-head-actions #cancelBatch,
+    .port-head-actions #saveBatch { display: none; }
+
+    .batch-mode .port-head-actions #cancelBatch,
+    .batch-mode .port-head-actions #saveBatch { display: inline-flex; }
+
+    .batch-mode .port-head-actions .enter-batch { display: none; }
+
+    .section-title {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 14px;
+        font-weight: 600;
+    }
+
+    .section-title::before {
+        content: "";
+        width: 3px;
+        height: 14px;
+        border-radius: 1px;
+        background: var(--accent);
+    }
+
+    .btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        height: 32px;
+        padding: 0 12px;
+        border: 1px solid var(--border-strong);
+        border-radius: 4px;
+        background: #fff;
+        color: var(--text);
+        font-size: 12.5px;
+        cursor: pointer;
+        transition: border-color .15s, color .15s, background .15s;
+    }
+
+    .btn:hover:not(:disabled) {
+        border-color: var(--accent);
+        color: var(--accent);
+    }
+
+    .btn:disabled {
+        cursor: not-allowed;
+        opacity: .5;
+    }
+
+    .btn.primary {
+        border-color: var(--accent);
+        background: var(--accent);
+        color: #fff;
+    }
+
+    .btn.primary:hover:not(:disabled) {
+        background: #185ecb;
+        border-color: #185ecb;
+        color: #fff;
+    }
+
+    .btn.ghost {
+        border-color: transparent;
+        background: transparent;
+        color: var(--subtle);
+    }
+
+    .btn.ghost:hover { color: var(--accent); background: var(--accent-soft); }
+
+    .batch-mode .enter-batch { display: none; }
+    .batch-mode .exit-batch { display: inline-flex; }
+    .exit-batch { display: none; }
+
+    .table-wrap {
+        padding: 12px 18px 18px;
+        overflow-x: auto;
+    }
+
+    table {
+        width: 100%;
+        min-width: 880px;
+        border-collapse: collapse;
+    }
+
+    thead th {
+        padding: 9px 12px;
+        border-bottom: 1px solid var(--border);
+        color: var(--subtle);
+        font-size: 12.5px;
+        font-weight: 500;
+        text-align: left;
+        white-space: nowrap;
+    }
+
+    tbody td {
+        padding: 10px 12px;
+        border-bottom: 1px solid var(--border);
+        vertical-align: middle;
+    }
+
+    tbody tr:last-child td { border-bottom: 0; }
+
+    .service-cell {
+        vertical-align: middle !important;
+        width: 132px;
+    }
+
+    .service-name { font-size: 13px; color: var(--text); }
+    .service-purpose { font-size: 12px; color: var(--subtle); margin-top: 2px; }
+
+    .port-cell { width: 262px; white-space: nowrap; }
+
+    .port-line {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+    }
+
+    .port-container {
+        color: var(--text);
+        font-variant-numeric: tabular-nums;
+        min-width: 74px;
+    }
+
+    .port-arrow { color: var(--subtle); }
+
+    .port-field {
+        display: inline-flex;
+        align-items: center;
+        width: 140px;
+        height: 28px;
+        border: 1px solid var(--border-strong);
+        border-radius: 0;
+        background: #fff;
+        box-sizing: border-box;
+        padding: 0 2px 0 8px;
+        transition: border-color .15s;
+    }
+
+    .port-field.is-closed { background: var(--muted-bg); }
+
+    .port-field:focus-within { border-color: var(--accent); }
+    .port-field.is-error { border-color: var(--danger); }
+
+    .batch-mode .port-cell {
+        border-left: 1px dashed var(--accent);
+        border-right: 1px dashed var(--accent);
+        background: #f7faff;
+    }
+
+    .batch-mode tbody tr:first-child .port-cell { border-top: 1px dashed var(--accent); }
+    .batch-mode tbody tr:last-child .port-cell { border-bottom: 1px dashed var(--accent); }
+
+    .batch-mode .port-field {
+        border-color: var(--border-strong);
+        background: #fff;
+    }
+
+    .batch-mode .port-field:hover,
+    .batch-mode .port-field:focus-within {
+        border-color: var(--accent);
+        box-shadow: 0 0 0 2px rgba(31, 111, 235, .1);
+    }
+
+    .port-field input {
+        flex: 1 1 auto;
+        min-width: 0;
+        width: auto;
+        border: 0;
+        outline: none;
+        background: transparent;
+        color: var(--text);
+        font: inherit;
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+    }
+
+    .port-field input[readonly] { cursor: default; }
+    .port-field input::placeholder { color: var(--subtle); }
+
+    .port-input-mode { display: inline-flex; align-items: center; }
+    .port-display { display: none; }
+
+    .port-field .clear-port {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 22px;
+        height: 22px;
+        padding: 0;
+        border: 0;
+        border-radius: 2px;
+        background: transparent;
+        color: var(--subtle);
+        cursor: pointer;
+    }
+
+    .port-field .clear-port:hover { color: var(--accent); background: var(--muted-bg); }
+    .port-cell.is-open .clear-port { color: var(--accent); }
+
+    .port-status {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 20px;
+        height: 22px;
+        flex: 0 0 20px;
+        color: var(--subtle);
+        cursor: pointer;
+    }
+
+    .port-status:empty { display: none; }
+    .port-status.is-available { color: var(--success); }
+    .port-status.is-occupied { color: var(--danger); }
+    .port-status .spin { width: 12px; height: 12px; border-color: #cbd5e1; border-top-color: var(--accent); }
+
+    .port-status:not(:empty) + .clear-port {
+        width: 28px;
+        padding-left: 4px;
+        margin-left: 2px;
+        border-left: 1px solid var(--border);
+    }
+
+    .port-error {
+        display: none;
+        margin-top: 4px;
+        color: var(--danger);
+        font-size: 11.5px;
+    }
+
+    .port-error.is-visible { display: block; }
+
+    .purpose-cell { width: 150px; color: var(--subtle); }
+
+    .domain-cell { min-width: 260px; }
+
+    .domain-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-height: 24px;
+    }
+
+    .domain-row + .domain-row { margin-top: 6px; }
+
+    .ssl-icon {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 16px;
+        height: 16px;
+        color: #d97706;
+        flex: 0 0 16px;
+    }
+
+    .ssl-icon.is-secure { color: var(--success); }
+
+    .domain-link {
+        color: var(--accent);
+        text-decoration: none;
+        white-space: nowrap;
+    }
+
+    .domain-link:hover { text-decoration: underline; }
+
+    .domain-actions {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        margin-left: auto;
+    }
+
+    .icon-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 26px;
+        height: 26px;
+        border: 0;
+        border-radius: 3px;
+        background: transparent;
+        color: var(--subtle);
+        cursor: pointer;
+        padding: 0;
+    }
+
+    .icon-btn:hover { color: var(--accent); background: var(--muted-bg); }
+
+    .icon-btn.is-danger:hover { color: var(--danger); }
+
+    .add-domain {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        height: 26px;
+        padding: 0 8px;
+        border: 1px dashed var(--border-strong);
+        border-radius: 3px;
+        background: transparent;
+        color: var(--subtle);
+        font-size: 12px;
+        cursor: pointer;
+        white-space: nowrap;
+    }
+
+    .domain-unsupported {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 30px;
+        border: 1px dashed var(--border);
+        color: var(--subtle);
+        font-size: 12px;
+        background: #fafbfc;
+    }
+
+    .batch-mode .domain-cell {
+        opacity: .55;
+        pointer-events: none;
+        filter: saturate(.7);
+    }
+
+    .apply-bar {
+        display: none !important;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 16px;
+        padding: 12px 18px;
+        border-top: 1px solid var(--border);
+        background: #fafcff;
+        border-radius: 0 0 var(--radius) var(--radius);
+    }
+
+    .batch-mode .apply-bar,
+    .has-pending .apply-bar { display: flex; }
+
+    .apply-summary { display: none; }
+
+    .apply-count {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-weight: 600;
+        font-size: 12.5px;
+    }
+
+    .apply-count.is-empty { color: var(--subtle); font-weight: 500; }
+    .apply-count.is-error { color: var(--danger); }
+
+    .diff-list {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: 6px;
+    }
+
+    .diff-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 2px 8px;
+        border: 1px solid #c9defd;
+        border-radius: 3px;
+        background: var(--accent-soft);
+        color: #234f9c;
+        font-size: 11.5px;
+        font-variant-numeric: tabular-nums;
+    }
+
+    .diff-chip.is-close {
+        border-color: #f3d1d1;
+        background: var(--danger-soft);
+        color: #9c2b2b;
+    }
+
+    .rebuild-hint {
+        margin-top: 6px;
+        color: var(--subtle);
+        font-size: 11.5px;
+    }
+
+    .apply-actions { display: inline-flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+
+    .spin {
+        width: 13px;
+        height: 13px;
+        border: 2px solid rgba(255,255,255,.5);
+        border-top-color: #fff;
+        border-radius: 50%;
+        animation: spin .8s linear infinite;
+    }
+
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    .toast {
+        position: fixed;
+        top: 22px;
+        right: 26px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 11px 14px;
+        border: 1px solid #bfe3c8;
+        border-radius: 4px;
+        background: #f0fdf4;
+        color: #166534;
+        box-shadow: 0 6px 18px rgba(0,0,0,.08);
+        opacity: 0;
+        transform: translateY(-8px);
+        pointer-events: none;
+        transition: opacity .2s, transform .2s;
+        font-size: 12.5px;
+        z-index: 10;
+    }
+
+    .toast.is-visible { opacity: 1; transform: translateY(0); }
+
+    .visually-hidden {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip: rect(0 0 0 0);
+        white-space: nowrap;
+    }
+</style>
+</head>
+<body>
+<div class="card" id="card">
+    <div class="card-head">
+        <div class="section-title">服务与域名</div>
+        <div>
+            <button class="btn enter-batch" id="enterBatch" type="button">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+                批量编辑
+            </button>
+            <button class="btn ghost exit-batch" id="exitBatch" type="button">退出批量编辑</button>
+        </div>
+    </div>
+
+    <div class="table-wrap">
+        <table>
+            <colgroup>
+                <col style="width:132px">
+                <col style="width:262px">
+                <col style="width:150px">
+                <col>
+            </colgroup>
+            <thead>
+                <tr>
+                    <th>服务</th>
+                    <th>开放公网端口访问</th>
+                    <th>用途</th>
+                    <th>域名</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td class="service-cell" rowspan="6">
+                        <div class="service-name">graylog</div>
+                        <div class="service-purpose">log-management</div>
+                    </td>
+                    <td class="port-cell">
+                        <div class="port-line">
+                            <span class="port-container">9000/TCP</span>
+                            <span class="port-arrow">→</span>
+                            <span class="port-display">
+                                <span class="port-value-text" id="display-9000">9005</span>
+                                <span class="icon-btn" aria-hidden="true">
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
+                                </span>
+                            </span>
+                            <span class="port-input-mode">
+                                <span class="port-field" data-field="9000">
+                                    <input type="text" inputmode="numeric" maxlength="5" value="9005" data-port="9000" placeholder="未开放" aria-label="宿主机端口 9000/TCP">
+                                    <button class="suffix clear-port" type="button" title="关闭该端口" aria-label="关闭 9000/TCP">
+                                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                                    </button>
+                                    <button class="suffix confirm-edit" type="button" title="确认" aria-label="确认 9000/TCP">
+                                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+                                    </button>
+                                    <button class="suffix cancel-edit" type="button" title="取消" aria-label="取消 9000/TCP">
+                                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                                    </button>
+                                </span>
+                            </span>
+                        </div>
+                        <div class="port-error" data-error-for="9000"></div>
+                    </td>
+                    <td class="purpose-cell">web-access</td>
+                    <td class="domain-cell">
+                        <div class="domain-row">
+                            <span class="ssl-icon" title="HTTP">
+                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 2l20 20"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/><rect width="14" height="10" x="5" y="11" rx="2"/></svg>
+                            </span>
+                            <a class="domain-link" href="#">graylog-web-access.create.websoft9.cn</a>
+                            <div class="domain-actions">
+                                <button class="add-domain" type="button">＋ 添加域名</button>
+                            </div>
+                        </div>
+                    </td>
+                </tr>
+                <tr>
+                    <td class="port-cell">
+                        <div class="port-line">
+                            <span class="port-container">5044/TCP</span>
+                            <span class="port-arrow">→</span>
+                            <span class="port-display">
+                                <span class="port-value-text is-closed" id="display-5044">未开放</span>
+                                <span class="icon-btn" aria-hidden="true">
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
+                                </span>
+                            </span>
+                            <span class="port-input-mode">
+                                <span class="port-field" data-field="5044">
+                                    <input type="text" inputmode="numeric" maxlength="5" value="" data-port="5044" placeholder="未开放" aria-label="宿主机端口 5044/TCP">
+                                    <button class="suffix clear-port" type="button" title="关闭该端口" aria-label="关闭 5044/TCP">
+                                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                                    </button>
+                                    <button class="suffix confirm-edit" type="button" title="确认" aria-label="确认 5044/TCP">
+                                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+                                    </button>
+                                    <button class="suffix cancel-edit" type="button" title="取消" aria-label="取消 5044/TCP">
+                                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                                    </button>
+                                </span>
+                            </span>
+                        </div>
+                        <div class="port-error" data-error-for="5044"></div>
+                    </td>
+                    <td class="purpose-cell">beats</td>
+                    <td class="domain-cell"><div class="domain-unsupported">不支持域名绑定</div></td>
+                </tr>
+                <tr>
+                    <td class="port-cell">
+                        <div class="port-line">
+                            <span class="port-container">5140/TCP</span>
+                            <span class="port-arrow">→</span>
+                            <span class="port-display">
+                                <span class="port-value-text is-closed" id="display-5140">未开放</span>
+                                <span class="icon-btn" aria-hidden="true">
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
+                                </span>
+                            </span>
+                            <span class="port-input-mode">
+                                <span class="port-field" data-field="5140">
+                                    <input type="text" inputmode="numeric" maxlength="5" value="" data-port="5140" placeholder="未开放" aria-label="宿主机端口 5140/TCP">
+                                    <button class="suffix clear-port" type="button" title="关闭该端口" aria-label="关闭 5140/TCP">
+                                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                                    </button>
+                                    <button class="suffix confirm-edit" type="button" title="确认" aria-label="确认 5140/TCP">
+                                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+                                    </button>
+                                    <button class="suffix cancel-edit" type="button" title="取消" aria-label="取消 5140/TCP">
+                                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                                    </button>
+                                </span>
+                            </span>
+                        </div>
+                        <div class="port-error" data-error-for="5140"></div>
+                    </td>
+                    <td class="purpose-cell">syslog</td>
+                    <td class="domain-cell"><div class="domain-unsupported">不支持域名绑定</div></td>
+                </tr>
+                <tr>
+                    <td class="port-cell">
+                        <div class="port-line">
+                            <span class="port-container">5555/TCP</span>
+                            <span class="port-arrow">→</span>
+                            <span class="port-display">
+                                <span class="port-value-text is-closed" id="display-5555">未开放</span>
+                                <span class="icon-btn" aria-hidden="true">
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
+                                </span>
+                            </span>
+                            <span class="port-input-mode">
+                                <span class="port-field" data-field="5555">
+                                    <input type="text" inputmode="numeric" maxlength="5" value="" data-port="5555" placeholder="未开放" aria-label="宿主机端口 5555/TCP">
+                                    <button class="suffix clear-port" type="button" title="关闭该端口" aria-label="关闭 5555/TCP">
+                                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                                    </button>
+                                    <button class="suffix confirm-edit" type="button" title="确认" aria-label="确认 5555/TCP">
+                                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+                                    </button>
+                                    <button class="suffix cancel-edit" type="button" title="取消" aria-label="取消 5555/TCP">
+                                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                                    </button>
+                                </span>
+                            </span>
+                        </div>
+                        <div class="port-error" data-error-for="5555"></div>
+                    </td>
+                    <td class="purpose-cell">raw-log</td>
+                    <td class="domain-cell"><div class="domain-unsupported">不支持域名绑定</div></td>
+                </tr>
+                <tr>
+                    <td class="port-cell">
+                        <div class="port-line">
+                            <span class="port-container">12201/UDP</span>
+                            <span class="port-arrow">→</span>
+                            <span class="port-display">
+                                <span class="port-value-text is-closed" id="display-12201">未开放</span>
+                                <span class="icon-btn" aria-hidden="true">
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
+                                </span>
+                            </span>
+                            <span class="port-input-mode">
+                                <span class="port-field" data-field="12201">
+                                    <input type="text" inputmode="numeric" maxlength="5" value="" data-port="12201" placeholder="未开放" aria-label="宿主机端口 12201/UDP">
+                                    <button class="suffix clear-port" type="button" title="关闭该端口" aria-label="关闭 12201/UDP">
+                                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                                    </button>
+                                    <button class="suffix confirm-edit" type="button" title="确认" aria-label="确认 12201/UDP">
+                                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+                                    </button>
+                                    <button class="suffix cancel-edit" type="button" title="取消" aria-label="取消 12201/UDP">
+                                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                                    </button>
+                                </span>
+                            </span>
+                        </div>
+                        <div class="port-error" data-error-for="12201"></div>
+                    </td>
+                    <td class="purpose-cell">gelf</td>
+                    <td class="domain-cell"><div class="domain-unsupported">不支持域名绑定</div></td>
+                </tr>
+                <tr>
+                    <td class="port-cell">
+                        <div class="port-line">
+                            <span class="port-container">13301/TCP</span>
+                            <span class="port-arrow">→</span>
+                            <span class="port-display">
+                                <span class="port-value-text is-closed" id="display-13301">未开放</span>
+                                <span class="icon-btn" aria-hidden="true">
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
+                                </span>
+                            </span>
+                            <span class="port-input-mode">
+                                <span class="port-field" data-field="13301">
+                                    <input type="text" inputmode="numeric" maxlength="5" value="" data-port="13301" placeholder="未开放" aria-label="宿主机端口 13301/TCP">
+                                    <button class="suffix clear-port" type="button" title="关闭该端口" aria-label="关闭 13301/TCP">
+                                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                                    </button>
+                                    <button class="suffix confirm-edit" type="button" title="确认" aria-label="确认 13301/TCP">
+                                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+                                    </button>
+                                    <button class="suffix cancel-edit" type="button" title="取消" aria-label="取消 13301/TCP">
+                                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                                    </button>
+                                </span>
+                            </span>
+                        </div>
+                        <div class="port-error" data-error-for="13301"></div>
+                    </td>
+                    <td class="purpose-cell">graylog-forwarder-data</td>
+                    <td class="domain-cell"><div class="domain-unsupported">不支持域名绑定</div></td>
+                </tr>
+                <tr>
+                    <td class="service-cell">
+                        <div class="service-name">mongodb</div>
+                        <div class="service-purpose">database</div>
+                    </td>
+                    <td class="port-cell">
+                        <div class="port-line">
+                            <span class="port-container">27017/TCP</span>
+                            <span class="port-arrow">→</span>
+                            <span class="port-display">
+                                <span class="port-value-text is-closed" id="display-27017">未开放</span>
+                                <span class="icon-btn" aria-hidden="true">
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
+                                </span>
+                            </span>
+                            <span class="port-input-mode">
+                                <span class="port-field" data-field="27017">
+                                    <input type="text" inputmode="numeric" maxlength="5" value="" data-port="27017" placeholder="未开放" aria-label="宿主机端口 27017/TCP">
+                                    <button class="suffix clear-port" type="button" title="关闭该端口" aria-label="关闭 27017/TCP">
+                                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                                    </button>
+                                    <button class="suffix confirm-edit" type="button" title="确认" aria-label="确认 27017/TCP">
+                                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+                                    </button>
+                                    <button class="suffix cancel-edit" type="button" title="取消" aria-label="取消 27017/TCP">
+                                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                                    </button>
+                                </span>
+                            </span>
+                        </div>
+                        <div class="port-error" data-error-for="27017"></div>
+                    </td>
+                    <td class="purpose-cell">mongodb</td>
+                    <td class="domain-cell"><div class="domain-unsupported">不支持域名绑定</div></td>
+                </tr>
+            </tbody>
+        </table>
+    </div>
+
+    <div class="apply-bar">
+        <div class="apply-summary">
+            <div class="apply-count is-empty" id="applyCount">尚未修改端口</div>
+            <div class="diff-list" id="diffList"></div>
+            <div class="rebuild-hint">保存后应用将重建一次</div>
+        </div>
+        <div class="apply-actions">
+            <button class="btn ghost" id="cancelBatch" type="button">取消</button>
+            <button class="btn primary" id="saveBatch" type="button" disabled title="保存并重建应用">保存</button>
+        </div>
+    </div>
+</div>
+
+<div class="toast" id="toast">
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+    端口已更新，应用重建完成
+</div>
+
+<script>
+    const card = document.getElementById('card')
+    const inputs = [...document.querySelectorAll('input[data-port]')]
+    const original = Object.fromEntries(inputs.map(input => [input.dataset.port, input.value.trim()]))
+    const saveButton = document.getElementById('saveBatch')
+    const cancelButton = document.getElementById('cancelBatch')
+    const countElement = document.getElementById('applyCount')
+    const diffList = document.getElementById('diffList')
+    const toast = document.getElementById('toast')
+    const portHead = document.querySelector('thead th:nth-child(2)')
+    if (portHead) {
+        const headMain = document.createElement('div')
+        headMain.className = 'port-head-main'
+        const label = document.createElement('span')
+        label.className = 'port-head-label'
+        label.textContent = portHead.textContent.trim()
+        const actions = document.createElement('div')
+        actions.className = 'port-head-actions'
+        actions.append(
+            document.getElementById('enterBatch'),
+            document.getElementById('exitBatch'),
+            cancelButton,
+            saveButton
+        )
+        headMain.append(label, actions)
+        portHead.textContent = ''
+        portHead.appendChild(headMain)
+        const sectionActions = card.querySelector('.card-head > div:last-child')
+        if (sectionActions && !sectionActions.querySelector('button')) sectionActions.remove()
+    }
+    const PORT_RANGE = [9001, 9099]
+    const OCCUPIED = {
+        '9000/TCP': 'websoft9 控制台',
+        '9001/TCP': 'mysql_w8tab',
+        '9002/TCP': 'phpmyadmin_tkm0w',
+        '9030/TCP': 'kong',
+    }
+
+    const labelOf = input => input.closest('.port-line').querySelector('.port-container').textContent.trim()
+    const protocolOf = input => labelOf(input).split('/')[1] || 'TCP'
+    const portClaim = (value, protocol) => `${String(Number(value))}/${protocol}`
+    let checkStates = {}
+    let resolvedErrors = {}
+    let checkTimer = null
+
+    const PLUG_ICON = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>'
+    const openState = Object.fromEntries(inputs.map(input => [input.dataset.port, Boolean(input.value.trim())]))
+
+    document.querySelectorAll('.port-cell').forEach(cell => {
+        cell.querySelectorAll('.confirm-edit, .cancel-edit').forEach(button => button.remove())
+        const field = cell.querySelector('.port-field')
+        if (!field || field.querySelector('.port-status')) return
+        const clearButton = field.querySelector('.clear-port')
+        if (clearButton) {
+            clearButton.innerHTML = PLUG_ICON
+            clearButton.title = '关闭端口'
+        }
+        const status = document.createElement('span')
+        status.className = 'port-status'
+        status.setAttribute('aria-live', 'polite')
+        field.insertBefore(status, clearButton || null)
+        status.addEventListener('click', () => scheduleCheck())
+    })
+
+    function usedClaims(excludeInput = null) {
+        const used = new Set(Object.keys(OCCUPIED))
+        inputs.forEach(input => {
+            if (input === excludeInput) return
+            const value = input.value.trim()
+            if (value && /^\d{1,5}$/.test(value)) used.add(portClaim(value, protocolOf(input)))
+        })
+        return used
+    }
+
+    function recommendPort(input) {
+        const protocol = protocolOf(input)
+        const used = usedClaims(input)
+        for (let port = PORT_RANGE[0]; port <= PORT_RANGE[1]; port += 1) {
+            if (!used.has(portClaim(port, protocol))) return port
+        }
+        return null
+    }
+
+    function validate() {
+        const errors = {}
+        const seen = new Map()
+        inputs.forEach(input => {
+            const key = input.dataset.port
+            const value = input.value.trim()
+            const protocol = protocolOf(input)
+            let message = ''
+            if (value && (!/^\d{1,5}$/.test(value) || Number(value) < 1 || Number(value) > 65535)) {
+                message = '请输入 1 到 65535 之间的端口号。'
+            } else if (value) {
+                const claim = portClaim(value, protocol)
+                const normalized = String(Number(value))
+                if (OCCUPIED[claim]) {
+                    message = `端口 ${normalized} 已被占用，请重新输入`
+                } else if (seen.has(claim)) {
+                    message = '端口号已在表单中重复'
+                } else {
+                    seen.set(claim, labelOf(input))
+                }
+            }
+            if (message) errors[key] = message
+        })
+        return errors
+    }
+
+    function updateStatusUi() {
+        inputs.forEach(input => {
+            const key = input.dataset.port
+            const cell = input.closest('.port-cell')
+            const field = cell.querySelector('.port-field')
+            const status = field.querySelector('.port-status')
+            const errorBox = document.querySelector(`[data-error-for="${key}"]`)
+            const state = checkStates[key] || 'idle'
+            const message = state === 'occupied' ? (resolvedErrors[key] || '') : ''
+            field.classList.toggle('is-error', state === 'occupied')
+            errorBox.textContent = message
+            errorBox.classList.toggle('is-visible', Boolean(message))
+            if (status) {
+                status.className = `port-status${state === 'available' ? ' is-available' : state === 'occupied' ? ' is-occupied' : ''}`
+                status.title = state === 'checking' ? '检测中…' : state === 'available' ? '端口可用' : state === 'occupied' ? '端口已被占用' : ''
+                if (state === 'checking') {
+                    status.innerHTML = '<span class="spin"></span>'
+                } else if (state === 'available') {
+                    status.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>'
+                } else if (state === 'occupied') {
+                    status.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v5"/><path d="M12 16h.01"/></svg>'
+                } else {
+                    status.innerHTML = ''
+                }
+            }
+        })
+    }
+
+    function scheduleCheck() {
+        window.clearTimeout(checkTimer)
+        resolvedErrors = {}
+        inputs.forEach(input => {
+            checkStates[input.dataset.port] = input.value.trim() ? 'checking' : 'idle'
+        })
+        render()
+        checkTimer = window.setTimeout(() => {
+            resolvedErrors = validate()
+            inputs.forEach(input => {
+                const key = input.dataset.port
+                if (!input.value.trim()) checkStates[key] = 'idle'
+                else if (resolvedErrors[key]) checkStates[key] = 'occupied'
+                else checkStates[key] = 'available'
+            })
+            render()
+        }, 320)
+    }
+
+    function syncOpenUi() {
+        inputs.forEach(input => {
+            const key = input.dataset.port
+            const open = Boolean(openState[key])
+            const batch = card.classList.contains('batch-mode')
+            const editable = open || batch
+            const cell = input.closest('.port-cell')
+            const field = cell.querySelector('.port-field')
+            input.readOnly = !editable
+            input.placeholder = open ? '请输入端口' : '未开放'
+            field.classList.toggle('is-closed', !editable)
+            cell.classList.toggle('is-open', open)
+            const toggle = field.querySelector('.clear-port')
+            if (toggle) {
+                const label = labelOf(input)
+                toggle.title = open ? '关闭端口' : '打开端口'
+                toggle.setAttribute('aria-label', `${open ? '关闭' : '打开'} ${label}`)
+            }
+        })
+    }
+
+    function render() {
+        syncOpenUi()
+        updateStatusUi()
+        const changes = inputs.filter(input => input.value.trim() !== original[input.dataset.port])
+        diffList.innerHTML = ''
+        changes.forEach(input => {
+            const key = input.dataset.port
+            const before = original[key] || '未开放'
+            const after = input.value.trim() || '未开放'
+            const chip = document.createElement('span')
+            chip.className = `diff-chip${after === '未开放' ? ' is-close' : ''}`
+            chip.textContent = `${labelOf(input)}：${before} → ${after}`
+            diffList.appendChild(chip)
+        })
+        const checking = inputs.some(input => checkStates[input.dataset.port] === 'checking')
+        const hasErrors = Object.keys(resolvedErrors).length > 0
+        if (checking) {
+            countElement.textContent = '正在检测端口…'
+            countElement.className = 'apply-count is-empty'
+        } else if (hasErrors) {
+            countElement.textContent = Object.values(resolvedErrors)[0]
+            countElement.className = 'apply-count is-error'
+        } else if (changes.length === 0) {
+            countElement.textContent = '尚未修改端口'
+            countElement.className = 'apply-count is-empty'
+        } else {
+            countElement.textContent = `${changes.length} 项待应用`
+            countElement.className = 'apply-count'
+        }
+        card.classList.toggle('has-pending', changes.length > 0)
+        saveButton.disabled = checking || hasErrors || changes.length === 0
+    }
+
+    inputs.forEach(input => {
+        input.addEventListener('input', scheduleCheck)
+        input.addEventListener('focus', () => {
+            if (!card.classList.contains('batch-mode')) return
+            const key = input.dataset.port
+            if (openState[key]) return
+            openState[key] = true
+            if (!input.value.trim()) {
+                const recommended = recommendPort(input)
+                if (recommended !== null) input.value = String(recommended)
+            }
+            input.select()
+            scheduleCheck()
+        })
+        input.addEventListener('keydown', event => {
+            if (event.key !== 'Enter') return
+            event.preventDefault()
+            input.blur()
+        })
+    })
+
+    document.querySelectorAll('.clear-port').forEach(button => {
+        button.addEventListener('click', () => {
+            const input = button.closest('.port-field').querySelector('input')
+            if (!input) return
+            const key = input.dataset.port
+            if (openState[key]) {
+                openState[key] = false
+                input.value = ''
+                scheduleCheck()
+                return
+            }
+            openState[key] = true
+            if (!input.value.trim()) {
+                const recommended = recommendPort(input)
+                if (recommended !== null) input.value = String(recommended)
+            }
+            input.focus()
+            input.select()
+            scheduleCheck()
+        })
+    })
+
+    document.getElementById('enterBatch').addEventListener('click', () => {
+        card.classList.add('batch-mode')
+        render()
+    })
+
+    function exitBatchMode() {
+        card.classList.remove('batch-mode')
+        inputs.forEach(input => {
+            input.value = original[input.dataset.port]
+            openState[input.dataset.port] = Boolean(input.value.trim())
+        })
+        window.clearTimeout(checkTimer)
+        checkStates = {}
+        resolvedErrors = {}
+        render()
+    }
+
+    document.getElementById('exitBatch').addEventListener('click', exitBatchMode)
+    cancelButton.addEventListener('click', exitBatchMode)
+
+    saveButton.addEventListener('click', () => {
+        if (saveButton.disabled) return
+        saveButton.disabled = true
+        saveButton.innerHTML = '<span class="spin"></span>保存中…'
+        countElement.textContent = '正在写入配置并重建应用…'
+        countElement.className = 'apply-count'
+        window.setTimeout(() => {
+            inputs.forEach(input => {
+                original[input.dataset.port] = input.value.trim()
+                openState[input.dataset.port] = Boolean(input.value.trim())
+            })
+            saveButton.innerHTML = '保存'
+            card.classList.remove('batch-mode')
+            render()
+            toast.classList.add('is-visible')
+            window.setTimeout(() => toast.classList.remove('is-visible'), 2200)
+        }, 1100)
+    })
+
+    scheduleCheck()
+</script>
+</body>
+</html>
