@@ -3,6 +3,8 @@ export type PortSuggestion = {
     port: number | null
 }
 
+export type PortProtocol = 'tcp' | 'udp'
+
 export type PortCheckResult = {
     port: number
     available: boolean
@@ -26,7 +28,7 @@ export function isPortSettingKey(key: string, options: PortSettingKeyOptions = {
 
 export async function fetchPortSuggestions(
     keys: string[],
-    options: { exclude?: number[]; signal?: AbortSignal } = {},
+    options: { exclude?: number[]; signal?: AbortSignal; protocols?: PortProtocol[] } = {},
 ): Promise<PortSuggestion[]> {
     const response = await fetch('/api/ports/suggest', {
         method: 'POST',
@@ -36,7 +38,7 @@ export async function fetchPortSuggestions(
             'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-            ports: keys.map((key) => ({ key })),
+            ports: keys.map((key) => ({ key, protocols: options.protocols })),
             // Ports already shown in the dialog must not come back as suggestions.
             exclude: options.exclude ?? [],
         }),
@@ -51,8 +53,8 @@ export async function fetchPortSuggestions(
     return payload.suggestions ?? []
 }
 
-export async function checkPortAvailability(port: number): Promise<PortCheckResult> {
-    const response = await fetch(`/api/ports/check?ports=${port}`, {
+export async function checkPortAvailability(port: number, protocol?: PortProtocol): Promise<PortCheckResult> {
+    const response = await fetch(`/api/ports/check?ports=${port}${protocol ? `&protocol=${protocol}` : ''}`, {
         credentials: 'include',
         headers: {
             Accept: 'application/json',

@@ -19,6 +19,14 @@ from src.services.image_pull import (
     pull_with_fallback,
     validate_image_reference,
 )
+from src.services.local_app_store import resolve_local_app_store_root
+from src.services.service_package import plan_service_package, read_service_compose, resolve_service_package, service_template_env_path
+
+
+def prewarm_selection_key(version: str, dist: str = "community", origin: str = "official") -> str:
+    if "/" in version or "/" in dist or origin not in {"official", "local"}:
+        raise CustomException(400, "Invalid Prewarm Request", "Invalid package selection.")
+    return version if (dist, origin) == ("community", "official") else f"{origin}/{dist}/{version}"
 
 
 class ImagePrewarmService:
@@ -74,20 +82,41 @@ class ImagePrewarmService:
         return {"app": app_name, "version": version, "ready": not missing, "images": images, "missing": missing}
 
     def _images_for(self, app_name: str, version: str) -> list[str]:
-        if self._uses_official_library:
+        origin, dist = "official", "community"
+        if "/" in version:
+            parts = version.split("/")
+            if len(parts) != 3 or parts[0] not in {"official", "local"}:
+                raise CustomException(400, "Invalid Prewarm Request", "Invalid package selection.")
+            origin, dist, version = parts
+        if self._uses_official_library and origin == "official":
             require_appstore_assets()
         app_name = str(app_name or "").strip()
         version = str(version or "").strip()
-        app_directory = self.library_path / app_name
-        self._validate(app_directory, app_name, version)
-
-        compose_path = app_directory / "docker-compose.yml"
-        env_values = self._read_env(app_directory / ".env")
-        env_values["W9_VERSION"] = version
+        if Path(app_name).name != app_name or app_name in {"", ".", ".."}:
+            raise CustomException(400, "Invalid Prewarm Request", "Invalid application key.")
+        root = resolve_local_app_store_root() / "apps" if origin == "local" else self.library_path
+        app_directory = root / app_name
         try:
-            compose = yaml.safe_load(compose_path.read_text(encoding="utf-8")) or {}
-        except (OSError, yaml.YAMLError) as exc:
-            raise CustomException(500, "Image Prewarm Error", "Unable to read the application compose template.") from exc
+            resolved = resolve_service_package(app_directory, dist, version)
+            if resolved is not None:
+                template, variables = resolved
+                compose = read_service_compose(template)
+                topology = plan_service_package(variables, compose, dist=dist, version=version,
+                                                instance_id="prewarm", package_paths=frozenset())
+                env_path = service_template_env_path(template)
+                env_values = self._read_env(env_path) if env_path.is_file() else {}
+                env_values["W9_VERSION"] = version
+                for name, image in topology["images"].items():
+                    compose["services"][name]["image"] = image
+            else:
+                if dist != "community":
+                    raise ValueError(f"Unsupported distribution: {dist}")
+                self._validate(app_directory, app_name, version)
+                env_values = self._read_env(app_directory / ".env")
+                env_values["W9_VERSION"] = version
+                compose = yaml.safe_load((app_directory / "docker-compose.yml").read_text(encoding="utf-8")) or {}
+        except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError) as exc:
+            raise CustomException(400, "Invalid Prewarm Request", f"Unable to resolve the application template: {exc}") from exc
 
         images = collect_compose_images(compose, env_values)
         if not images:

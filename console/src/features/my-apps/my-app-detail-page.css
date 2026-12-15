@@ -1,3 +1,726 @@
+.myapps-access-tables {
+    display: grid;
+    gap: 16px;
+    min-width: 0;
+}
+
+.myapps-access-tables>.myapps-access-section {
+    min-width: 0;
+    margin-bottom: 0;
+}
+
+.myapps-access-inner-card {
+    margin: 0 16px 12px;
+    padding: 0 16px;
+    border: 1px solid var(--myapps-detail-border);
+    background: linear-gradient(180deg, var(--myapps-detail-surface), var(--myapps-detail-surface-soft));
+    overflow-x: auto;
+}
+
+.myapps-access-table {
+    width: 100%;
+    border-collapse: collapse;
+    table-layout: fixed;
+    text-align: start;
+}
+
+.myapps-access-table.is-network {
+    min-width: 980px;
+}
+
+.myapps-detail-overlay .MuiAlert-root {
+    border-radius: 0;
+}
+
+.myapps-access-table.is-network .myapps-access-col-service {
+    width: 162px;
+}
+
+.myapps-access-table.is-network .myapps-access-col-port {
+    width: 218px;
+}
+
+.myapps-access-table.is-network .myapps-access-col-entry {
+    width: 122px;
+}
+
+.myapps-access-col-service {
+    width: 182px;
+}
+
+.myapps-access-col-entry {
+    width: 150px;
+}
+
+.myapps-access-col-network {
+    width: 18%;
+}
+
+.myapps-access-col-port {
+    width: 236px;
+}
+
+.myapps-access-col-credentials {
+    width: 104px;
+}
+
+.myapps-access-col-more {
+    width: 48px;
+}
+
+.myapps-access-credential-note {
+    margin: 6px 0 0;
+    color: var(--myapps-detail-muted);
+    font-size: 13px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+.myapps-access-credential-heading {
+    margin: 0;
+}
+
+.myapps-access-credential-group {
+    padding: 12px;
+    border: 1px solid var(--myapps-detail-border-strong, var(--myapps-detail-border));
+}
+
+.myapps-access-credential-help {
+    display: inline-grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    color: var(--myapps-detail-muted);
+    cursor: help;
+}
+
+.myapps-access-credential-help:is(:hover, :focus-visible) {
+    color: var(--myapps-detail-accent);
+}
+
+.myapps-access-credential-fields {
+    --credential-label-width: clamp(52px, 10vw, 96px);
+    margin-top: 10px;
+    padding: 6px 10px;
+    border: 1px solid var(--myapps-detail-border);
+}
+
+.myapps-access-credentials-surface .myapps-access-credential-fields> :is(.myapps-creds-row, .myapps-runtime-credential-field) {
+    margin: 0;
+    padding: 3px 0;
+}
+
+.myapps-access-credentials-surface .myapps-runtime-credentials+.myapps-runtime-credentials {
+    margin-top: 0;
+}
+
+.myapps-access-credentials-surface .myapps-access-credential-fields .myapps-creds-row {
+    grid-template-columns: minmax(0, var(--credential-label-width)) minmax(0, 1fr);
+    min-height: 36px;
+}
+
+.myapps-access-credentials-surface .myapps-access-credential-fields .myapps-creds-value {
+    min-height: 34px;
+}
+
+.myapps-access-credentials-surface .myapps-access-credential-fields .myapps-creds-row.is-deferred {
+    align-items: start;
+}
+
+.myapps-access-credential-fields .is-deferred .myapps-creds-label {
+    display: flex;
+    align-items: center;
+    min-height: 32px;
+}
+
+.myapps-access-table td.myapps-access-more-cell {
+    padding-inline: 5px;
+    text-align: center;
+}
+
+.myapps-access-col-actions {
+    width: 64px;
+}
+
+.myapps-access-table thead th {
+    padding: 8px 14px;
+    color: var(--myapps-detail-subtle);
+    font-size: 12px;
+    font-weight: 400;
+}
+
+.myapps-access-table tbody th,
+.myapps-access-table tbody td {
+    padding: 10px 14px;
+    color: var(--myapps-detail-muted);
+    font-size: 14px;
+    vertical-align: middle;
+}
+
+.myapps-access-table th {
+    text-align: start;
+}
+
+.myapps-access-table tbody tr {
+    border-top: 1px solid var(--myapps-detail-border);
+}
+
+.myapps-access-table tbody tr:is(:hover, :focus-within) {
+    background: var(--myapps-detail-surface-soft);
+}
+
+.myapps-access-table a,
+.myapps-access-table a:visited {
+    color: var(--myapps-detail-accent);
+    text-decoration: none;
+    overflow-wrap: anywhere;
+}
+
+.myapps-access-table a:is(:hover, :focus-visible) {
+    text-decoration: underline;
+}
+
+.myapps-access-table .myapps-access-address-link {
+    font: 13px ui-monospace, Menlo, Consolas, monospace;
+}
+
+:is(.myapps-access-table, .myapps-access-entry-menu) {
+    --myapps-access-service-font-size: 12px;
+}
+
+.myapps-access-entry-menu .MuiMenuItem-root {
+    font-size: var(--myapps-access-service-font-size);
+}
+
+.myapps-access-table td.myapps-access-service-cell {
+    color: var(--myapps-detail-text-strong);
+    font-size: var(--myapps-access-service-font-size);
+    vertical-align: middle;
+    overflow-wrap: anywhere;
+}
+
+.myapps-access-service-cell .myapps-access-entry-cell {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.myapps-access-table.is-network tbody tr.is-service-group-start td {
+    border-top: 1px solid var(--myapps-detail-border-strong, var(--myapps-detail-border));
+}
+
+.myapps-access-table.is-network tbody td.myapps-access-entry-cell {
+    vertical-align: middle;
+    overflow-wrap: anywhere;
+}
+
+.myapps-access-table .myapps-access-entry-cell {
+    color: var(--myapps-detail-subtle);
+    font-size: 13px;
+    line-height: 1.8;
+}
+
+.myapps-access-table.is-result tbody td {
+    line-height: 20px;
+}
+
+.myapps-access-cred-link {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 28px;
+    padding: 0 7px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--myapps-detail-accent);
+    font: inherit;
+    font-size: 13px;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color .15s ease;
+}
+
+.myapps-access-cred-link:hover {
+    background: var(--myapps-detail-surface-soft);
+    text-decoration: underline;
+}
+
+.myapps-access-cred-link:focus-visible {
+    outline: 1px solid var(--myapps-detail-accent);
+    outline-offset: 2px;
+}
+
+.myapps-access-cred-link svg {
+    width: 15px;
+    height: 15px;
+}
+
+.myapps-access-cred-dialog-group+.myapps-access-cred-dialog-group {
+    margin-top: 18px;
+}
+
+.myapps-access-cred-dialog-hint {
+    margin: 4px 0 10px;
+    font-size: 11.5px;
+    line-height: 1.6;
+    color: var(--myapps-detail-subtle);
+}
+
+.myapps-runtime-credentials .myapps-access-entry-title-row {
+    align-items: center;
+    gap: 6px;
+}
+
+.myapps-runtime-credentials .myapps-access-entry-title {
+    width: auto;
+}
+
+.myapps-access-cred-info {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--myapps-detail-subtle);
+    cursor: help;
+}
+
+.myapps-access-cred-info:hover,
+.myapps-access-cred-info:focus-visible {
+    color: var(--myapps-detail-muted);
+    outline: none;
+}
+
+.myapps-access-cred-note svg {
+    flex: 0 0 14px;
+    margin-top: 2px;
+    color: var(--myapps-detail-subtle);
+}
+
+.myapps-access-cred-dialog-group .myapps-access-entry-title-row {
+    display: none;
+}
+
+.myapps-access-cred-dialog-group .myapps-runtime-credential-field {
+    margin-top: 0;
+}
+
+.myapps-runtime-credentials+.myapps-runtime-credentials {
+    margin-top: 12px;
+}
+
+/* Credential dialog cards: one padding and icon treatment for the entry card and every
+   credential group, matching the access entry cards used elsewhere. */
+.myapps-access-dialog-surface .myapps-access-entry-card-main {
+    padding: 18px 20px;
+    gap: 14px;
+}
+
+.myapps-access-dialog-surface .myapps-access-entry-icon {
+    color: #b47a00;
+    background: rgba(255, 188, 0, 0.12);
+}
+
+.myapps-access-dialog-surface .myapps-access-frontend-link {
+    font-size: 13px;
+    overflow-wrap: anywhere;
+}
+
+.myapps-access-dialog-surface .myapps-access-entry-actions {
+    align-self: center;
+}
+
+.myapps-access-dialog-surface .myapps-access-entry-content {
+    display: block;
+}
+
+.myapps-access-dialog-surface .myapps-access-frontend-row {
+    display: grid;
+    grid-template-columns: 96px minmax(0, 1fr);
+    align-items: center;
+    gap: 12px;
+    margin-top: 8px;
+    min-width: 0;
+}
+
+.myapps-runtime-credentials .myapps-creds-row {
+    grid-template-columns: 108px minmax(0, 1fr);
+    align-items: center;
+    min-height: 40px;
+    padding: 0;
+    border-bottom: 0;
+    margin-top: 10px;
+}
+
+.myapps-runtime-credentials .myapps-creds-value {
+    box-sizing: border-box;
+    min-height: 40px;
+}
+
+.myapps-runtime-credentials .myapps-creds-row+.myapps-creds-row,
+.myapps-runtime-credentials .myapps-creds-row+.myapps-runtime-credential-field,
+.myapps-runtime-credentials .myapps-runtime-credential-field+.myapps-creds-row {
+    margin-top: 8px;
+}
+
+.myapps-access-result-actions {
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 3px;
+}
+
+.myapps-access-result-actions :is(a, button) {
+    display: inline-grid;
+    place-items: center;
+    width: 23px;
+    height: 23px;
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--myapps-detail-accent);
+    cursor: pointer;
+    opacity: .65;
+}
+
+.myapps-access-result-actions {
+    display: flex;
+    gap: 2px;
+}
+
+.myapps-access-result-actions :is(a, button) {
+    width: 20px;
+    height: 20px;
+}
+
+.myapps-access-result-actions :is(a, button):is(:hover, :focus-visible) {
+    opacity: 1;
+}
+
+.myapps-access-port-control {
+    display: grid;
+    grid-template-columns: 8ch max-content minmax(0, 128px);
+    align-items: center;
+    gap: 6px;
+    font: 12px ui-monospace, Menlo, Consolas, monospace;
+    white-space: nowrap;
+}
+
+.myapps-access-port-control>span:first-child {
+    text-align: end;
+}
+
+.myapps-access-domain-unsupported {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 32px;
+    padding-inline: 12px;
+    border: 1px dashed var(--myapps-detail-choice-border);
+    color: var(--myapps-detail-subtle);
+    font-size: 12.5px;
+}
+
+.myapps-access-port-field {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    box-sizing: border-box;
+    width: 100%;
+    height: 30px;
+    padding-inline: 8px 3px;
+    border: 1px solid var(--myapps-detail-choice-border);
+    border-radius: 3px;
+    background: var(--myapps-detail-surface-soft);
+}
+
+.myapps-access-port-actions {
+    display: flex;
+    order: 1;
+    align-items: center;
+    margin-inline-start: auto;
+    padding-inline-start: 2px;
+    border-inline-start: 1px solid var(--myapps-detail-choice-border);
+}
+
+.myapps-access-port-actions .MuiIconButton-root {
+    width: 23px;
+    height: 23px;
+    padding: 0;
+}
+
+.myapps-access-port-actions .is-connected {
+    color: var(--myapps-detail-accent);
+}
+
+.myapps-access-port-placeholder {
+    color: var(--myapps-detail-muted);
+}
+
+.myapps-access-port-draft {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 6px 14px;
+    color: var(--myapps-detail-muted);
+    font-size: 12px;
+}
+
+.myapps-access-port-draft strong {
+    margin-inline-end: 8px;
+}
+
+.myapps-access-port-field>input {
+    box-sizing: border-box;
+    min-width: 0;
+    flex: 1;
+    width: 48px;
+    padding: 4px 0;
+    border: 0;
+    outline: none;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+}
+
+.myapps-access-port-field>input:focus {
+    outline: none;
+    box-shadow: none;
+}
+
+.myapps-access-port-field:focus-within {
+    border-color: var(--myapps-detail-accent);
+}
+
+.myapps-access-domain-cell {
+    display: grid;
+    container: myapps-domain-row / inline-size;
+    grid-template-columns: minmax(0, 1fr) max-content;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.myapps-access-domain-cell+.myapps-access-domain-cell {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--myapps-detail-border);
+}
+
+.myapps-access-domain-cell-main {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex: 1 1 auto;
+}
+
+.myapps-access-domain-ssl {
+    display: inline-flex;
+    flex: 0 0 16px;
+    color: #d97706;
+}
+
+.myapps-access-domain-ssl svg {
+    width: 16px;
+    height: 16px;
+}
+
+.myapps-access-domain-ssl.is-secure {
+    color: #15803d;
+}
+
+.myapps-access-chips {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-width: 0;
+    gap: 6px;
+}
+
+.myapps-access-domain-line {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 24px;
+    min-width: 0;
+}
+
+.myapps-access-domain-line .myapps-access-address-link {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.myapps-access-domain-line .myapps-access-chip-star {
+    flex-basis: 24px;
+    height: 24px;
+}
+
+.myapps-access-chip {
+    display: inline-flex;
+    min-width: 0;
+    padding: 2px 7px 2px 5px;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    background: var(--myapps-detail-surface-muted);
+}
+
+.myapps-access-chip.is-root {
+    border-color: var(--myapps-detail-chip-border);
+    background: var(--myapps-detail-chip-bg);
+}
+
+.myapps-access-table .myapps-access-chip-name {
+    min-width: 0;
+    white-space: nowrap;
+    color: var(--myapps-detail-muted);
+    font: 12px ui-monospace, Menlo, Consolas, monospace;
+}
+
+.myapps-access-chip:hover {
+    border-color: var(--myapps-detail-chip-border);
+}
+
+.myapps-access-chip.is-root:hover {
+    border-color: var(--myapps-detail-accent);
+}
+
+.myapps-access-table .myapps-access-chip.is-root .myapps-access-chip-name,
+.myapps-access-table .myapps-access-chip-name:is(:hover, :focus-visible),
+.myapps-access-chip-star {
+    color: var(--myapps-detail-accent);
+}
+
+.myapps-access-chip-star {
+    display: inline-grid;
+    place-items: center;
+    flex: 0 0 16px;
+    height: 16px;
+    padding: 0;
+    border: 0;
+    background: none;
+}
+
+button.myapps-access-chip-star {
+    color: var(--myapps-detail-subtle);
+    cursor: pointer;
+}
+
+button.myapps-access-chip-star:is(:hover, :focus-visible):not(:disabled) {
+    color: var(--myapps-detail-accent);
+}
+
+button.myapps-access-chip-star:disabled {
+    opacity: .55;
+    cursor: wait;
+}
+
+.myapps-access-domain-cell-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex: 0 0 auto;
+}
+
+.myapps-access-domain-cell-actions .MuiIconButton-root {
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border-radius: 3px;
+    color: var(--myapps-detail-subtle);
+    opacity: .55;
+}
+
+.myapps-access-domain-cell:hover .MuiIconButton-root,
+.myapps-access-domain-cell-actions:focus-within .MuiIconButton-root {
+    opacity: 1;
+}
+
+.myapps-access-domain-cell-actions .MuiIconButton-root:hover {
+    background: var(--myapps-detail-surface-muted);
+    color: var(--myapps-detail-accent);
+}
+
+.myapps-access-domain-cell-actions .MuiIconButton-root.is-danger:hover {
+    background: color-mix(in srgb, var(--myapps-detail-danger) 10%, transparent);
+    color: var(--myapps-detail-danger);
+}
+
+.myapps-access-domain-cell-actions .MuiIconButton-root svg {
+    width: 15px;
+    height: 15px;
+}
+
+.myapps-access-domain-add {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    min-height: 24px;
+    padding: 0 8px;
+    border: 1px dashed var(--myapps-detail-border-strong);
+    border-radius: 0;
+    color: var(--myapps-detail-subtle);
+    background: transparent;
+    font: inherit;
+    font-size: 12px;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.myapps-access-domain-add svg {
+    width: 13px;
+    height: 13px;
+}
+
+/* The empty binding cell mirrors the read-only "not supported" cell so both read as one state. */
+.myapps-access-table.is-network td>.myapps-access-domain-add {
+    display: flex;
+    width: 100%;
+    min-height: 32px;
+    padding-inline: 12px;
+    border-color: var(--myapps-detail-choice-border);
+    color: var(--myapps-detail-subtle);
+    font-size: 12.5px;
+}
+
+.myapps-access-domain-add:hover {
+    border-color: var(--myapps-detail-accent);
+    color: var(--myapps-detail-accent);
+}
+
+@container myapps-domain-row (max-width: 500px) {
+    .myapps-access-domain-cell-actions {
+        gap: 0;
+    }
+
+    .myapps-access-domain-cell-actions .myapps-access-domain-add {
+        width: 24px;
+        padding: 0;
+    }
+
+    .myapps-access-domain-add-label {
+        display: none;
+    }
+}
+
+@media (max-width: 650px) {
+    .myapps-access-inner-card {
+        margin-inline: 8px;
+        padding-inline: 8px;
+    }
+
+    .myapps-access-table.is-result .myapps-access-col-service,
+    .myapps-access-table.is-result .myapps-access-col-entry {
+        width: 80px;
+    }
+}
+
 /* ============================================
    My App Detail Page - Legacy Plugin Alignment
    ============================================ */
@@ -1176,18 +1899,18 @@
 .myapps-db-type {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    position: relative;
 }
 
 .myapps-db-mode {
-    padding: 0 6px;
-    border: 1px solid var(--myapps-detail-accent);
-    border-radius: 10px;
+    position: absolute;
+    inset-inline-start: -22px;
     color: var(--myapps-detail-accent);
-    font-size: 11px;
-    font-weight: 600;
-    line-height: 16px;
-    white-space: nowrap;
+}
+
+.myapps-database-table-resolved th:first-child,
+.myapps-database-table-resolved td.myapps-db-type-cell {
+    padding-inline-start: 28px;
 }
 
 .myapps-db-sub {
@@ -4474,6 +5197,45 @@
     min-width: 160px;
     flex: 1 1 160px;
     padding: 4px 0;
+}
+
+.myapps-domain-chip-field {
+    position: relative;
+    display: flex;
+    flex: 1;
+    min-width: 120px;
+    align-items: center;
+}
+
+.myapps-domain-chip-mirror {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    overflow: hidden;
+    font-size: 13.5px;
+    white-space: pre;
+    color: var(--myapps-detail-text);
+    pointer-events: none;
+}
+
+.myapps-domain-chip-mirror-suffix {
+    color: var(--w9-primary, #3b82f6);
+    border-bottom: 1px dashed var(--w9-primary, #3b82f6);
+}
+
+.myapps-domain-chip-field:has(button) .myapps-domain-chip-input {
+    padding-right: 22px;
+}
+
+.myapps-domain-chip-field:has(button) .myapps-domain-chip-mirror {
+    right: 22px;
+}
+
+.myapps-domain-chip-input-masked {
+    position: relative;
+    color: transparent;
+    caret-color: var(--myapps-detail-text);
 }
 
 .myapps-domain-chip-helper {

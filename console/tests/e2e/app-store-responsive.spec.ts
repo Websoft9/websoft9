@@ -32,14 +32,20 @@ for (const mode of ['domain', 'port'] as const) {
         const installPath = isLocal ? '/api/apps/local/install' : '/api/apps/install'
         const caddy = {
             key: 'caddy', trademark: 'Caddy', is_web_app: true, settings: {},
-            distribution: [{ dist: 'community', value: ['2.11'] }],
+            distribution: [{ key: 'community', value: ['2.11'] }],
             app_origin: isLocal ? 'local' : 'official',
-            service_install: { service: 'caddy', container_port: 80, protocol: 'tcp', role: 'gateway' },
+            service_install: {
+                declared: true, ports: [{
+                    service: 'caddy', container_port: 80, protocol: 'tcp', scope: 'public', public: mode === 'port',
+                    setting: 'W9_HTTP_PORT_SET', endpoints: [{ scheme: 'http', roles: ['gateway'] }],
+                }]
+            },
         }
         await page.route('**/api/apps/available/*', (route) => route.fulfill({ json: isLocal ? [] : [caddy] }))
         await page.route('**/api/apps/local/available', (route) => route.fulfill({ json: isLocal ? [caddy] : [] }))
         await page.route('**/media/json/app-store-manifest_*.json', (route) => route.fulfill({ json: { apps: [caddy] } }))
         await page.route('**/api/apps/images/prewarm/status?**', (route) => route.fulfill({ json: { status: 'ready' } }))
+        await page.route('**/api/settings/domain', (route) => route.fulfill({ json: { wildcard_domain: mode === 'domain' ? 'example.test' : '' } }))
         await page.route('**/api/domains/check', (route) => route.fulfill({
             json: {
                 results: (route.request().postDataJSON().domains as string[]).map((domain) => ({ domain, status: 'ok' })),
@@ -57,13 +63,10 @@ for (const mode of ['domain', 'port'] as const) {
         await nextStep.click()
         await expect(dialog.getByText('80/TCP')).toBeVisible()
         await expect(dialog.getByText(/^(Access settings|访问设置)$/)).toBeVisible()
-        const removeDomain = dialog.getByRole('button', { name: /Remove custom domain|删除自定义域名/i })
-        if (mode === 'port') await expect(removeDomain.first()).toBeVisible()
-        while (await removeDomain.count()) await removeDomain.first().click()
         if (mode === 'domain') {
-            await dialog.getByRole('button', { name: /add.*domain|添加.*域名/i }).click()
-            await dialog.getByRole('textbox').last().fill('caddy.example.test')
+            await expect(dialog.getByRole('textbox').last()).toHaveValue('caddy.example.test')
         } else {
+            await expect(dialog.getByRole('button', { name: /add.*domain|添加.*域名/i })).toBeVisible()
             await dialog.getByRole('textbox', { name: /Enter.*port|请输入端口/i }).fill('19001')
         }
         const submitted = page.waitForRequest((request) => new URL(request.url()).pathname === installPath)
@@ -77,7 +80,106 @@ for (const mode of ['domain', 'port'] as const) {
     })
 }
 
-test('local WordPress exposes all web endpoints and keeps MySQL opt-in', async ({ page }) => {
+test('Oracle edition switches the version list and submits the selected package', async ({ page }) => {
+    await apiLogin(page)
+    const installFor = (service: string, port: number) => ({
+        declared: true, ports: [{
+            service, container_port: port, protocol: 'tcp', scope: 'public', public: false,
+            setting: `W9_${service}_${port}_tcp_PORT_SET`, endpoints: [{ scheme: 'oracle', roles: ['db'] }],
+        }]
+    })
+    const oracle = {
+        key: 'oracle', trademark: 'Oracle Database', is_web_app: false, settings: {},
+        distribution: [{ key: 'enterprise', value: ['latest'] }, { key: 'community', value: ['21.3.0-xe', 'latest'] }],
+        service_install_versions: {
+            community: { '21.3.0-xe': installFor('oracleex', 1521), latest: installFor('oracleex', 1521) },
+            enterprise: { latest: installFor('oracle', 1521) },
+        },
+    }
+    await page.route('**/api/apps/available/*', (route) => route.fulfill({ json: [oracle] }))
+    await page.route('**/api/apps/local/available', (route) => route.fulfill({ json: [] }))
+    await page.route('**/api/apps/images/prewarm/status?**', (route) => route.fulfill({ json: { ready: true } }))
+    await page.route('**/api/apps/install', (route) => route.fulfill({ json: { app_id: 'oracle-test' } }))
+    await page.goto('/appstore')
+    await page.getByText('Oracle Database', { exact: true }).first().click()
+    const dialog = page.locator(OVERLAY).first()
+    const install = dialog.getByRole('button', { name: /^(Install|安装)$/ })
+    await install.click()
+    const edition = dialog.getByRole('combobox', { name: /Application edition|应用发行版/ })
+    const next = dialog.getByRole('button', { name: /^(Next|下一步)$/ })
+    const version = dialog.getByRole('combobox').last()
+    await expect(edition).toHaveText(/^(Community|社区版)$/)
+    await expect(version).toContainText('21.3.0-xe')
+    expect((await edition.boundingBox())?.height).toBe((await version.boundingBox())?.height)
+    await version.click()
+    await expect(dialog.locator('[role="option"]')).toHaveText(['21.3.0-xe', 'latest'])
+    await dialog.locator('[role="option"]').filter({ hasText: /^latest$/ }).click()
+    await expect(version).toContainText('latest')
+    await edition.click()
+    await dialog.locator('[role="option"]').filter({ hasText: /^(Enterprise|企业版)$/ }).click()
+    await expect(dialog.getByRole('textbox').last()).toHaveValue('latest')
+    await next.click()
+    await expect(dialog.getByText('1521/TCP')).toBeVisible()
+    const submitted = page.waitForRequest((request) => new URL(request.url()).pathname === '/api/apps/install')
+    await install.click()
+    expect((await submitted).postDataJSON()).toMatchObject({
+        app_name: 'oracle', edition: { dist: 'enterprise', version: 'latest' },
+        port_groups: [{ id: 'oracle:1521/tcp', mapped_port: null, domains: [] }],
+    })
+})
+
+test('Kong defaults to the pinned version and skips an occupied recommendation', async ({ page }) => {
+    await apiLogin(page)
+    const ports = [
+        { container_port: 5432, endpoints: [{ scheme: 'postgresql', roles: ['db'] }], can_bind_domain: false },
+        { container_port: 8002, usage: 'web-access', endpoints: [{ scheme: 'http', roles: ['admin'] }], can_bind_domain: true },
+        { container_port: 8000, usage: 'gateway-traffic', endpoints: [{ scheme: 'http', roles: ['gateway'] }], can_bind_domain: true },
+        { container_port: 8001, usage: 'api-access', endpoints: [{ scheme: 'http', roles: ['api'] }], can_bind_domain: true },
+    ].map((port) => ({ ...port, service: 'kong', protocol: 'tcp', scope: 'public', public: port.can_bind_domain }))
+    const serviceInstall = { declared: true, ports }
+    const kong = {
+        key: 'kong', trademark: 'Kong', distribution: [{ key: 'community', value: ['3.9', 'latest'] }],
+        service_install_versions: { community: { '3.9': serviceInstall, latest: serviceInstall } },
+    }
+    await page.route('**/api/apps/available/*', (route) => route.fulfill({ json: [kong] }))
+    await page.route('**/api/apps/local/available', (route) => route.fulfill({ json: [] }))
+    await page.route('**/api/apps/images/prewarm/status?**', (route) => route.fulfill({ json: { status: 'ready' } }))
+    await page.route('**/api/settings/domain', (route) => route.fulfill({ json: { wildcard_domain: 'example.test' } }))
+    const availability = Promise.withResolvers<void>()
+    await page.route('**/api/domains/check', async route => {
+        const request = route.request().postDataJSON()
+        if (request.availability_only) await availability.promise
+        return route.fulfill({
+            json: {
+                results: (request.domains as string[]).map(domain => ({
+                    domain, status: domain === 'kongtest-web-access.example.test' ? 'conflict' : 'ok',
+                }))
+            }
+        })
+    })
+    await page.goto('/appstore')
+    await page.getByText('Kong', { exact: true }).first().click()
+    const dialog = page.locator(OVERLAY).first()
+    await dialog.getByRole('button', { name: /^(Install|安装)$/ }).click()
+    await expect(dialog.getByRole('combobox')).toContainText('3.9')
+    await dialog.getByPlaceholder(/erpnext/i).fill('kongtest')
+    const availabilityRequest = page.waitForRequest(request => request.url().endsWith('/api/domains/check') && request.postDataJSON().availability_only)
+    await dialog.getByRole('button', { name: /^(Next|下一步)$/ }).click()
+    await availabilityRequest
+    await expect(dialog.getByText('8002/TCP', { exact: true })).toHaveCount(0)
+    availability.resolve()
+    const domains = dialog.getByRole('textbox', { name: '', exact: true })
+    await expect(domains).toHaveCount(3)
+    for (const [index, usage] of ['web-access-1', 'gateway-traffic', 'api-access'].entries()) {
+        await expect(domains.nth(index)).toHaveValue(`kongtest-${usage}.example.test`)
+    }
+    await expect(dialog.getByPlaceholder(/^(Closed|未开放)$/)).toHaveCount(4)
+    await expect(dialog.getByText(/^(8002|8000|8001|5432)\/TCP$/)).toHaveText(['8002/TCP', '8000/TCP', '8001/TCP', '5432/TCP'])
+    await expect(dialog.getByRole('button', { name: /Domain access.*port|已启用域名访问.*端口/i })).toHaveCount(3)
+    await expect(dialog.getByText(/^(No domain support|不支持域名)$/)).toBeVisible()
+})
+
+test('local WordPress keeps web access when switching to an external database', async ({ page }) => {
     await apiLogin(page)
     const auth = await page.request.get('/api/auth/status')
     expect(auth.ok()).toBeTruthy()
@@ -88,8 +190,14 @@ test('local WordPress exposes all web endpoints and keeps MySQL opt-in', async (
     const localApps = await catalog.json() as { key: string; service_install?: { ports?: unknown[] } }[]
     test.skip(!localApps.some((app) => app.key === 'wordpress' && app.service_install?.ports), 'Requires the local WordPress services package')
     await page.route('**/api/apps/local/available', (route) => route.fulfill({ json: localApps }))
-    await page.route('**/api/apps/available/*', (route) => route.fulfill({ json: [] }))
-    await page.route('**/api/settings/domain', (route) => route.fulfill({ json: { wildcard_domain: '*.example.test' } }))
+    await page.route('**/api/apps/available/*', (route) => route.fulfill({ json: [{ key: 'wordpress', trademark: 'WordPress', is_web_app: true }] }))
+    await page.route('**/api/apps/install/external-db/test-connection', (route) => {
+        expect(route.request().postDataJSON()).toMatchObject({ app_name: 'wordpress', app_origin: 'local' })
+        return route.fulfill({ json: { status: 'success', database_type: 'mysql' } })
+    })
+    await page.route('**/api/apps/install', (route) => route.abort())
+    await page.route('**/api/apps/local/install', (route) => route.fulfill({ json: { app_id: 'wordpress' } }))
+    await page.route('**/api/settings/domain', (route) => route.fulfill({ json: { wildcard_domain: 'example.test' } }))
     await page.route('**/api/apps/images/prewarm/status?**', (route) => route.fulfill({ json: { status: 'ready' } }))
     await page.route('**/api/ports/suggest', (route) => route.fulfill({ json: { suggestions: [] } }))
     await page.route('**/api/ports/check?**', (route) => route.fulfill({
@@ -107,8 +215,8 @@ test('local WordPress exposes all web endpoints and keeps MySQL opt-in', async (
     const install = dialog.getByRole('button', { name: /^(Install|安装)$/ })
     await install.click()
     await dialog.getByRole('button', { name: /^(Next|下一步)$/ }).click()
-    await expect(dialog.getByText('web', { exact: true })).toHaveAttribute('title', '/')
-    await expect(dialog.getByText('· admin', { exact: true })).toHaveAttribute('title', '/wp-admin')
+    await expect(dialog.getByText('content-management', { exact: true })).toBeVisible()
+    await expect(dialog.getByText('web-access', { exact: true })).toBeVisible()
     await expect(dialog.getByText('3306/TCP')).toHaveCount(0)
     const expand = dialog.getByRole('button', { name: /Show more services|展开更多服务/ })
     await expect(expand).toHaveAttribute('aria-expanded', 'false')
@@ -133,7 +241,7 @@ test('local WordPress exposes all web endpoints and keeps MySQL opt-in', async (
         })
         expect(Math.abs(textLeft - headerLeft)).toBeLessThan(1)
     }
-    const mysql = dialog.getByText('3306/TCP').locator('../..')
+    const mysql = dialog.getByText('3306/TCP', { exact: true }).locator('../../..')
     await expect(mysql.getByText(/^(No domain support|不支持域名)$/)).toBeVisible()
     await expect(mysql.getByPlaceholder(/^(Closed|未开放)$/)).toHaveValue('')
     await mysql.getByRole('button', { name: /Open public port|开放公网端口/ }).click()
@@ -142,7 +250,96 @@ test('local WordPress exposes all web endpoints and keeps MySQL opt-in', async (
     await expect(dialog.getByText('3306/TCP')).toHaveCount(0)
     await expand.click()
     await expect(mysql.getByPlaceholder(/Enter.*port|请输入端口/)).toHaveValue('19003')
+
+    await dialog.getByRole('button', { name: /^(Previous|上一步)$/ }).click()
+    await dialog.getByRole('combobox').filter({ hasText: /System built-in|系统内置/ }).click()
+    await page.locator('[role="option"][data-value="external-db"]').click({ timeout: 5000 })
+    const connection = dialog.getByRole('group', { name: /Database connection|数据库连接信息/i })
+    for (const [index, value] of ['database.example.test', '3306', 'wordpress', 'wp_user', 'test-password'].entries()) {
+        await connection.locator('input').nth(index).fill(value)
+    }
+    await dialog.getByRole('button', { name: /^(Test connection|测试连接)$/i }).click()
+    await expect(dialog.getByRole('button', { name: /^(Test connection|测试连接)$/i })).toBeEnabled()
+    await dialog.getByRole('button', { name: /^(Next|下一步)$/ }).click()
+    await expect(dialog.getByText('80/TCP', { exact: true })).toBeVisible()
+    await expect(dialog.getByText('3306/TCP', { exact: true })).toHaveCount(0)
+    const closeWebPort = publicServices.getByRole('button', { name: /Close public port|关闭公网端口/ })
+    if (await closeWebPort.count()) await closeWebPort.click()
+    await expect(dialog.getByRole('textbox').filter({ visible: true }).last()).toHaveValue('wordpress-web-access.example.test')
+    const submitted = page.waitForRequest((request) => new URL(request.url()).pathname === '/api/apps/local/install')
+    await install.click()
+    expect((await submitted).postDataJSON()).toMatchObject({
+        profile: 'external-db',
+        port_groups: [{ id: 'wordpress:80/tcp', domains: ['wordpress-web-access.example.test'], mapped_port: null }],
+    })
 })
+
+for (const shared of [true, false]) {
+    test(`Graylog prefers a shared TCP/UDP port when available: ${shared}`, async ({ page }) => {
+        await apiLogin(page)
+        const graylog = {
+            key: 'graylog', trademark: 'Graylog', is_web_app: true, settings: {},
+            distribution: [{ dist: 'community', value: ['7.2'] }],
+            service_install: {
+                declared: true, service: 'graylog', container_port: 5140, protocol: 'tcp', role: 'syslog',
+                ports: [...['tcp', 'udp'].map((protocol) => ({
+                    service: 'graylog', container_port: 5140, protocol,
+                    purpose: 'log-management', usage: 'syslog',
+                    scope: 'public', default_open: false, setting: `W9_graylog_5140_${protocol}_PORT_SET`, endpoints: []
+                })), { service: 'mongodb', container_port: 27017, protocol: 'tcp', purpose: 'database', scope: 'internal', setting: 'W9_mongodb_27017_tcp_PORT_SET', endpoints: [] }],
+                inventory: ['datanode', 'kong-migrations', 'kong-migrations-up'].map(service => ({
+                    service, container_port: null, protocol: 'tcp', scope: 'none',
+                })),
+            },
+        }
+        await page.route('**/api/apps/available/*', (route) => route.fulfill({ json: [graylog] }))
+        await page.route('**/api/apps/local/available', (route) => route.fulfill({ json: [] }))
+        await page.route('**/media/json/app-store-manifest_*.json', (route) => route.fulfill({ json: { apps: [graylog] } }))
+        await page.route('**/api/apps/images/prewarm/status?**', (route) => route.fulfill({ json: { status: 'ready' } }))
+        await page.route('**/api/ports/suggest', (route) => route.fulfill({
+            json: {
+                suggestions: (route.request().postDataJSON().ports as { key: string; protocols?: string[] }[])
+                    .map(({ key, protocols = [] }) => ({
+                        key,
+                        port: protocols.length === 2 ? (shared ? 9006 : null) : protocols.includes('udp') ? 9007 : 9006
+                    })),
+            }
+        }))
+        await page.route('**/api/ports/check?**', (route) => {
+            const query = new URL(route.request().url()).searchParams
+            const port = Number(query.get('ports'))
+            return route.fulfill({
+                json: {
+                    results: [{
+                        port,
+                        available: shared || port !== 9006 || query.get('protocol') !== 'udp', reason: null,
+                    }]
+                }
+            })
+        })
+
+        await page.goto('/appstore')
+        await page.getByText('Graylog', { exact: true }).first().click()
+        const dialog = page.locator(OVERLAY).first()
+        await dialog.getByRole('button', { name: /^(Install|安装)$/ }).click()
+        await dialog.getByRole('button', { name: /^(Next|下一步)$/ }).click()
+        await expect(dialog.getByText('graylog', { exact: true })).toHaveCount(1)
+        await expect(dialog.getByText('log-management', { exact: true }).locator('..')).toHaveCSS('grid-row-end', 'span 2')
+        for (const [protocol, port] of [['TCP', '9006'], ['UDP', shared ? '9006' : '9007']]) {
+            const label = dialog.getByText(`5140/${protocol}`, { exact: true })
+            await expect(label.locator('..').getByText('syslog', { exact: true })).toBeVisible()
+            const row = label.locator('../../..')
+            await row.getByRole('button', { name: /Open public port|开放公网端口/ }).click()
+            await expect(row.getByPlaceholder(/Enter.*port|请输入端口/)).toHaveValue(port)
+        }
+        await dialog.getByRole('button', { name: /Show more services|展开更多服务/ }).click()
+        await expect(dialog.getByText('database', { exact: true })).toBeVisible()
+        await expect(dialog.getByText('27017/TCP', { exact: true })).toBeVisible()
+        for (const service of ['datanode', 'kong-migrations', 'kong-migrations-up']) {
+            await expect(dialog.getByText(service, { exact: true })).toHaveCount(0)
+        }
+    })
+}
 
 test('an open app detail keeps tracking the content area when the window is resized', async ({ page }) => {
     await page.setViewportSize({ width: 1400, height: 900 })

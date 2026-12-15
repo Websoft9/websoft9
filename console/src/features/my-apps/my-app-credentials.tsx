@@ -1,7 +1,8 @@
-import { Download, KeyRound, RefreshCw, X } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { CircleHelp, Download, KeyRound, RefreshCw, X } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { IconCopy } from './my-app-credential-icons'
+import { Tooltip } from '@mui/material'
+import { IconCopy, IconEye, IconEyeOff } from './my-app-credential-icons'
 
 import { executeMyAppCliCommand, readMyAppCredential, type MyAppCliCommand, type MyAppCliCommandResult, type MyAppCredentialDescriptor, type MyAppCredentialResult } from './use-my-app-access'
 
@@ -36,11 +37,12 @@ function CredentialOutput({ content, onClear, onCopy, onCopyFeedback }: Pick<Cre
     )
 }
 
-function CredentialField({ appId, descriptor, onCopy, onCopyFeedback }: {
+function CredentialField({ appId, descriptor, onCopy, onCopyFeedback, grouped }: {
     appId: string
     descriptor: MyAppCredentialDescriptor
     onCopy: CredentialProps['onCopy']
     onCopyFeedback: CredentialProps['onCopyFeedback']
+    grouped?: boolean
 }) {
     const { t } = useTranslation('shell')
     const prefix = 'myAppsDetailPage.accessPanel.runtimeCredentials'
@@ -48,6 +50,7 @@ function CredentialField({ appId, descriptor, onCopy, onCopyFeedback }: {
     const [busy, setBusy] = useState(false)
     const request = useRef<AbortController | null>(null)
     const isLog = descriptor.source === 'container-log'
+    const isDirect = descriptor.source === 'instance-config'
 
     useEffect(() => {
         const clearHiddenResult = () => {
@@ -60,11 +63,12 @@ function CredentialField({ appId, descriptor, onCopy, onCopyFeedback }: {
         document.addEventListener('visibilitychange', clearHiddenResult)
         return () => {
             request.current?.abort()
+            request.current = null
             document.removeEventListener('visibilitychange', clearHiddenResult)
         }
     }, [])
 
-    async function retrieve() {
+    const retrieve = useCallback(async () => {
         if (request.current) return
         const controller = new AbortController()
         request.current = controller
@@ -84,29 +88,83 @@ function CredentialField({ appId, descriptor, onCopy, onCopyFeedback }: {
                 setBusy(false)
             }
         }
-    }
+    }, [appId, descriptor])
+
+    useEffect(() => {
+        if (!isDirect) return
+        const loadVisible = () => { if (!document.hidden) void retrieve() }
+        loadVisible()
+        document.addEventListener('visibilitychange', loadVisible)
+        return () => document.removeEventListener('visibilitychange', loadVisible)
+    }, [isDirect, retrieve])
 
     const ready = result?.status === 'ready' && Boolean(result.content)
+    const [visible, setVisible] = useState(false)
+    const field = descriptor.field.replace(/-\d+$/, '')
+    const isSecret = field.includes('password') || field.includes('token')
+    const baseField = field.replace(/^setup-/, '')
+    const labelKey = baseField === 'password' && (grouped || descriptor.kind !== 'initial') ? 'passwordPlain' :
+        field === 'setup-password' ? field : baseField
+    const fieldLabel = t(`${prefix}.fields.${labelKey}`)
     const errorKey = result?.error_code && ['credential_unavailable', 'container_unavailable', 'output_too_large', 'invalid_rule', 'permission_denied'].includes(result.error_code)
         ? result.error_code : 'read_failed'
 
+    if (isDirect) {
+        return (
+            <div className="myapps-creds-row">
+                <span className="myapps-creds-label">{fieldLabel}</span>
+                <span className="myapps-creds-value">
+                    <span className="myapps-creds-value-text">
+                        {busy && !ready ? t(`${prefix}.reading`)
+                            : ready ? (isSecret && !visible
+                                ? <span className="myapps-creds-dots">{'•'.repeat(10)}</span>
+                                : result?.content)
+                                : result ? t(`${prefix}.errors.${errorKey}`) : null}
+                    </span>
+                    {ready ? (
+                        <span className="myapps-creds-actions">
+                            {isSecret ? (
+                                <button className="myapps-creds-eye-btn" title={t(`${prefix}.${visible ? 'hide' : 'show'}`)}
+                                    type="button" onClick={() => setVisible(previous => !previous)}>
+                                    {visible ? <IconEyeOff /> : <IconEye />}
+                                </button>
+                            ) : null}
+                            <button className="myapps-creds-copy-btn" aria-label={t(`${prefix}.copy`)} title={t(`${prefix}.copy`)} type="button"
+                                onClick={async () => {
+                                    try { await onCopy(result?.content ?? ''); onCopyFeedback(true) } catch { onCopyFeedback(false) }
+                                }}><IconCopy /></button>
+                        </span>
+                    ) : null}
+                </span>
+            </div>
+        )
+    }
+
+    const fetchButton = (
+        <button className="myapps-runtime-credential-fetch" disabled={busy} onClick={() => void retrieve()} type="button">
+            {busy || ready ? <RefreshCw className={busy ? 'myapps-runtime-credential-spinner' : undefined} size={15} /> : <Download size={15} />}
+            {t(`${prefix}.${busy ? 'reading' : ready ? 'refresh' : grouped ? 'retrieveField' : 'retrieve'}`, { field: fieldLabel })}
+        </button>
+    )
+    const output = <>
+        {result && !ready ? (
+            <div className="myapps-runtime-credential-error" role="status">{t(`${prefix}.errors.${!isLog && errorKey === 'credential_unavailable' ? 'file_unavailable' : errorKey}`)}</div>
+        ) : null}
+        {ready ? <CredentialOutput content={result?.content ?? ''} onClear={() => setResult(null)} onCopy={onCopy} onCopyFeedback={onCopyFeedback} /> : null}
+    </>
+    if (grouped) return (
+        <div className="myapps-creds-row is-deferred">
+            <span className="myapps-creds-label">{fieldLabel}</span>
+            <div className="myapps-runtime-credential-content">{fetchButton}{output}</div>
+        </div>
+    )
     return (
         <div className="myapps-runtime-credential-field">
             <div className="myapps-runtime-credential-head">
-                <span className="myapps-access-entry-subtitle">{t(`${prefix}.fields.${descriptor.field}`)}</span>
-                <div className="myapps-runtime-credential-commands">
-                    <button className="myapps-runtime-credential-fetch" disabled={busy} onClick={() => void retrieve()} type="button">
-                        {busy || ready ? <RefreshCw className={busy ? 'myapps-runtime-credential-spinner' : undefined} size={15} /> : <Download size={15} />}
-                        {t(`${prefix}.${busy ? 'reading' : ready ? 'refresh' : 'retrieve'}`)}
-                    </button>
-                </div>
+                <span className="myapps-access-entry-subtitle">{fieldLabel}</span>
+                <div className="myapps-runtime-credential-commands">{fetchButton}</div>
             </div>
-            <div className="myapps-runtime-credential-content">
-                {result && !ready ? (
-                    <div className="myapps-runtime-credential-error" role="status">{t(`${prefix}.errors.${!isLog && errorKey === 'credential_unavailable' ? 'file_unavailable' : errorKey}`)}</div>
-                ) : null}
-                {ready ? <CredentialOutput content={result?.content ?? ''} onClear={() => setResult(null)} onCopy={onCopy} onCopyFeedback={onCopyFeedback} /> : null}
-            </div>
+            <div className="myapps-runtime-credential-content">{output}</div>
         </div>
     )
 }
@@ -185,9 +243,37 @@ function CliCommandField({ appId, descriptor, onCopy, onCopyFeedback }: Pick<Cre
     )
 }
 
-export function MyAppCredentials({ appId, credentials, cliCommands, onCopy, onCopyFeedback }: CredentialProps & { cliCommands: MyAppCliCommand[] }) {
+export function MyAppCredentials({ appId, credentials, cliCommands, title, note, onCopy, onCopyFeedback }: CredentialProps & { cliCommands: MyAppCliCommand[]; title?: string; note?: string | null }) {
     const { t } = useTranslation('shell')
     if (!credentials.length && !cliCommands.length) return null
+    const fields = <>
+        {credentials.map(descriptor => (
+            <CredentialField appId={appId} descriptor={descriptor} key={`${appId}:${descriptor.source}:${descriptor.field}`}
+                grouped={Boolean(title)}
+                onCopy={onCopy} onCopyFeedback={onCopyFeedback} />
+        ))}
+        {cliCommands.map(descriptor => (
+            <CliCommandField appId={appId} descriptor={descriptor} key={`${appId}:${descriptor.id}`} onCopy={onCopy} onCopyFeedback={onCopyFeedback} />
+        ))}
+    </>
+    if (title) return (
+        <section className="myapps-runtime-credentials myapps-access-credential-group">
+            <div className="myapps-section-label-bar">
+                <span className="myapps-section-label-indicator" aria-hidden="true" />
+                <h3 className="myapps-section-label-text myapps-access-credential-heading">{title}</h3>
+                {note && (
+                    <Tooltip title={note} placement="top" disableInteractive leaveDelay={0}
+                        slotProps={{
+                            popper: { sx: { zIndex: 1520 } },
+                            tooltip: { sx: { borderRadius: 0, fontSize: 13, lineHeight: 1.5, maxWidth: 'min(360px, calc(100vw - 32px))' } },
+                        }}>
+                        <span className="myapps-access-credential-help" tabIndex={0}><CircleHelp size={15} aria-hidden="true" /></span>
+                    </Tooltip>
+                )}
+            </div>
+            <div className="myapps-access-credential-fields">{fields}</div>
+        </section>
+    )
     return (
         <section className="myapps-access-entry-card myapps-runtime-credentials">
             <div className="myapps-access-entry-card-main">
@@ -196,12 +282,8 @@ export function MyAppCredentials({ appId, credentials, cliCommands, onCopy, onCo
                     <div className="myapps-access-entry-title-row">
                         <div className="myapps-access-entry-title">{t('myAppsDetailPage.accessPanel.runtimeCredentials.title')}</div>
                     </div>
-                    {credentials.map(descriptor => (
-                        <CredentialField appId={appId} descriptor={descriptor} key={`${appId}:${descriptor.source}:${descriptor.field}`} onCopy={onCopy} onCopyFeedback={onCopyFeedback} />
-                    ))}
-                    {cliCommands.map(descriptor => (
-                        <CliCommandField appId={appId} descriptor={descriptor} key={`${appId}:${descriptor.id}`} onCopy={onCopy} onCopyFeedback={onCopyFeedback} />
-                    ))}
+                    {note && <p className="myapps-access-credential-note">{note}</p>}
+                    {fields}
                 </div>
             </div>
         </section>

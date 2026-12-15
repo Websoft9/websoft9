@@ -170,6 +170,7 @@ class ProxyManager:
         return {
             "proxy_id": proxy_host.get("proxy_id") or proxy_host.get("id"),
             "domain_names": proxy_host.get("domain_names", []),
+            "enabled": proxy_host.get("enabled", True),
             "certificate_id": proxy_host.get("certificate_id") or certificate.get("id"),
             "certificate_name": certificate_name,
             "ssl_forced": bool(proxy_host.get("ssl_forced")),

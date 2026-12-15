@@ -225,6 +225,8 @@ class AppDatabaseManager:
         external_active = (project_env.get("W9_DATABASE_MODE") or "").strip().lower() == "external"
         dictionary = self._type_dictionary()
         compose_services = self._compose_services(app_id)
+        if variables and variables.get("name") == "wordpress" and "services" in variables:
+            external_active = "wordpress" in compose_services and "mysql" not in compose_services
         probe = ContainerProbe(app_id, endpoint_id)
 
         components: list[AppDatabaseComponent] = []
@@ -267,6 +269,54 @@ class AppDatabaseManager:
 
     @staticmethod
     def _extract_declaration(variables: dict[str, Any] | None) -> tuple[list[dict[str, Any]], str]:
+        if variables and variables.get("name") == "mysql" and isinstance(variables.get("services"), dict):
+            service = variables["services"].get("mysql")
+            if isinstance(service, dict) and any(
+                endpoint.get("scheme") == "mysql" and "db" in endpoint.get("roles", [])
+                for port in service.get("ports", []) if isinstance(port, dict) and port.get("port") == 3306
+                for endpoint in port.get("endpoints", []) if isinstance(endpoint, dict)
+            ):
+                return [{"id": "mysql", "type": "mysql", "names": [],
+                         "users": [{"user": "root", "password": "${MYSQL_ROOT_PASSWORD}"}],
+                         "providers": [{"type": "internal", "service": "mysql", "driver": "mysql"}]}], "v2"
+        if variables and variables.get("name") == "wordpress" and "services" in variables:
+            from src.services.external_database import external_database_declaration_from_variables
+
+            external = external_database_declaration_from_variables(variables)
+            if external:
+                return [{"id": "mysql", "type": "mysql", "datasource": external["datasource"],
+                         "providers": [{"type": "internal", "service": "mysql"},
+                                       {"type": "external", "drivers": ["mysql"]}]}], "v2"
+        services = variables.get("services") if isinstance(variables, dict) else None
+        if isinstance(services, dict):
+            # Services packages declare their bundled datastores per service. Any service with an
+            # internal provider is a database the Data view must show, whatever the application is.
+            declared_components: list[dict[str, Any]] = []
+            for name, service in services.items():
+                if not isinstance(name, str) or not isinstance(service, dict):
+                    continue
+                providers = service.get("providers")
+                internal = next((provider for provider in providers
+                                 if isinstance(provider, dict) and provider.get("type") == "internal"
+                                 and isinstance(provider.get("driver"), str)),
+                                None) if isinstance(providers, list) else None
+                if internal is None:
+                    continue
+                driver = internal["driver"]
+                component = {
+                    "id": name,
+                    "type": driver,
+                    "providers": [{"type": "internal", "service": name, "driver": driver}],
+                }
+                names = [item["value"] for item in service.get("databases") or []
+                         if isinstance(item, dict) and isinstance(item.get("value"), str)]
+                if names:
+                    component["name"] = names
+                if isinstance(service.get("users"), list):
+                    component["users"] = [item for item in service["users"] if isinstance(item, dict)]
+                declared_components.append(component)
+            if declared_components:
+                return declared_components, "v2"
         if not variables or "database" not in variables:
             return [], "missing"
         raw = variables.get("database")

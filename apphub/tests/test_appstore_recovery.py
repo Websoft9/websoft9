@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import shutil
@@ -445,13 +446,30 @@ def test_default_runtime_snapshots_live_on_the_persistent_data_volume(tmp_path, 
     assert get_appstore_assets_state()["status"] == "ready"
 
 
-def test_external_database_precheck_cannot_read_unverified_official_templates():
-    from src.api.v1.routers.app import test_external_database_install_connection as precheck
+def test_external_database_precheck_selects_the_requested_catalog(tmp_path, monkeypatch):
+    from src.api.v1.routers import app as app_router
+    from src.schemas.appInstall import ExternalDatabaseConnectionTestRequest
 
+    request = ExternalDatabaseConnectionTestRequest(
+        app_name="wordpress", app_version="7.1", profile="external-db",
+        host="database.example.test", port=3306, username="test-user", password="test-password",
+    )
     runtime_assets.write_runtime_assets_status("unavailable")
     with pytest.raises(CustomException) as error:
-        precheck(SimpleNamespace())
+        app_router.test_external_database_install_connection(request)
     assert error.value.status_code == 503
+
+    monkeypatch.setattr(app_router, "get_local_app_store_apps", lambda: [{"key": "wordpress"}])
+    monkeypatch.setattr(app_router, "resolve_local_app_store_root", lambda: tmp_path)
+    monkeypatch.setattr(app_router, "is_external_database_profile", lambda path, profile: (
+        path == str(tmp_path / "apps" / "wordpress") and profile == "external-db"
+    ))
+    monkeypatch.setattr(app_router, "get_external_database_type", lambda path: "mysql")
+    monkeypatch.setattr(app_router, "validate_external_database_connection",
+                        lambda database_type, *_: SimpleNamespace(database_type=database_type))
+    assert app_router.test_external_database_install_connection(request.model_copy(update={"app_origin": "local"})) == {
+        "status": "success", "database_type": "mysql",
+    }
 
 
 @pytest.mark.parametrize("invalid", ['{"datasetVersion":[]}', "not json", "[]"])
@@ -489,11 +507,64 @@ def test_unavailable_official_assets_do_not_gate_local_library_validation(monkey
     monkeypatch.setattr(common_check, "GiteaManager", lambda: None)
     monkeypatch.setattr(common_check, "check_appName_and_appVersion", local_validation)
     app = SimpleNamespace(
-        app_name="custom", edition=SimpleNamespace(version="1"), proxy_enabled=False, domain_names=[], app_id="custom"
+        app_name="custom", edition=SimpleNamespace(dist="community", version="1"), proxy_enabled=False, domain_names=[], app_id="custom"
     )
     with pytest.raises(CustomException) as error:
         install_validate(app, None, str(tmp_path))
     assert error.value.message == "Local validation reached"
+
+
+@pytest.mark.parametrize("local", [False, True])
+def test_v3_install_entrypoints_validate_and_deploy_the_accepted_package(monkeypatch, tmp_path, local):
+    from src.api.v1.routers import app as routes
+    from src.schemas.appInstall import appInstall
+    from src.services.service_package import prepare_service_package, service_package_revision
+
+    library = tmp_path / "apps"
+    package = library / "oracle"
+    child = package / "enterprise"
+    child.mkdir(parents=True)
+    editions = [{"dist": "enterprise", "version": ["latest"]}]
+    (package / "variables.json").write_text(json.dumps({"name": "oracle", "edition": editions}))
+    (child / "variables.json").write_text(json.dumps({"name": "oracle", "edition": editions,
+        "services": {"oracle": {"scope": "none"}}}))
+    compose = child / "docker-compose.yml"
+    compose.write_text("services:\n  oracle:\n    image: oracle:accepted\n")
+    (child / ".env").write_text("")
+    request = appInstall(app_name="oracle", app_id="oracle1", proxy_enabled=False, domain_names=[],
+                         edition={"dist": "enterprise", "version": "latest"},
+                         package_revision=service_package_revision(package))
+    observed = []
+    workers = []
+
+    def read_plan(payload, endpoint_id, library_path):
+        plan = prepare_service_package(str(Path(library_path) / payload.app_name), payload, payload.app_id)
+        observed.append(plan["services"]["oracle"]["image"])
+
+    manager = SimpleNamespace(create_installation_tracking=lambda *_: ("oracle-demo", "tracking"),
+                              install_app=lambda payload, endpoint, app_id, tracking, root: read_plan(payload, endpoint, root))
+    monkeypatch.setattr(routes, "ConfigManager", lambda *_: SimpleNamespace(get_value=lambda *_: str(library)))
+    monkeypatch.setattr(routes, "require_appstore_assets", lambda: None)
+    monkeypatch.setattr(routes, "resolve_local_app_store_root", lambda: tmp_path)
+    monkeypatch.setattr(routes, "get_local_app_store_apps", lambda: [
+        {"key": "oracle", "distribution": [{"key": "enterprise", "value": ["latest"]}]},
+    ])
+    monkeypatch.setattr(routes, "install_validate", read_plan)
+    monkeypatch.setattr(routes, "AppManger", lambda: manager)
+    monkeypatch.setattr(routes, "Thread", lambda **kwargs: SimpleNamespace(start=lambda: workers.append(kwargs["target"])))
+    endpoint = routes.local_apps_install if local else routes.apps_install
+    assert asyncio.run(endpoint(request, None)).tracking_id == "tracking"
+    compose.write_text("services:\n  oracle:\n    image: oracle:updated\n")
+    workers[0]()
+    assert observed == ["oracle:accepted", "oracle:accepted"]
+    with pytest.raises(CustomException) as stale:
+        asyncio.run(endpoint(request, None))
+    assert stale.value.status_code == 409
+    assert len(workers) == 1
+    wrong_edition = request.model_copy(update={"edition": request.edition.model_copy(update={"dist": "community"})})
+    with pytest.raises(CustomException):
+        asyncio.run(endpoint(wrong_edition, None))
+    assert len(workers) == 1
 
 
 def test_cached_official_catalog_cannot_bypass_runtime_gate(monkeypatch):

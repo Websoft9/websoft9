@@ -93,6 +93,7 @@ class FakeGitManager:
 
     cloned = []
     compose_content = None
+    template_content = None
 
     def __init__(self, local_path):
         self.local_path = local_path
@@ -103,6 +104,8 @@ class FakeGitManager:
         if FakeGitManager.compose_content is not None:
             with open(os.path.join(self.local_path, 'docker-compose.yml'), 'w') as handle:
                 handle.write(FakeGitManager.compose_content)
+        if FakeGitManager.template_content is not None:
+            (Path(self.local_path) / 'variables.json').write_text(FakeGitManager.template_content, encoding='utf-8')
 
 
 class FakeEnvHelper:
@@ -221,12 +224,14 @@ def compose_workspace(redeploy):
     path = _workspace(app_id)
     FakeGitManager.compose_content = None
 
-    def prepare(compose_content):
+    def prepare(compose_content, template_content=None):
         FakeGitManager.compose_content = compose_content
+        FakeGitManager.template_content = template_content
 
     yield app_id, prepare
 
     FakeGitManager.compose_content = None
+    FakeGitManager.template_content = None
     if path.exists():
         shutil.rmtree(path)
 
@@ -329,18 +334,22 @@ def test_redeploy_forces_a_pull_when_requested(redeploy, compose_workspace):
     assert redeploy.pulls == ['websoft9dev/wordpress:6.5']
 
 
-def test_redeploy_aligns_proxy_ports_after_a_port_change(redeploy, compose_workspace):
+@pytest.mark.parametrize('template, expected', [
+    (None, [(4, '9090'), (5, '9090')]), ('{"services": {"web": {}}}', []), ('invalid-json', []),
+])
+def test_redeploy_aligns_only_legacy_proxy_ports(redeploy, compose_workspace, template, expected):
     app_id, prepare = compose_workspace
-    prepare('services:\n  web:\n    image: websoft9dev/wordpress:6.5\n')
+    prepare('services:\n  web:\n    image: websoft9dev/wordpress:6.5\n', template)
     redeploy.monkeypatch.setattr(
         AppManger,
         'get_app_by_id',
         lambda self, app_id, *args, **kwargs: SimpleNamespace(
-            domain_names=[{'id': 4, 'forward_port': '8080'}],
+            domain_names=[{'id': 4, 'forward_port': '8080'}, {'id': 5, 'forward_port': '8081'}],
             env={'W9_HTTP_PORT': '9090'},
+            has_service_access=False,
         ),
     )
 
     asyncio.run(redeploy.manager.redeploy_app(app_id, False, 21))
 
-    assert redeploy.proxy.updated == [(4, '9090')]
+    assert redeploy.proxy.updated == expected

@@ -101,6 +101,7 @@ def _discover_profiles(app_dir: Path, variables: dict[str, Any] | None = None) -
             profiles[EXTERNAL_DATABASE_PROFILE] = {
                 "settings": external_database_profile_settings(declaration),
                 "is_external_database": True,
+                "replaced_services": declaration["internal_services"],
             }
     return profiles
 
@@ -119,7 +120,7 @@ def _build_app(media_path: Path, library_root: Path) -> dict[str, object]:
     env_path = app_dir / ".env"
     variables_path = app_dir / "variables.json"
     compose_path = app_dir / "docker-compose.yml"
-    if not env_path.is_file() or not variables_path.is_file() or not compose_path.is_file():
+    if not variables_path.is_file():
         raise ValueError("Library requires .env, docker-compose.yml, and variables.json")
     variables = json.loads(variables_path.read_text(encoding="utf-8"))
     if not isinstance(variables, dict):
@@ -128,12 +129,13 @@ def _build_app(media_path: Path, library_root: Path) -> dict[str, object]:
     if not distribution:
         raise ValueError("variables.json has no valid edition")
 
-    env_values = _load_env_values(env_path)
-    access_metadata = variables.get("access")
-    raw_default_scheme = access_metadata.get("defaultScheme") if isinstance(access_metadata, dict) else None
-    if isinstance(raw_default_scheme, str) and raw_default_scheme.strip().lower() in {"http", "https"}:
-        default_scheme = raw_default_scheme.strip().lower()
-    elif "W9_HTTPS_PORT" in env_values and "W9_HTTP_PORT" not in env_values:
+    from src.services.service_package import service_catalog_fields, service_install_fields, service_preview_fields
+
+    service_versions = service_catalog_fields(variables, app_dir)
+    if not service_versions and (not env_path.is_file() or not compose_path.is_file()):
+        raise ValueError("Library requires .env, docker-compose.yml, and variables.json")
+    env_values = _load_env_values(env_path) if env_path.is_file() else {}
+    if "W9_HTTPS_PORT" in env_values and "W9_HTTP_PORT" not in env_values:
         default_scheme = "https"
     else:
         default_scheme = "http"
@@ -150,10 +152,9 @@ def _build_app(media_path: Path, library_root: Path) -> dict[str, object]:
             "app_origin": "local",
         }
     )
-    from src.services.service_package import service_install_fields, service_preview_fields
-
     manifest.update(service_preview_fields(variables))
     manifest.update(service_install_fields(variables, app_dir))
+    manifest.update(service_versions)
     profiles = _discover_profiles(app_dir, variables)
     if profiles:
         manifest["profiles"] = profiles

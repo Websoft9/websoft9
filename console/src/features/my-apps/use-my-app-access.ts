@@ -21,6 +21,7 @@ export type MyAppAccessCandidate = {
 export type MyAppProxyHost = {
     proxy_id: number
     domain_names: string[]
+    enabled?: boolean
     certificate_id?: number | null
     certificate_name?: string | null
     ssl_forced?: boolean
@@ -34,8 +35,11 @@ export type MyAppCertificate = {
 }
 
 export type MyAppCredentialDescriptor = {
-    field: 'username' | 'password' | 'token'
-    source: 'container-file' | 'container-log'
+    field: string
+    source: 'container-file' | 'container-log' | 'instance-config'
+    kind?: 'initial' | 'login'
+    note?: string | null
+    roles?: string[]
 }
 
 export type MyAppCredentialResult = MyAppCredentialDescriptor & {
@@ -69,6 +73,25 @@ export type MyAppAccessOverview = {
     credentials?: MyAppCredentialDescriptor[]
     cli_commands?: MyAppCliCommand[]
     credential_login_help?: string | null
+    service_entries?: Array<{ role: string; url: string }>
+    service_purposes?: Record<string, string>
+    service_groups?: Array<{
+        service: string
+        forward_host?: string | null
+        container_port: number | null
+        protocol: string
+        usage?: string | null
+        domain_scheme?: 'http' | 'https' | null
+        domain_updates_environment?: boolean
+        can_set_primary_domain?: boolean
+        mapped_port?: number | null
+        configured_port?: number | null
+        internal_address?: string | null
+        roles: string[]
+        entries: Array<{ role: string; url: string; direct_url?: string | null }>
+        bindings: MyAppProxyHost[]
+        primary_domain?: string | null
+    }>
 }
 
 type MyAppAccessError = Error & {

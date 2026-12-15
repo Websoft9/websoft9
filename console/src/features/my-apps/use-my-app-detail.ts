@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 
 import type { MyApp } from './use-my-apps'
@@ -37,7 +37,6 @@ export async function fetchMyAppDetail(appId: string, apiLocale: string) {
 }
 
 export function useMyAppDetail(appId: string | undefined) {
-    const queryClient = useQueryClient()
     const { i18n } = useTranslation('shell')
     const resolvedLocale = i18n.resolvedLanguage ?? i18n.language ?? 'en'
     const apiLocale = mapLocaleToApiLocale(resolvedLocale)
@@ -47,12 +46,5 @@ export function useMyAppDetail(appId: string | undefined) {
         queryFn: async () => fetchMyAppDetail(appId ?? '', apiLocale),
         enabled: Boolean(appId),
         staleTime: 10_000,
-        placeholderData: (previousData) => {
-            if (previousData) return previousData
-            if (!appId) return undefined
-
-            const apps = queryClient.getQueryData<MyApp[]>(['my-apps', apiLocale])
-            return apps?.find((app) => app.app_id === appId)
-        },
     })
 }

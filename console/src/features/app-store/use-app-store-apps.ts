@@ -38,30 +38,7 @@ async function fetchAppStoreApps(apiLocale: string) {
     ])
     const localApps = local.status === 'fulfilled' && Array.isArray(local.value) ? local.value : []
     if (official.status === 'rejected' && localApps.length === 0) throw official.reason
-    return [...(official.status === 'fulfilled' ? official.value : []), ...localApps].map((app) => {
-        const service = app.service_install
-        return {
-            ...app,
-            access: service?.ports ? service.ports.map((port) => ({
-                ...port,
-                id: `${port.service}:${port.container_port}/${port.protocol}`,
-                public: false,
-                can_bind_domain: Boolean(port.endpoints?.some(({ scheme }) => scheme === 'http' || scheme === 'https')),
-                main_kind: port.scope === 'public' ? 'ui' as const : 'infra' as const,
-                port_setting: port.setting,
-            })).sort((left, right) => Number(right.scope === 'public') - Number(left.scope === 'public')) : service ? [{
-                id: `${service.service}:${service.container_port}/${service.protocol}`,
-                service: service.service,
-                container_port: service.container_port,
-                protocol: service.protocol,
-                public: false,
-                can_bind_domain: true,
-                main_kind: 'ui' as const,
-                port_setting: 'W9_HTTP_PORT_SET',
-                endpoints: [{ roles: [service.role] }],
-            }] : undefined,
-        }
-    })
+    return [...(official.status === 'fulfilled' ? official.value : []), ...localApps]
 }
 
 export function useAppStoreApps() {

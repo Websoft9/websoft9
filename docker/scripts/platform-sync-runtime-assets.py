@@ -2536,7 +2536,7 @@ def build_app_store_manifest(media_json_root: Path, library_root: Path, locale: 
         app_dir = library_root / app_key
         variables_path = app_dir / "variables.json"
         env_path = app_dir / ".env"
-        if not app_dir.is_dir() or not variables_path.exists() or not env_path.exists():
+        if not app_dir.is_dir() or not variables_path.exists():
             skipped["missing-library-metadata"] += 1
             verbose_log(f"[platform-assets] skipping {app_key}: missing Library template, variables.json, or .env")
             continue
@@ -2547,23 +2547,23 @@ def build_app_store_manifest(media_json_root: Path, library_root: Path, locale: 
             distribution = get_distribution(variables_metadata.get("edition"))
             if not distribution:
                 raise ValueError("variables.json has no valid edition")
-            env_values = load_env_values(env_path)
-            service_fields = {}
-            if "services" in variables_metadata or isinstance(variables_metadata.get("access"), list):
-                from src.services.service_package import service_install_fields, service_preview_fields
+            env_values = load_env_values(env_path) if env_path.is_file() else {}
+            from src.services.service_package import service_catalog_fields, service_install_fields, service_preview_fields
 
-                service_fields = service_preview_fields(variables_metadata)
-                service_fields.update(service_install_fields(variables_metadata, app_dir))
-        except (OSError, json.JSONDecodeError, ValueError) as exc:
+            service_fields = service_catalog_fields(variables_metadata, app_dir) if (
+                "services" in variables_metadata or not env_path.is_file()
+            ) else {}
+            if not env_path.is_file() and not service_fields:
+                raise ValueError("Missing package installation templates")
+            if "services" in variables_metadata:
+                service_fields = {**service_preview_fields(variables_metadata),
+                                  **service_install_fields(variables_metadata, app_dir), **service_fields}
+        except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
             skipped["invalid-library-metadata"] += 1
             verbose_log(f"[platform-assets] skipping {app_key}: invalid Library metadata: {exc}")
             continue
         app_manifest = dict(product)
-        access_metadata = variables_metadata.get("access")
-        raw_default_scheme = access_metadata.get("defaultScheme") if isinstance(access_metadata, dict) else None
-        if isinstance(raw_default_scheme, str) and raw_default_scheme.strip().lower() in {"http", "https"}:
-            default_scheme = raw_default_scheme.strip().lower()
-        elif "W9_HTTPS_PORT" in env_values and "W9_HTTP_PORT" not in env_values:
+        if "W9_HTTPS_PORT" in env_values and "W9_HTTP_PORT" not in env_values:
             default_scheme = "https"
         else:
             default_scheme = "http"

@@ -4,15 +4,703 @@ import sys
 import tarfile
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from src.schemas.appAccess import AppAccessCandidate, AppAccessProfile
 from src.services import app_access_manager as app_access_manager_module
 from src.services.app_access_manager import AppAccessManager
+from src.services import app_manager as app_manager_module
+
+
+def test_credential_route_accepts_declared_field_ids(monkeypatch):
+    from src.api.v1.routers import app as app_router
+
+    monkeypatch.setattr(app_router.ProductAuthService, "_require_authenticated_operator", lambda *_: None)
+    monkeypatch.setattr(AppAccessManager, "_credential_rules", lambda *_: ({
+        "setup-username": {"source": "instance-config", "literal": "admin"},
+        "username-2": {"source": "instance-config", "literal": "operator"},
+    }, None))
+    api = FastAPI()
+    api.include_router(app_router.router)
+    with TestClient(api) as client:
+        prefix = "/apps/sample/access/credentials/"
+        for field, expected in [("setup-username", "admin"), ("username-2", "operator")]:
+            response = client.post(prefix + field)
+            assert response.status_code == 200
+            assert response.json()["content"] == expected
+            assert response.headers["Cache-Control"] == "no-store"
+        assert client.post(prefix + "unknown").status_code == 422
+
+
+def test_delete_domain_route_reports_environment_change(monkeypatch):
+    from src.api.v1.routers import app as app_router
+
+    delete = Mock(side_effect=[True, False])
+    monkeypatch.setattr(AppAccessManager, "delete_domain_binding", delete)
+    api = FastAPI()
+    api.include_router(app_router.router)
+    with TestClient(api) as client:
+        updated = client.delete("/apps/sample/access/domains/12")
+        assert updated.status_code == 204
+        assert updated.headers["X-Websoft9-Rebuild-Required"] == "true"
+        unchanged = client.delete("/apps/sample/access/domains/13")
+        assert unchanged.status_code == 204
+        assert "X-Websoft9-Rebuild-Required" not in unchanged.headers
+
+
+@pytest.mark.parametrize("state,expected_address", [("running", "mysql-pilot:3306"), ("exited", None)])
+def test_declared_port_group_keeps_tcp_configuration_separate_from_runtime(state, expected_address):
+    group = AppAccessManager._declared_port_group(
+        "storage", {"port": 3306}, [{"scheme": "mysql", "roles": ["db"]}],
+        {"ports": ["13306:3306"]}, "mysql-pilot",
+        [{"Names": ["/mysql-pilot"], "State": state, "NetworkSettings": {"Networks": {"websoft9": {}}}}],
+    )
+    assert group is not None
+    assert (group.container_port, group.configured_port, group.mapped_port) == (3306, 13306, None)
+    assert group.internal_address == expected_address
+    assert group.service == "storage"
+    assert group.roles == ["db"]
+    assert group.entries == group.bindings == []
+
+
+@pytest.mark.parametrize("published", [True, False])
+def test_stopped_web_service_keeps_configured_addresses(published):
+    group = AppAccessManager._declared_port_group(
+        "kong", {"port": 8001}, [{"scheme": "http", "roles": ["api"]}],
+        {"ports": ["9006:8001"]} if published else {}, "sample-kong",
+        [{"Names": ["/sample-kong"], "State": "exited", "NetworkSettings": {"Networks": {"websoft9": {}}}}],
+        public_host="192.0.2.10",
+    )
+    assert group.domain_scheme == "http"
+    assert group.mapped_port is None
+    assert [entry.url for entry in group.entries] == (["http://192.0.2.10:9006/"] if published else [])
+    assert group.internal_address == (None if published else "sample-kong:8001")
+
+
+@pytest.mark.parametrize("host,port_rules,state,expected", [
+    ("192.0.2.10", {}, "running", "http://192.0.2.10:19090/api/"),
+    ("2001:db8::1", {}, "running", "http://[2001:db8::1]:19090/api/"),
+    ("console.example.test", {}, "running", None),
+    ("192.0.2.10", {}, "exited", None),
+    ("192.0.2.10", {"requireDomain": True}, "running", None),
+    ("192.0.2.10", {"requireHttps": True}, "running", None),
+])
+def test_bound_web_entry_also_offers_direct_ip(host, port_rules, state, expected):
+    proxy = {"id": 12, "forward_host": "graylog", "forward_port": 9000,
+             "domain_names": ["logs.example.test"], "certificate_id": 4}
+    container = {"Names": ["/graylog"], "State": state,
+                 "Ports": [{"PrivatePort": 9000, "PublicPort": 19090, "Type": "tcp"}]}
+    group = AppAccessManager._declared_port_group(
+        "graylog", {"port": 9000, **port_rules}, [{"scheme": "http", "roles": ["api"], "path": "/api/"}],
+        {}, "graylog", [container], proxy_hosts=[proxy], public_host=host,
+    )
+    assert group.entries[0].url == "https://logs.example.test/api/"
+    assert group.entries[0].direct_url == expected
+
+
+def test_save_declared_domain_uses_selected_web_port(monkeypatch):
+    manager = AppAccessManager()
+    proxy = Mock()
+    proxy.return_value.create_proxy_by_app.return_value = {"id": 12}
+    proxy.to_proxy_host_response.side_effect = lambda result: result
+    monkeypatch.setattr(app_access_manager_module, "ProxyManager", proxy)
+    monkeypatch.setattr(app_access_manager_module, "AppManger", Mock())
+    monkeypatch.setattr(manager, "_resolve_profile", lambda *_: AppAccessProfile(enabled=False))
+    port = {"port": 8001, "endpoints": [{"scheme": "http", "roles": ["api"]}],
+            "bindings": [{"name": "KONG_ADMIN_GUI_API_URL", "value": "{url}"}]}
+    monkeypatch.setattr(manager, "_read_template", lambda *_: {"services": {"kong": {"scope": "public", "ports": [port]}}})
+    repository = Mock()
+    repository.read_repo_text_file.return_value = {"sha": "original", "content": ""}
+    monkeypatch.setattr(app_access_manager_module, "GiteaManager", lambda: repository)
+    group = manager._declared_port_group(
+        "kong", port, port["endpoints"], {}, "sample-kong",
+        [{"Names": ["/sample-kong"], "State": "running", "NetworkSettings": {"Networks": {"websoft9": {}}}}],
+    )
+    monkeypatch.setattr(manager, "get_access_overview", lambda *_: SimpleNamespace(service_groups=[group]))
+    assert manager.save_domain_binding("sample", ["api.example.test"], 5, service="kong", container_port=8001) == {"id": 12}
+    repository.update_env_variables.assert_called_once_with(
+        "sample", {"KONG_ADMIN_GUI_API_URL": "https://api.example.test"}, expected_sha="original",
+    )
+    assert proxy.return_value.create_proxy_by_app.call_args.kwargs["forward_port"] == 8001
+    assert proxy.return_value.create_proxy_by_app.call_args.kwargs["forward_host"] == "sample-kong"
+    repository.update_env_variables.reset_mock()
+    repository.read_repo_text_file.return_value["content"] = "KONG_ADMIN_GUI_API_URL=https://api.example.test\n"
+    manager._write_declared_domain_environment("sample", SimpleNamespace(env={}), group, "api.example.test", 5)
+    repository.update_env_variables.assert_not_called()
+    group.primary_domain = "api.example.test"
+    manager.save_domain_binding("sample", ["alias.example.test"], 5, service="kong", container_port=8001)
+    repository.update_env_variables.assert_not_called()
+    with pytest.raises(app_access_manager_module.CustomException) as exc:
+        manager.save_domain_binding("sample", ["api.example.test"], None, proxy_id=99, service="kong", container_port=8001)
+    assert exc.value.status_code == 404
+
+
+def test_declared_root_url_persists_for_one_port_without_changing_env(monkeypatch):
+    manager = AppAccessManager()
+    repository = Mock()
+    repository.read_repo_text_file.return_value = {
+        "sha": "before", "content": json.dumps({"service_primary_domains": {"kong:8001/tcp": "api.example.test"}}),
+    }
+    monkeypatch.setattr(app_access_manager_module, "GiteaManager", lambda: repository)
+    port = {"port": 8002, "endpoints": [{"scheme": "http", "roles": ["admin"]}]}
+    containers = [{"Names": ["/sample-kong"], "State": "running", "NetworkSettings": {"Networks": {"websoft9": {}}}}]
+    hosts = [
+        {"id": proxy_id, "domain_names": [domain], "forward_host": "sample-kong", "forward_port": 8002,
+         "forward_scheme": "http", "certificate_id": certificate_id, "enabled": True}
+        for proxy_id, domain, certificate_id in [(8, "new.example.test", 2), (3, "first.example.test", 0)]
+    ]
+
+    def declared_group(primary_selection=None):
+        return manager._declared_port_group("kong", port, port["endpoints"], {}, "sample-kong", containers,
+                                            proxy_hosts=hosts, primary_selection=primary_selection)
+
+    group = declared_group()
+    assert group.primary_domain == "first.example.test"
+    monkeypatch.setattr(manager, "get_access_overview", lambda *_: SimpleNamespace(service_groups=[group]))
+    monkeypatch.setattr(manager, "_write_declared_domain_environment", Mock())
+    assert manager.update_root_url("sample", "new.example.test", service="kong", container_port=8002) == {
+        "root_url": "new.example.test", "updated": True,
+    }
+    path, content = repository.write_repo_text_file.call_args.args[1:]
+    assert path == ".websoft9/compose-metadata.json"
+    selections = json.loads(content)["service_primary_domains"]
+    assert selections == {"kong:8001/tcp": "api.example.test", "kong:8002/tcp": {"domain": "new.example.test", "proxy_id": 8}}
+    refreshed = declared_group(selections["kong:8002/tcp"])
+    assert refreshed.primary_domain == "new.example.test"
+    assert refreshed.entries[0].url == "https://new.example.test/"
+    hosts[0]["id"] = 9
+    assert declared_group(selections["kong:8002/tcp"]).primary_domain == "first.example.test"
+    manager._write_declared_domain_environment.assert_not_called()
+    with pytest.raises(app_access_manager_module.CustomException) as error:
+        manager.update_root_url("sample", "new.example.test", service="kong", container_port=8001)
+    assert error.value.status_code == 409
+
+
+@pytest.mark.parametrize("remove_fails", [False, True])
+def test_delete_primary_domain_persists_selected_alias_without_env_binding(monkeypatch, remove_fails):
+    from src.schemas.appAccess import AppServiceAccessGroup
+    from src.schemas.proxyHosts import ProxyHost
+
+    manager = AppAccessManager()
+    group = AppServiceAccessGroup(service="kong", container_port=8002, protocol="tcp", roles=[], entries=[],
+                                  domain_scheme="http", can_set_primary_domain=True, primary_domain="current.example.test",
+                                  bindings=[ProxyHost(proxy_id=proxy_id, domain_names=[domain], enabled=True)
+                                            for proxy_id, domain in [(1, "current.example.test"), (2, "default.example.test"),
+                                                                     (3, "chosen.example.test")]])
+    repo = Mock()
+    original = '{"app_name":"kong"}'
+    repo.read_repo_text_file.return_value = {"sha": "before", "content": original}
+    repo.write_repo_text_file.return_value = {"sha": "after"}
+    proxy = Mock()
+    if remove_fails:
+        proxy.remove_proxy_host_by_id.side_effect = RuntimeError("could not remove proxy")
+    monkeypatch.setattr(app_access_manager_module, "GiteaManager", lambda: repo)
+    monkeypatch.setattr(app_access_manager_module, "ProxyManager", lambda: proxy)
+    app = SimpleNamespace(has_service_access=True)
+    app_manager = Mock()
+    app_manager.get_app_by_id.return_value = app
+    monkeypatch.setattr(app_access_manager_module, "AppManger", lambda: app_manager)
+    monkeypatch.setattr(manager, "_resolve_profile", lambda *_: AppAccessProfile(enabled=False))
+    monkeypatch.setattr(manager, "_get_proxy_hosts", lambda *_: [{"id": 1}])
+    monkeypatch.setattr(manager, "get_access_overview", lambda *_, **__: SimpleNamespace(service_groups=[group]))
+    if remove_fails:
+        with pytest.raises(RuntimeError, match="could not remove proxy"):
+            manager.delete_domain_binding("sample", 1, "192.0.2.10:9000", replacement_domain="chosen.example.test")
+        repo.write_repo_text_file.assert_called_with("sample", ".websoft9/compose-metadata.json", original, sha="after")
+    else:
+        assert not manager.delete_domain_binding("sample", 1, "192.0.2.10:9000", replacement_domain="chosen.example.test")
+    _, path, content = repo.write_repo_text_file.call_args_list[0].args
+    assert path == ".websoft9/compose-metadata.json"
+    assert json.loads(content)["service_primary_domains"]["kong:8002/tcp"] == {"domain": "chosen.example.test", "proxy_id": 3}
+    proxy.remove_proxy_host_by_id.assert_called_once_with(1)
+    repo.update_env_variables.assert_not_called()
+
+
+@pytest.mark.parametrize("remove_id,has_alias,published,fail_proxy,expected", [
+    (12, True, False, False, "https://next.example.test"),
+    (13, True, False, False, None),
+    (12, False, True, False, "http://192.0.2.10:19090"),
+    (12, False, "configured", False, "http://192.0.2.10:19090"),
+    (12, False, "publish", False, "http://192.0.2.10:19090"),
+    (12, False, "publish", True, "http://192.0.2.10:19090"),
+    (12, False, False, False, None),
+    (12, True, False, True, "https://next.example.test"),
+])
+def test_delete_declared_domain_preserves_an_application_address(monkeypatch, remove_id, has_alias, published, fail_proxy, expected):
+    manager = AppAccessManager()
+    app_manager = Mock()
+    app_manager.return_value.get_app_by_id.return_value = SimpleNamespace(env={}, has_service_access=True)
+    monkeypatch.setattr(app_access_manager_module, "AppManger", app_manager)
+    monkeypatch.setattr(manager, "_resolve_profile", lambda *_: AppAccessProfile(enabled=False))
+    port = {"port": 8001, "endpoints": [{"scheme": "http", "roles": ["api"], "path": "/api/"}],
+            "bindings": [{"name": "KONG_ADMIN_GUI_API_URL", "value": "{url}"}]}
+    monkeypatch.setattr(manager, "_read_template", lambda *_: {"services": {"kong": {"scope": "public", "ports": [port]}}})
+    hosts = [{"id": 12, "forward_host": "test-kong", "forward_port": 8001, "domain_names": ["old.example.test"]}]
+    if has_alias:
+        hosts.append({"id": 13, "forward_host": "test-kong", "forward_port": 8001,
+                      "domain_names": ["next.example.test"], "certificate_id": 9})
+    monkeypatch.setattr(manager, "_get_proxy_hosts", lambda *_: hosts)
+    container = {"Names": ["/test-kong"], "State": "exited" if published == "configured" else "running",
+                 "NetworkSettings": {"Networks": {"websoft9": {}}},
+                 "Ports": [{"PrivatePort": 8001, "PublicPort": 19090, "Type": "tcp"}] if published is True else []}
+
+    def overview(*_, public_host):
+        assert public_host == "192.0.2.10"
+        service = {"ports": ["19090:8001/tcp"]} if published == "configured" else {}
+        group = manager._declared_port_group("kong", port, port["endpoints"], service, "test-kong", [container],
+                                             proxy_hosts=hosts, public_host=public_host)
+        return SimpleNamespace(service_groups=[group])
+
+    monkeypatch.setattr(manager, "get_access_overview", overview)
+    repository = Mock()
+    original = "KONG_ADMIN_GUI_API_URL=http://old.example.test\n"
+    repository.read_repo_text_file.return_value = {"sha": "before", "content": original}
+    repository.update_env_variables.return_value = {"sha": "after"}
+    monkeypatch.setattr(app_access_manager_module, "GiteaManager", lambda: repository)
+    operations = Mock()
+    operations.attach_mock(repository.update_env_variables, "write_env")
+    proxy = Mock()
+    operations.attach_mock(proxy.remove_proxy_host_by_id, "remove_proxy")
+    proxy_factory = Mock(return_value=proxy)
+    proxy_factory.to_proxy_host_response = app_access_manager_module.ProxyManager.to_proxy_host_response
+    monkeypatch.setattr(app_access_manager_module, "ProxyManager", proxy_factory)
+
+    if published == "publish":
+        from unittest.mock import AsyncMock
+
+        from src.services import port_allocator
+
+        kong = "    image: 'kong:3'\n" if fail_proxy else "    ports:\n      - '9003:8002/tcp'\n"
+        compose = f"services:\n  kong:\n{kong}\n  db:\n    image: 'postgres:16' # pinned\n"
+        repository.read_repo_text_file.side_effect = lambda _, path: {
+            "sha": "before", "content": compose if path == "docker-compose.yml" else original,
+        }
+        repository.write_repo_text_file.return_value = {"sha": "after"}
+        monkeypatch.setattr(port_allocator, "suggest_ports", lambda *_: [{"port": 19090}])
+        redeploy = AsyncMock(side_effect=[RuntimeError("deploy failure"), None] if fail_proxy else None)
+        operations.attach_mock(redeploy, "redeploy")
+        app_manager.return_value.redeploy_app = redeploy
+        if fail_proxy:
+            with pytest.raises(RuntimeError, match="deploy failure"):
+                manager.delete_domain_binding("sample", remove_id, "192.0.2.10:9000", fallback="publish")
+            proxy.remove_proxy_host_by_id.assert_not_called()
+            repository.write_repo_text_file.assert_any_call("sample", "docker-compose.yml", compose, sha="after")
+        else:
+            assert manager.delete_domain_binding("sample", remove_id, "192.0.2.10:9000", fallback="publish") is False
+            assert [entry[0] for entry in operations.mock_calls] == ["write_env", "redeploy", "remove_proxy"]
+        updated_compose = repository.write_repo_text_file.call_args_list[0].args[2]
+        assert "19090:8001/tcp" in updated_compose
+        assert ("image: 'kong:3'" if fail_proxy else "'9003:8002/tcp'") in updated_compose
+        assert "\n\n  db:\n    image: 'postgres:16' # pinned\n" in updated_compose
+        return
+
+    if not has_alias and not published:
+        with pytest.raises(app_access_manager_module.CustomException) as exc:
+            manager.delete_domain_binding("sample", remove_id, "192.0.2.10:9000")
+        assert exc.value.status_code == 409
+        assert operations.mock_calls == []
+        return
+    if fail_proxy:
+        proxy.remove_proxy_host_by_id.side_effect = RuntimeError("proxy failure")
+        with pytest.raises(RuntimeError, match="proxy failure"):
+            manager.delete_domain_binding("sample", remove_id, "192.0.2.10:9000")
+        repository.write_repo_text_file.assert_called_once_with("sample", ".env", original, sha="after")
+    else:
+        assert manager.delete_domain_binding("sample", remove_id, "192.0.2.10:9000") is bool(expected)
+        repository.write_repo_text_file.assert_not_called()
+    assert [entry[0] for entry in operations.mock_calls] == (["write_env", "remove_proxy"] if expected else ["remove_proxy"])
+    if expected:
+        repository.update_env_variables.assert_called_once_with(
+            "sample", {"KONG_ADMIN_GUI_API_URL": expected}, expected_sha="before",
+        )
+
+
+@pytest.mark.parametrize("alternate,mapped,fallback,replacement,expected", [
+    (False, None, "existing", None, None),
+    (False, 9004, "existing", None, None),
+    (False, 9003, "existing", None, "http://192.0.2.10:9003"),
+    (True, None, "existing", None, "https://next.example.test"),
+    (True, None, "existing", "chosen.example.test", "http://chosen.example.test"),
+    (True, None, "existing", "disabled.example.test", None),
+    (True, None, "existing", "missing.example.test", None),
+    (False, None, "internal", None, ""),
+    (False, None, "publish", None, "http://192.0.2.10:9007"),
+])
+def test_delete_wordpress_domain_respects_fallback(monkeypatch, alternate, mapped, fallback, replacement, expected):
+    manager = AppAccessManager()
+    app_manager = Mock()
+    app_manager.get_app_by_id.return_value = SimpleNamespace(app_name="wordpress", has_service_access=True, containers=[])
+    app_manager._read_compose_metadata_safe.return_value = {"app_name": "wordpress", "service_access": {
+        "base_url": "https://old.example.test", "proxied": True, "direct_base_url": "http://192.0.2.10:9003",
+    }}
+    profile = AppAccessProfile(forward_host="wordpress-test", forward_port=80)
+    hosts = [{"id": 12, "forward_host": "wordpress-test", "forward_port": 80, "domain_names": ["old.example.test"]}]
+    if alternate:
+        hosts.extend([
+            {"id": 13, "forward_host": "wordpress-test", "forward_port": 80,
+             "domain_names": ["next.example.test"], "certificate_id": 9},
+            {"id": 14, "forward_host": "wordpress-test", "forward_port": 80,
+             "domain_names": ["other.example.test", "chosen.example.test"]},
+            {"id": 15, "forward_host": "wordpress-test", "forward_port": 80,
+             "domain_names": ["disabled.example.test"], "enabled": False},
+        ])
+    candidates = [AppAccessCandidate(container_name="wordpress-test", forward_host="wordpress-test", forward_port=80,
+                                     published_ports=[f"{mapped}:80"])] if mapped else []
+    monkeypatch.setattr(manager, "_build_candidates", lambda *_: candidates)
+    monkeypatch.setattr(manager, "_resolve_profile", lambda *_: profile)
+    monkeypatch.setattr(manager, "_get_proxy_hosts", lambda *_: hosts)
+    monkeypatch.setattr(manager, "get_access_overview", lambda *_, **__: SimpleNamespace(service_groups=[]))
+    monkeypatch.setattr(app_access_manager_module, "AppManger", lambda: app_manager)
+    proxy = Mock()
+    monkeypatch.setattr(app_access_manager_module, "ProxyManager", lambda: proxy)
+
+    if fallback == "publish":
+        from src.services import port_allocator
+
+        monkeypatch.setattr(port_allocator, "suggest_ports", lambda *_: [{"port": 9007}])
+        manager.delete_domain_binding("sample", 12, "192.0.2.10:9000", fallback=fallback)
+        assert app_manager._write_wordpress_service_url.call_args.args == ("sample", expected, False, None)
+        assert app_manager._write_wordpress_service_url.call_args.kwargs["publish_port"] == 9007
+        proxy.remove_proxy_host_by_id.assert_not_called()
+        app_manager._write_wordpress_service_url.call_args.kwargs["after_deploy"]()
+        proxy.remove_proxy_host_by_id.assert_called_once_with(12)
+    elif expected is None:
+        with pytest.raises(app_access_manager_module.CustomException) as exc:
+            manager.delete_domain_binding("sample", 12, "192.0.2.10:9000", replacement_domain=replacement)
+        assert exc.value.status_code == 409
+        app_manager._write_wordpress_service_url.assert_not_called()
+        proxy.remove_proxy_host_by_id.assert_not_called()
+    else:
+        manager.delete_domain_binding("sample", 12, "192.0.2.10:9000", fallback=fallback, replacement_domain=replacement)
+        app_manager._write_wordpress_service_url.assert_called_once_with("sample", expected, alternate, None)
+        proxy.remove_proxy_host_by_id.assert_called_once_with(12)
+
+
+def test_services_overview_matches_domain_and_direct_address_without_snapshot(monkeypatch):
+    manager = AppAccessManager()
+    template = {"services": {
+        "gateway": {"scope": "public", "ports": [{"port": 8080, "endpoints": [
+            {"scheme": "http", "roles": ["web"], "path": "/gateway"},
+        ]}]},
+        "admin": {"scope": "public", "ports": [{"port": 8080, "endpoints": [
+            {"scheme": "http", "roles": ["admin"], "path": "/admin"},
+        ]}]},
+        "db": {"scope": "internal", "providers": [{"type": "internal", "driver": "postgresql"}]},
+        "migrate": {"scope": "internal", "purpose": "database-migration"},
+    }}
+    app = SimpleNamespace(app_name="sample", app_dist="community", has_service_access=False, env={}, containers=[
+        {"Names": ["/sample_admin"], "State": "running", "Labels": {"com.docker.compose.service": "admin"},
+         "Ports": [{"PrivatePort": 8080, "PublicPort": 19080, "Type": "tcp"}]},
+    ])
+    monkeypatch.setattr(manager, "_read_template", lambda app_id: template)
+    monkeypatch.setattr(manager, "_resolve_profile", lambda *args: AppAccessProfile())
+    monkeypatch.setattr(app_manager_module.AppManger, "get_app_by_id", lambda *args, **kwargs: app)
+    monkeypatch.setattr(app_access_manager_module.AppDatabaseManager, "_compose_services", lambda *args: {
+        "gateway": {"container_name": "sample_gateway"},
+        "db": {"container_name": "sample_db", "ports": ["19003:5432"]},
+        "migrate": {"container_name": "sample_migrate"},
+    })
+    monkeypatch.setattr(app_access_manager_module.ProxyManager, "__init__", lambda self: None)
+    monkeypatch.setattr(app_access_manager_module.ProxyManager, "get_all_certificates", lambda *_: [])
+    monkeypatch.setattr(app_access_manager_module.ProxyManager, "get_proxy_hosts", lambda *args: [
+        {"id": 1, "forward_host": "sample_gateway", "forward_port": 8080,
+         "domain_names": ["gateway.example.test"], "certificate_id": 7},
+        {"id": 2, "forward_host": "unrelated", "forward_port": 8080, "domain_names": ["other.example.test"]},
+    ])
+
+    overview = manager.get_access_overview("sample", public_host="console.example.test")
+
+    assert [binding.proxy_id for binding in overview.proxy_hosts] == [1]
+    assert [(group.service, group.forward_host, [binding.proxy_id for binding in group.bindings])
+            for group in overview.service_groups] == [
+        ("gateway", "sample_gateway", [1]), ("admin", "sample_admin", []), ("db", None, []),
+    ]
+    database_group = overview.service_groups[-1]
+    assert (database_group.container_port, database_group.configured_port) == (5432, 19003)
+    assert database_group.usage == "postgresql"
+    assert [(entry.role, entry.url) for entry in overview.service_entries] == [
+        ("web", "https://gateway.example.test/gateway"), ("admin", "http://console.example.test:19080/admin"),
+    ]
+
+
+@pytest.mark.parametrize("fail_redeploy,certificate_id", [(False, None), (False, 5), (True, 5)])
+def test_wordpress_root_url_updates_only_site_variables(monkeypatch, fail_redeploy, certificate_id):
+    manager = app_manager_module.AppManger()
+    proxies = Mock(return_value=[{"forward_host": "wordpress_test", "forward_port": 80,
+                                  "domain_names": ["next.example.test"], "certificate_id": certificate_id}])
+    monkeypatch.setattr(manager, "get_proxys_by_app", proxies)
+    redeploy = AsyncMock(side_effect=RuntimeError("redeploy failed") if fail_redeploy else None)
+    monkeypatch.setattr(manager, "redeploy_app", redeploy)
+    env = 'WP_HOME="old.example.test"\nWP_SITEURL="old.example.test"\nWORDPRESS_DB_HOST=wordpress_test-mysql\n'
+    current_domain = "next.example.test" if certificate_id else "old.example.test"
+    metadata = json.dumps({"service_access": {"base_url": f"http://{current_domain}", "proxied": True}})
+    path = ".websoft9/compose-metadata.json"
+    repo = Mock()
+    repo.read_repo_text_file.side_effect = [{"sha": "metadata-old", "content": metadata}, {"sha": "env-old", "content": env}]
+    repo.update_env_variables.return_value = {"sha": "env-new"}
+    repo.write_repo_text_file.return_value = {"sha": "metadata-new"}
+    monkeypatch.setattr(app_manager_module, "GiteaManager", lambda: repo)
+
+    if fail_redeploy:
+        with pytest.raises(RuntimeError, match="redeploy failed"):
+            manager._update_wordpress_service_root_url("wordpress_test", "next.example.test", 1)
+        assert repo.write_repo_text_file.call_args_list[1].args == ("wordpress_test", path, metadata)
+        assert repo.write_repo_text_file.call_args_list[2].args == ("wordpress_test", ".env", env)
+    else:
+        assert manager._update_wordpress_service_root_url("wordpress_test", "next.example.test", 1) == {
+            "root_url": "next.example.test", "updated": True,
+        }
+        assert repo.write_repo_text_file.call_count == 1
+    next_url = f"{'https' if certificate_id else 'http'}://next.example.test"
+    repo.update_env_variables.assert_called_once_with(
+        "wordpress_test", {"WP_HOME": next_url, "WP_SITEURL": next_url}, expected_sha="env-old",
+    )
+    assert json.loads(repo.write_repo_text_file.call_args_list[0].args[2])["service_access"]["base_url"] == next_url
+    redeploy.assert_awaited_once_with("wordpress_test", False, 1)
+
+
+@pytest.mark.parametrize("proxy_failure", [False, True])
+def test_publish_wordpress_port_saves_compose_before_domain_delete(monkeypatch, proxy_failure):
+    manager = app_manager_module.AppManger()
+    redeploy = AsyncMock()
+    monkeypatch.setattr(manager, "redeploy_app", redeploy)
+    existing_compose = "services:\n  wordpress:\n    image: wordpress:7.1\n\n  db:\n    image: 'mysql:8' # pinned\n"
+    existing_env = 'WP_HOME="https://old.example.test"\n'
+    existing_metadata = json.dumps({"service_access": {"base_url": "https://old.example.test", "proxied": True}})
+    repo = Mock()
+    repo.read_repo_text_file.side_effect = [
+        {"sha": "metadata-old", "content": existing_metadata}, {"sha": "env-old", "content": existing_env},
+        {"sha": "compose-old", "content": existing_compose},
+    ]
+    repo.update_env_variables.return_value = {"sha": "env-new"}
+    repo.write_repo_text_file.side_effect = lambda _, path, *args, **kwargs: {"sha": f"{path}-new"}
+    monkeypatch.setattr(app_manager_module, "GiteaManager", lambda: repo)
+
+    def remove_proxy():
+        redeploy.assert_awaited_once()
+        if proxy_failure:
+            raise RuntimeError("proxy failure")
+
+    if proxy_failure:
+        with pytest.raises(RuntimeError, match="proxy failure"):
+            manager._write_wordpress_service_url("wordpress", "http://192.0.2.10:9007", False, None,
+                                                 publish_port=9007, after_deploy=remove_proxy)
+        assert [call.args[2] for call in repo.write_repo_text_file.call_args_list[2:]] == [
+            existing_metadata, existing_compose, existing_env,
+        ]
+        assert redeploy.await_count == 2
+    else:
+        assert manager._write_wordpress_service_url("wordpress", "http://192.0.2.10:9007", False, None,
+                                                   publish_port=9007, after_deploy=remove_proxy)
+    updated_compose = repo.write_repo_text_file.call_args_list[0].args[2]
+    assert "9007:80/tcp" in updated_compose
+    assert "\n\n  db:\n    image: 'mysql:8' # pinned\n" in updated_compose
+    assert repo.update_env_variables.call_args.args[1] == {
+        "WP_HOME": "http://192.0.2.10:9007", "WP_SITEURL": "http://192.0.2.10:9007", "W9_HTTP_PORT_SET": "9007",
+    }
+
+
+def test_wordpress_root_url_does_not_redeploy_when_full_url_matches(monkeypatch):
+    manager = app_manager_module.AppManger()
+    domain = "site.example.test"
+    url = f"https://{domain}"
+    monkeypatch.setattr(manager, "get_proxys_by_app", lambda *_: [
+        {"forward_port": 80, "domain_names": [domain], "certificate_id": 5},
+    ])
+    redeploy = AsyncMock()
+    monkeypatch.setattr(manager, "redeploy_app", redeploy)
+    repo = Mock()
+    repo.read_repo_text_file.side_effect = [
+        {"content": json.dumps({"service_access": {"base_url": url, "proxied": True}})},
+        {"content": f'WP_HOME="{url}"\nWP_SITEURL="{url}"\n'},
+    ]
+    monkeypatch.setattr(app_manager_module, "GiteaManager", lambda: repo)
+
+    assert manager._update_wordpress_service_root_url("wordpress_test", domain, 1) == {
+        "root_url": domain, "updated": False,
+    }
+    repo.update_env_variables.assert_not_called()
+    repo.write_repo_text_file.assert_not_called()
+    redeploy.assert_not_awaited()
+
+
+def test_wordpress_root_url_rejects_domain_on_other_port(monkeypatch):
+    manager = app_manager_module.AppManger()
+    monkeypatch.setattr(manager, "get_proxys_by_app", lambda *_: [
+        {"forward_host": "wordpress_test", "forward_port": 3306, "domain_names": ["db.example.test"]},
+    ])
+    repository = Mock()
+    monkeypatch.setattr(app_manager_module, "GiteaManager", repository)
+    with pytest.raises(app_manager_module.CustomException, match="Invalid Request"):
+        manager._update_wordpress_service_root_url("wordpress_test", "db.example.test", 1)
+    repository.assert_not_called()
+
+
+@pytest.mark.parametrize("proxied,hosts,expected", [
+    (False, [], "http://192.0.2.10:9005"),
+    (True, [{"domain_names": ["new.example.test"], "certificate_id": 4}], "https://new.example.test"),
+])
+def test_services_access_uses_declared_paths_and_current_proxy(proxied, hosts, expected):
+    metadata = {"service_access": {"base_url": "http://192.0.2.10:9005", "proxied": proxied, "endpoints": [
+        {"roles": ["web"], "path": "/"}, {"roles": ["admin"], "path": "/wp-admin"},
+    ]}}
+    assert [entry.model_dump(exclude_none=True) for entry in AppAccessManager._service_entries(metadata, hosts)] == [
+        {"role": "web", "url": f"{expected}/"}, {"role": "admin", "url": f"{expected}/wp-admin"},
+    ]
+
+
+def test_declared_services_drive_the_service_table():
+    services = {
+        "graylog": {"container_name": "graylog-demo"},
+        "mongodb": {"container_name": "graylog-demo-mongodb"},
+        "undeclared": {"container_name": "graylog-demo-extra"},
+    }
+    declarations = {
+        "graylog": {"scope": "public"},
+        "mongodb": {"providers": [{"type": "internal", "driver": "mongodb"}]},
+    }
+    groups = AppAccessManager._supplementary_service_groups(services, "graylog", [], declarations)
+    assert [group.service for group in groups] == ["mongodb"]
+    assert groups[0].container_port == 27017
+
+
+def test_access_descriptions_keep_service_and_transport_boundaries():
+    purposes, usages = AppAccessManager._declared_access_descriptions({
+        "graylog": {"purpose": "log-management", "ports": [
+            {"port": "${SYSLOG_PORT}", "usage": "tcp-input"},
+            {"port": 5140, "protocol": "udp", "usage": "udp-input"},
+            {"port": "${UNSET_PORT}", "usage": "unresolved-input"},
+        ]},
+        "datanode": {"purpose": "search"},
+        "mongodb": {"scope": "internal"},
+    }, {"SYSLOG_PORT": "5140"})
+    assert purposes == {"graylog": "log-management", "datanode": "search"}
+    assert usages == {("graylog", 5140, "tcp"): "tcp-input", ("graylog", 5140, "udp"): "udp-input"}
+
+
+def test_native_graylog_uses_every_declared_endpoint(monkeypatch):
+    template = {"services": {"graylog": {"ports": [
+        {"port": 9000, "endpoints": [
+            {"roles": ["dashboard"], "path": "/"},
+            {"roles": ["api"], "path": "/api/"},
+        ]},
+        {"port": 5044, "protocol": "tcp"},
+    ]}}}
+    metadata = {"service_access": {
+        "base_url": "http://127.0.0.1:19090", "proxied": False, "container_port": 9000,
+        "endpoints": [{"roles": ["web"], "path": "/"}],
+    }}
+    app = SimpleNamespace(app_name="graylog", has_service_access=True)
+    monkeypatch.setattr(app_access_manager_module, "GiteaManager",
+                        lambda: SimpleNamespace(get_file_raw_from_repo=lambda *_: json.dumps(template)))
+    applied = AppAccessManager._apply_declared_endpoints(metadata, "graylog_demo", app)
+    assert applied["service_access"]["endpoints"] == [
+        {"roles": ["dashboard"], "path": "/"}, {"roles": ["api"], "path": "/api/"},
+    ]
+    assert metadata["service_access"]["endpoints"] == [{"roles": ["web"], "path": "/"}]
+    assert [entry.model_dump(exclude_none=True) for entry in AppAccessManager._service_entries(applied, [])] == [
+        {"role": "dashboard", "url": "http://127.0.0.1:19090/"},
+        {"role": "api", "url": "http://127.0.0.1:19090/api/"},
+    ]
+
+
+def test_declared_endpoint_roles_are_sanitized():
+    metadata = {"service_access": {"base_url": "http://192.0.2.10:9005", "proxied": False, "endpoints": [
+        {"roles": ["api", "Not A Role", "api"], "path": "/api/"},
+    ]}}
+    assert [entry.model_dump(exclude_none=True) for entry in AppAccessManager._service_entries(metadata, [])] == [
+        {"role": "api", "url": "http://192.0.2.10:9005/api/"},
+    ]
+
+
+@pytest.mark.parametrize("has_frozen_target", [False, True])
+def test_services_access_group_keeps_only_bindings_for_its_port(has_frozen_target):
+    metadata = {"app_name": "wordpress", "service_access": {
+        "base_url": "http://preferred.example.test", "proxied": True,
+        "endpoints": [{"roles": ["web"], "path": "/"}, {"roles": ["admin"], "path": "/wp-admin"}],
+    }}
+    if has_frozen_target:
+        metadata["service_access"].update(service="wordpress", container_port=80, protocol="tcp")
+    profile = AppAccessProfile(forward_host="wordpress_example", forward_port=80)
+    candidates = [AppAccessCandidate(container_name="wordpress_example", forward_host="wordpress_example",
+                                     forward_port=80, published_ports=["9003:80"])]
+    hosts = [
+        {"id": 1, "forward_host": "wordpress_example", "forward_port": 443, "domain_names": ["other.example.test"]},
+        {"id": 2, "forward_host": "wordpress_example", "forward_port": 80, "domain_names": ["alternate.example.test"]},
+        {"id": 3, "forward_host": "wordpress_example", "forward_port": 80,
+         "domain_names": ["preferred.example.test"], "certificate_id": 5},
+    ]
+    group = AppAccessManager._service_group(metadata, profile, candidates, hosts)
+    assert group is not None
+    assert (group.service, group.container_port, group.protocol, group.mapped_port) == ("wordpress", 80, "tcp", 9003)
+    assert group.roles == ["web", "admin"]
+    assert [binding.proxy_id for binding in group.bindings] == [2, 3]
+    assert group.primary_domain == "preferred.example.test"
+    assert [entry.url for entry in group.entries] == [
+        "https://preferred.example.test/", "https://preferred.example.test/wp-admin",
+    ]
+
+
+@pytest.mark.parametrize("state,network,expected", [
+    ("running", "websoft9", "wordpress-example:80"),
+    ("exited", "websoft9", None),
+    ("running", "bridge", None),
+])
+def test_services_access_group_reports_running_container_on_shared_network(state, network, expected):
+    metadata = {"app_name": "wordpress", "service_access": {"container_port": 80}}
+    profile = AppAccessProfile(forward_host="wordpress-example", forward_port=80)
+    containers = [{"Names": ["/wordpress-example"], "State": state,
+                   "NetworkSettings": {"Networks": {network: {}}}}]
+    group = AppAccessManager._service_group(metadata, profile, [], [], containers)
+    assert group.internal_address == expected
+    assert group.entries == []
+
+
+@pytest.mark.parametrize("mapping,expected", [
+    ("9003:80", 9003),
+    ("127.0.0.1:9003:80/tcp", 9003),
+    ("9003:80/udp", None),
+    ({"target": 80, "published": "9003"}, 9003),
+])
+def test_configured_service_port_is_read_without_runtime_containers(mapping, expected):
+    assert AppAccessManager._configured_service_port({"ports": [mapping]}, 80) == expected
+
+
+def test_supplementary_services_use_installed_compose_and_actual_port():
+    candidates = [AppAccessCandidate(container_name="wordpress-demo-mysql", forward_host="wordpress-demo-mysql",
+                                     forward_port=3306, published_ports=["19033:3306"])]
+    wordpress = {"wordpress": {"image": "wordpress"}}
+    assert AppAccessManager._supplementary_service_groups(wordpress, "wordpress", candidates) == []
+    services = {**wordpress, "mysql": {"container_name": "wordpress-demo-mysql"}, "worker": {"image": "worker"}}
+    declarations = {"mysql": {"providers": [{"type": "internal", "driver": "mysql"}]}}
+    groups = AppAccessManager._supplementary_service_groups(services, "wordpress", candidates, declarations)
+    assert [group.service for group in groups] == ["mysql"]
+    mysql = groups[0]
+    assert (mysql.service, mysql.container_port, mysql.mapped_port) == ("mysql", 3306, 19033)
+    assert mysql.roles == mysql.entries == mysql.bindings == []
+
+
+def test_supplementary_services_share_one_rule_across_services_packages():
+    services = {"graylog": {"container_name": "graylog-demo"},
+                "mongodb": {"container_name": "graylog-demo-mongodb"},
+                "datanode": {"container_name": "graylog-demo-datanode"}}
+    declarations = {
+        "mongodb": {"providers": [{"type": "internal", "driver": "mongodb"}]},
+        "datanode": {"scope": "none"},
+    }
+    candidates = [AppAccessCandidate(container_name="graylog-demo-mongodb", forward_host="graylog-demo-mongodb",
+                                     forward_port=27017, published_ports=[])]
+    [mongodb] = AppAccessManager._supplementary_service_groups(
+        services, {"graylog"}, candidates, declarations)
+    assert (mongodb.container_port, mongodb.protocol) == (27017, "tcp")
 
 
 def test_runtime_credentials_only_discover_supported_sources_and_login_help(monkeypatch):
@@ -40,6 +728,47 @@ def test_runtime_credentials_only_discover_supported_sources_and_login_help(monk
         lambda: SimpleNamespace(get_file_raw_from_repo=lambda *args: json.dumps(static_only)),
     )
     assert AppAccessManager()._credential_rules("static_demo", SimpleNamespace(app_name="custom")) == ({}, None)
+
+
+def test_native_credentials_keep_declaration_kind_note_and_endpoint_roles(monkeypatch):
+    template = {"services": {"graylog": {"ports": [{"port": 9000, "endpoints": [
+        {"roles": ["dashboard"], "path": "/", "credentials": [
+            {"type": "initial", "username": {"source": "literal", "value": "admin"},
+             "password": {"source": "log", "value": "password '([^']+)'"}, "note": "Read the temporary password."},
+            {"type": "login", "username": {"source": "literal", "value": "admin"},
+             "password": {"source": "env", "value": "GRAYLOG_ROOT_PASSWORD"}, "note": "Sign in with the root account."},
+        ]},
+        {"roles": ["api"], "path": "/api/"},
+    ]}]}}}
+    monkeypatch.setattr(app_access_manager_module, "GiteaManager",
+                        lambda: SimpleNamespace(get_file_raw_from_repo=lambda *args: json.dumps(template)))
+    app = SimpleNamespace(app_name="graylog", has_service_access=True)
+    rules, _ = AppAccessManager()._credential_rules("graylog_demo", app)
+    assert rules["setup-password"]["kind"] == "initial"
+    assert rules["setup-password"]["roles"] == ["dashboard"]
+    assert rules["setup-password"]["note"] == "Read the temporary password."
+    assert rules["password"]["kind"] == "login"
+    assert rules["password"]["roles"] == ["dashboard"]
+    assert rules["username"]["kind"] == "login"
+
+
+def test_endpoint_credentials_do_not_require_snapshot_and_resolve_service_env(monkeypatch):
+    template = {"name": "sample", "services": {
+        name: {"ports": [{"endpoints": [{"roles": [role], "credentials": [
+            {"type": "login", "password": {"source": "env", "value": "APP_PASSWORD"}},
+        ]}]}]} for name, role in (("main", "web"), ("console", "admin"))
+    }}
+    manager = AppAccessManager()
+    monkeypatch.setattr(manager, "_read_template", lambda app_id: template)
+    database = app_access_manager_module.AppDatabaseManager
+    monkeypatch.setattr(database, "_project_env", lambda *args: {"APP_PASSWORD": "project-placeholder"})
+    monkeypatch.setattr(database, "_compose_services", lambda *args: {})
+    monkeypatch.setattr(database, "_compose_env", lambda self, app_id, services, name, env: {"APP_PASSWORD": name})
+
+    rules, _ = manager._credential_rules("sample", SimpleNamespace(app_name="sample", has_service_access=False))
+
+    assert {field: rule["roles"] for field, rule in rules.items()} == {"password": ["web"], "password-2": ["admin"]}
+    assert manager.resolve_credential("sample", "password-2").content == "console"
 
 
 def test_staged_initial_and_login_credentials_discover_initial_runtime_rules(monkeypatch):
@@ -586,38 +1315,27 @@ def test_save_domain_binding_rejects_domains_used_by_other_proxy(monkeypatch):
         raise AssertionError('Expected duplicate-domain validation to reject the binding')
 
 
-def test_resolve_profile_reads_access_default_scheme_https(monkeypatch):
+def test_resolve_profile_ignores_top_level_access_scheme():
     manager = AppAccessManager()
     template = {"access": {"defaultScheme": "https", "web": {"port": 8080, "path": "/"}}}
-    monkeypatch.setattr(
-        app_access_manager_module,
-        "GiteaManager",
-        lambda: SimpleNamespace(get_file_raw_from_repo=lambda *args: json.dumps(template)),
-    )
     app = SimpleNamespace(app_dist="community", env={"W9_HTTP_PORT": "8080"})
 
-    profile = manager._resolve_profile("rancher_demo", app)
+    profile = manager._resolve_profile("rancher_demo", app, template)
 
-    assert profile.default_scheme == "https"
-    assert profile.require_https is True
+    assert profile.default_scheme == "http"
+    assert profile.require_https is False
     assert profile.forward_scheme == "http"
     assert profile.forward_port == 8080
 
 
 def test_https_required_app_enforces_inner_cert_fallback_and_ssl_forced(monkeypatch):
     manager = AppAccessManager()
-    template = {"access": {"defaultScheme": "https"}}
-    monkeypatch.setattr(
-        app_access_manager_module,
-        "GiteaManager",
-        lambda: SimpleNamespace(get_file_raw_from_repo=lambda *args: json.dumps(template)),
-    )
     created_calls = []
     updated_calls = []
 
     class FakeAppManager:
         def get_app_by_id(self, app_id, endpoint_id=None):
-            return SimpleNamespace(app_dist="community", env={"W9_HTTP_PORT": "8080"})
+            return SimpleNamespace(app_dist="community", env={"W9_HTTPS_PORT": "8443"})
 
         def create_proxy_by_app(self, app_id, domains, endpoint_id=None, certificate_id=None, ssl_forced=False):
             created_calls.append((app_id, domains, certificate_id, ssl_forced))

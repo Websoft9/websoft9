@@ -78,7 +78,8 @@ from src.services.install_secrets import forget_install_secrets, initialize_inst
 from src.services.integration_credentials import IntegrationCredentialProvider
 from src.services.portainer_manager import PortainerManager
 from src.services.proxy_manager import ProxyManager
-from src.services.service_package import SERVICE_HTTP_PORT, prepare_service_package, write_wordpress_runtime
+from src.services.service_package import add_compose_port_mapping, copy_service_template, format_service_compose, prepare_service_package, resolve_service_package, service_access_capability
+from src.services.port_claims import declared_port_claims
 from src.utils.async_utils import AsyncWrapper
 from src.utils.file_manager import FileHelper
 from src.utils.password_generator import PasswordGenerator
@@ -292,7 +293,7 @@ class AppManger:
 
     def _get_proxy_host_by_app_safe(self, app_id: str) -> list[dict]:
         try:
-            hosts: list[dict] = ProxyManager().get_proxy_host_by_app(app_id)
+            hosts: list[dict] = ProxyManager().get_proxy_host_by_app(self._service_proxy_target(app_id))
             return hosts
         except CustomException as exc:
             logger.warning(f"Proxy host lookup unavailable for app {app_id}: {exc.details or exc.message}")
@@ -300,6 +301,48 @@ class AppManger:
         except Exception as exc:
             logger.warning(f"Proxy host lookup unavailable for app {app_id}: {exc}")
             return []
+
+    def _service_proxy_target(self, app_id: str) -> str:
+        access = self._read_compose_metadata_safe(app_id).get("service_access") or {}
+        return access.get("forward_host") or app_id
+
+    @staticmethod
+    def _read_installed_template(app_id: str) -> dict:
+        try:
+            raw = GiteaManager().get_file_raw_from_repo(app_id, "variables.json")
+            template = json.loads(raw) if raw else {}
+        except Exception:
+            return {}
+        return template if isinstance(template, dict) else {}
+
+    @staticmethod
+    def _app_is_database(template: dict) -> bool:
+        legacy = template.get("database")
+        if (isinstance(legacy, list) and legacy) or (isinstance(legacy, dict) and legacy):
+            return True
+        name, services = template.get("name"), template.get("services")
+        if not isinstance(name, str) or not isinstance(services, dict):
+            return False
+        service = services.get(name)
+        if not isinstance(service, dict):
+            return False
+        providers = service.get("providers")
+        if any(isinstance(provider, dict) and provider.get("type") == "internal"
+               for provider in providers or []):
+            return True
+        for port in service.get("ports") or []:
+            for endpoint in port.get("endpoints") or [] if isinstance(port, dict) else []:
+                if not isinstance(endpoint, dict):
+                    continue
+                roles = endpoint.get("roles")
+                scheme = endpoint.get("scheme")
+                if (isinstance(roles, list) and "db" in roles) or (
+                        isinstance(scheme, str) and scheme.strip().lower() in {
+                            "mysql", "mariadb", "postgres", "postgresql", "mongodb", "redis",
+                            "mssql", "sqlserver", "oracle", "clickhouse", "couchdb", "bolt",
+                        }):
+                    return True
+        return False
 
     def _group_volumes_by_app(self, volumes: list[dict] | None) -> dict[str, list[dict]]:
         volumes_by_app: dict[str, list[dict]] = {}
@@ -870,8 +913,9 @@ class AppManger:
         add_installing_logs(tracking_id, "Installation timed out", message)
         modify_app_information(tracking_id, message)
 
-    def create_installation_tracking(self, app_install: appInstall) -> Tuple[str, str]:
-        tracked_app_id = app_install.app_id + "_" + PasswordGenerator.generate_random_string(5)
+    def create_installation_tracking(self, app_install: appInstall, library_path: str | None = None) -> Tuple[str, str]:
+        instance_prefix = app_install.app_id
+        separator = "_"
 
         # Reserve ports now (template defaults + settings overrides) so concurrent
         # install requests see them before Docker containers are actually started.
@@ -880,8 +924,21 @@ class AppManger:
         # unavailable we still want to create the tracking record, just without template ports.
         app_directory: str | None = None
         try:
-            library_path = ConfigManager("system.ini").get_value("docker_library", "path")
+            library_path = library_path or ConfigManager("system.ini").get_value("docker_library", "path")
             app_directory = os.path.join(library_path, app_install.app_name)
+            template_metadata = Path(app_directory, "variables.json")
+            if template_metadata.is_file():
+                package = json.loads(template_metadata.read_text(encoding="utf-8"))
+                if isinstance(package, dict) and "services" not in package and not Path(app_directory, "docker-compose.yml").is_file():
+                    resolved = resolve_service_package(Path(app_directory), app_install.edition.dist, app_install.edition.version)
+                    if resolved is not None:
+                        _, package = resolved
+                if (isinstance(package, dict) and isinstance(package.get("services"), dict)
+                    and package.get("name") == app_install.app_name):
+                    instance_prefix = package["name"].replace("_", "-")
+                    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,54}[a-z0-9]|[a-z0-9]", instance_prefix):
+                        instance_prefix = app_install.app_id
+                    separator = "-"
             env_path = os.path.join(library_path, app_install.app_name, ".env")
             if env_path and os.path.exists(env_path):
                 with open(env_path) as _f:
@@ -902,6 +959,9 @@ class AppManger:
                     with contextlib.suppress(ValueError, TypeError):
                         reserved_ports.add(int(_val))
 
+        tracked_app_id = instance_prefix + separator + PasswordGenerator.generate_random_string(5)
+        if separator == "-":
+            reserved_ports = declared_port_claims(prepare_service_package(app_directory, app_install, tracked_app_id))
         tracking_id = start_app_installation(tracked_app_id, app_install.app_name, reserved_ports=reserved_ports)
         return tracked_app_id, tracking_id
 
@@ -912,6 +972,7 @@ class AppManger:
         *,
         reconcile_stale: bool = True,
         readonly_install_state: bool = False,
+        include_volumes: bool = True,
     ):
         """
         Get apps
@@ -958,13 +1019,15 @@ class AppManger:
                     app_name = None
                     app_dist = None
                     app_version = None
+                    has_service_access = False
                     app_env_format: dict[str, str] = {}
                     stack_containers = containers_by_project.get(stack_name, [])
                     stack_status, stack_error = self._resolve_stack_runtime_state(stack_status, stack_containers)
                     display_error = self._resolve_display_error(
                         stack_name, stack_error, readonly_install_state=readonly_install_state
                     )
-                    stack_volumes = portainerManager.get_volumes_by_stack_name(stack_name, endpointId, False)
+                    stack_volumes = (portainerManager.get_volumes_by_stack_name(stack_name, endpointId, False)
+                                     if include_volumes else [])
 
                     if stack_status == 1 and stack_containers:
                         main_container_id = None
@@ -980,6 +1043,16 @@ class AppManger:
                                 app_env
                             )
                             domain_names = self._enrich_proxy_hosts(domain_names, w9_url_replace, w9_url)
+
+                    if not app_name and gitConfig:
+                        metadata = self._read_compose_metadata_safe(stack_name)
+                        app_name = metadata.get("app_name")
+                        app_dist = metadata.get("dist")
+                        app_version = metadata.get("version")
+                        if metadata.get("service_access"):
+                            has_service_access = True
+                            target = metadata["service_access"].get("forward_host") or stack_name
+                            domain_names = self._enrich_proxy_hosts(proxy_hosts_by_app.get(target, []))
 
                     # Fallback for Inactive apps: read W9_APP_NAME from Gitea .env
                     # (container ENV is unavailable when containers are stopped)
@@ -997,6 +1070,7 @@ class AppManger:
                     app_info = AppResponse(
                         app_id=stack_name,
                         endpointId=endpointId,
+                        has_service_access=has_service_access,
                         app_name=app_name,
                         logo_url=self._resolve_available_app_logo_url(logo_map, app_name, stack_name) if app_name else None,
                         app_dist=app_dist,
@@ -1115,6 +1189,7 @@ class AppManger:
         reconcile_stale: bool = True,
         readonly_install_state: bool = False,
         strict_exists: bool = False,
+        include_volumes: bool = True,
     ):
         """
         Get app by app_id
@@ -1196,10 +1271,12 @@ class AppManger:
             # Set the proxy_enabled
             proxy_enabled = False if not domain_names else True
             # Get the volumes by app_id from portainer
-            app_volumes = portainerManager.get_volumes_by_stack_name(app_id, endpointId, False)
+            app_volumes = (portainerManager.get_volumes_by_stack_name(app_id, endpointId, False)
+                           if include_volumes else [])
             app_containers = portainerManager.get_containers_by_stack_name(app_id, endpointId) if stack_status == 1 else []
             stack_status, stack_error = self._resolve_stack_runtime_state(stack_status, app_containers)
             display_error = self._resolve_display_error(app_id, stack_error, readonly_install_state=readonly_install_state)
+            template = self._read_installed_template(app_id)
 
             # if stack is empty(status=2-inactive),can not get it
             if stack_status == 1:
@@ -1242,6 +1319,9 @@ class AppManger:
                 appResponse = AppResponse(
                     app_id=app_id,
                     endpointId=endpointId,
+                    has_service_access=bool(compose_metadata.get("service_access")),
+                    has_access=service_access_capability(template),
+                    has_databases=self._app_is_database(template),
                     app_name=app_name,
                     logo_url=self._resolve_available_app_logo_url(logo_map, app_name, app_id),
                     app_dist=app_dist,
@@ -1280,6 +1360,9 @@ class AppManger:
                 appResponse = AppResponse(
                     app_id=app_id,
                     endpointId=endpointId,
+                    has_service_access=bool(compose_metadata.get("service_access")),
+                    has_access=service_access_capability(template),
+                    has_databases=self._app_is_database(template),
                     app_name=app_name,
                     logo_url=self._resolve_available_app_logo_url(logo_map, app_name, app_id),
                     app_dist=inactive_app_dist,
@@ -1316,9 +1399,9 @@ class AppManger:
         """
         try:
             apps = (
-                self.get_apps(endpointId, locale, reconcile_stale=False, readonly_install_state=True)
+                self.get_apps(endpointId, locale, reconcile_stale=False, readonly_install_state=True, include_volumes=False)
                 if readonly
-                else self.get_apps(endpointId, locale)
+                else self.get_apps(endpointId, locale, include_volumes=False)
             )
         except Exception as exc:
             if readonly:
@@ -1329,12 +1412,27 @@ class AppManger:
         # Group by database identity to merge apps sharing the same external database
         groups: dict[tuple[str, str, str, str, str], list[dict]] = {}
 
+        # Instances without the mode in their container environment fall back to the repository
+        # ``.env``. Read those in parallel: one repository round trip per app adds up quickly.
+        fallback_envs: dict[str, dict[str, str]] = {}
+        candidates = [app for app in apps
+                      if not (app.env or {}).get("W9_DATABASE_MODE") and app.gitConfig]
+        if candidates:
+            from concurrent.futures import ThreadPoolExecutor
+
+            with ThreadPoolExecutor(max_workers=min(8, len(candidates))) as pool:
+                for app, env in zip(candidates, pool.map(
+                        lambda item: self._read_safe_app_env_from_gitea(item.app_id), candidates)):
+                    fallback_envs[app.app_id] = env or {}
+
         for app in apps:
             env = app.env or {}
             # Fallback for Inactive apps: read env from Gitea .env
             if not env.get("W9_DATABASE_MODE") and app.gitConfig:
-                env = self._read_safe_app_env_from_gitea(app.app_id)
-            if env.get("W9_DATABASE_MODE") != "external":
+                env = fallback_envs.get(app.app_id) or self._read_safe_app_env_from_gitea(app.app_id)
+            if env.get("W9_DATABASE_MODE") != "external" and not (
+                app.has_service_access and app.app_name == "wordpress" and self._is_native_wordpress_external(app.app_id)
+            ):
                 continue
 
             connection = self._external_connection(env, self._declared_datasource(app.app_id))
@@ -1371,6 +1469,13 @@ class AppManger:
 
         return databases
 
+    @staticmethod
+    def _is_native_wordpress_external(app_id: str) -> bool:
+        from src.services.app_database_manager import AppDatabaseManager
+
+        services = AppDatabaseManager()._compose_services(app_id)
+        return "wordpress" in services and "mysql" not in services
+
     def install_app(
         self,
         appInstall: appInstall,
@@ -1390,42 +1495,6 @@ class AppManger:
                 detail = getattr(exc, "details", None) or str(exc) or type(exc).__name__
                 modify_app_information(app_uuid, detail)
             raise
-
-    @staticmethod
-    def _read_default_scheme_from_dir(app_dir_path: str, http_port: str | None = None, https_port: str | None = None) -> str:
-        variables_path = os.path.join(app_dir_path, "variables.json")
-        try:
-            if os.path.isfile(variables_path):
-                with open(variables_path, "r", encoding="utf-8") as handle:
-                    variables = json.load(handle)
-                if isinstance(variables, dict):
-                    access = variables.get("access")
-                    if isinstance(access, dict):
-                        scheme = access.get("defaultScheme")
-                        if isinstance(scheme, str) and scheme.strip().lower() in {"http", "https"}:
-                            return scheme.strip().lower()
-        except Exception as exc:
-            logger.warning(f"Failed to read access.defaultScheme from {variables_path}: {exc}")
-        if https_port and not http_port:
-            return "https"
-        return "http"
-
-    @staticmethod
-    def _read_default_scheme_from_repo(app_id: str, http_port: str | None = None, https_port: str | None = None) -> str:
-        try:
-            raw = GiteaManager().get_file_raw_from_repo(app_id, "variables.json")
-            variables = json.loads(raw) if raw else {}
-            if isinstance(variables, dict):
-                access = variables.get("access")
-                if isinstance(access, dict):
-                    scheme = access.get("defaultScheme")
-                    if isinstance(scheme, str) and scheme.strip().lower() in {"http", "https"}:
-                        return scheme.strip().lower()
-        except Exception as exc:
-            logger.warning(f"Failed to read access.defaultScheme from repo for {app_id}: {exc}")
-        if https_port and not http_port:
-            return "https"
-        return "http"
 
     def _install_app(
         self,
@@ -1508,26 +1577,36 @@ class AppManger:
             if uses_external_database and not external_database_type:
                 raise CustomException(400, "Invalid Request", "The external database type could not be resolved")
 
-            shutil.copytree(local_path, app_tmp_dir_path, dirs_exist_ok=True)
+            declared_runtime = {}
+            service_compose = prepare_service_package(local_path, appInstall, app_id, runtime=declared_runtime)
             os.chmod(app_tmp_dir_path, 0o700)
-
-            service_compose = prepare_service_package(app_tmp_dir_path, appInstall, app_id)
-            native_wordpress = service_compose is not None and app_name == "wordpress"
-            if native_wordpress:
-                write_wordpress_runtime(app_tmp_dir_path, service_compose)
-            elif service_compose is not None:
-                Path(app_tmp_dir_path, "docker-compose.yml").write_text(
-                    yaml.safe_dump(service_compose, sort_keys=False), encoding="utf-8"
-                )
+            if service_compose is not None:
+                copy_service_template(declared_runtime["template_path"], declared_runtime["variables"],
+                                      app_version, Path(app_tmp_dir_path))
+                occupied = {name.lstrip("/") for container in portainerManager.get_containers(endpointId) or []
+                            for name in container.get("Names", [])}
+                services = service_compose["services"]
+                names = {service["container_name"] for service in services.values()}
+                if occupied.intersection(names):
+                    raise CustomException(409, "Install Not Available", "A service container name is already in use")
+                compose_path = Path(app_tmp_dir_path, "docker-compose.yml")
+                compose_path.chmod(0o600)
+                compose_path.write_text(format_service_compose(service_compose), encoding="utf-8")
+                metadata = {"app_name": app_name, "dist": appInstall.edition.dist, "version": app_version}
+                if access := declared_runtime.get("service_access"):
+                    metadata["service_access"] = access
+                metadata_path = Path(app_tmp_dir_path, ".websoft9", "compose-metadata.json")
+                metadata_path.parent.mkdir(exist_ok=True)
+                metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
             else:
+                shutil.copytree(local_path, app_tmp_dir_path, dirs_exist_ok=True)
                 materialize_profile_template(app_tmp_dir_path, profile)
 
             # Modify the env file
             env_file_path = f"{app_tmp_dir_path}/.env"
             envHelper = EnvHelper(env_file_path)
 
-            # Set the install info to env file
-            if not native_wordpress:
+            if service_compose is None:
                 envHelper.set_value("W9_ID", app_id)
                 envHelper.set_value("W9_APP_NAME", app_name)
                 envHelper.set_value("W9_DIST", "community")
@@ -1541,6 +1620,10 @@ class AppManger:
 
             if service_compose is None:
                 initialize_install_secrets(app_tmp_dir_path, app_id, app_name, settings)
+            for key, value in declared_runtime.get("environment", {}).items():
+                envHelper.set_value(key, value)
+            if declared_runtime.get("environment"):
+                os.chmod(env_file_path, 0o600)
 
             # Set the settings to env file
             if settings and service_compose is None:
@@ -1572,8 +1655,9 @@ class AppManger:
                 # The declaration owns where the connection goes: applications
                 # that provide ``datasource`` get their native variables written
                 # here, which is what the runtime actually reads.
-                for key, value in external_database_mapping(app_tmp_dir_path, settings).items():
-                    envHelper.set_value(key, value)
+                if service_compose is None:
+                    for key, value in external_database_mapping(app_tmp_dir_path, settings).items():
+                        envHelper.set_value(key, value)
                 # Declarations replaced the profile template, so the platform's
                 # form keys no longer belong in the instance configuration.
                 remove_env_keys(
@@ -1734,12 +1818,23 @@ class AppManger:
             raise CustomException() from e
 
         # Install app - Step 5 : create proxy in nginx proxy manager
+        created_proxy_ids = []
         try:
             # check the app is web app
-            if service_compose is not None and proxy_enabled and domain_names:
-                add_installing_logs(app_uuid, "Configuring the domain", f"Configuring reverse proxy for {app_id}:{SERVICE_HTTP_PORT}")
-                ProxyManager().create_proxy_by_app(domain_names, app_id, SERVICE_HTTP_PORT, forward_scheme="http")
-            elif is_web_app is not None and proxy_enabled and domain_names:
+            if declared_runtime:
+                if declared_runtime["routes"]:
+                    proxy_manager = ProxyManager()
+                    for _, route_domains, target, forward_port in declared_runtime["routes"]:
+                        add_installing_logs(app_uuid, "Configuring the domain", f"Configuring reverse proxy for {target}:{forward_port}")
+                        forward_scheme = declared_runtime["route_schemes"][(target, forward_port)]
+                        proxy = proxy_manager.create_proxy_by_app(route_domains, target, forward_port, forward_scheme=forward_scheme)
+                        if isinstance(proxy, dict) and proxy.get("id") is not None:
+                            created_proxy_ids.append(proxy["id"])
+                        if (target, forward_port) in declared_runtime["tls_routes"]:
+                            if not isinstance(proxy, dict) or proxy.get("id") is None:
+                                raise CustomException(500, "Certificate Provisioning Failed", "Unable to identify the new proxy host.")
+                            proxy_manager.provision_https_for_proxy_host(proxy["id"], route_domains)
+            elif service_compose is None and is_web_app is not None and proxy_enabled and domain_names:
                 # Get the forward port form env file
                 http_port = EnvHelper(env_file_path).get_value("W9_HTTP_PORT")
                 https_port = EnvHelper(env_file_path).get_value("W9_HTTPS_PORT")
@@ -1762,9 +1857,7 @@ class AppManger:
                     "Configuring the domain",
                     f"Configuring reverse proxy for {domain_summary} -> {app_id}:{forward_port} ({forward_scheme})",
                 )
-                default_scheme = self._read_default_scheme_from_dir(
-                    app_tmp_dir_path, http_port=http_port, https_port=https_port
-                )
+                default_scheme = "https" if https_port and not http_port else "http"
                 proxy_manager = ProxyManager()
                 # Get the nginx proxy config path
                 nginx_proxy_path = f"{app_tmp_dir_path}/src/nginx-proxy.conf"
@@ -1796,6 +1889,11 @@ class AppManger:
                     )
                 add_installing_logs(app_uuid, "Configuring the domain", f"Access configuration completed for {domain_summary}")
         except CustomException as e:
+            for proxy_id in created_proxy_ids:
+                try:
+                    proxy_manager.remove_proxy_host_by_id(proxy_id)
+                except Exception:
+                    logger.warning(f"Could not roll back proxy host {proxy_id}")
             modify_app_information(app_uuid, e.details)
             # Rollback-1: remove repo in gitea
             giteaManager.remove_repo(app_id)
@@ -1804,6 +1902,11 @@ class AppManger:
             remove_installation_logs(app_uuid)
             raise
         except Exception as e:
+            for proxy_id in created_proxy_ids:
+                try:
+                    proxy_manager.remove_proxy_host_by_id(proxy_id)
+                except Exception:
+                    logger.warning(f"Could not roll back proxy host {proxy_id}")
             modify_app_information(app_uuid, str(e) or "Create proxy error")
             # Rollback-1: remove repo in gitea
             giteaManager.remove_repo(app_id)
@@ -1972,6 +2075,13 @@ class AppManger:
                 await send_log(f"Redeploy stack error: {e}")
                 raise
 
+            try:
+                installed_template = json.loads((Path(app_tmp_dir) / "variables.json").read_text(encoding="utf-8"))
+            except FileNotFoundError:
+                installed_template = {}
+            except (OSError, ValueError):
+                installed_template = None
+
             # Remove the tmp dir
             shutil.rmtree(app_tmp_dir)
 
@@ -1980,7 +2090,8 @@ class AppManger:
 
             proxy_ids = [domain.get("id") for domain in app_info.domain_names]
 
-            if forward_ports:
+            if (forward_ports and not app_info.has_service_access
+                    and isinstance(installed_template, dict) and "services" not in installed_template):
                 http_port = app_info.env.get("W9_HTTP_PORT")
                 https_port = app_info.env.get("W9_HTTPS_PORT")
 
@@ -1988,7 +2099,7 @@ class AppManger:
 
                 forward_ports_str = [str(port) for port in forward_ports]
 
-                if not all(port == forward_port for port in forward_ports_str):
+                if forward_port and not all(port == forward_port for port in forward_ports_str):
                     for proxy_id in proxy_ids:
                         ProxyManager().update_proxy_port_by_app(proxy_id, forward_port)
                         logger.access(f"Updated proxy port: {forward_port} for app: {app_id}")
@@ -2039,11 +2150,12 @@ class AppManger:
             # Check the proxy is exists
             proxyManager = ProxyManager()
             # Check the proxy is exists
-            proxys_host = proxyManager.get_proxy_host_by_app(app_id)
+            target = self._service_proxy_target(app_id)
+            proxys_host = proxyManager.get_proxy_host_by_app(target)
             # If the proxy is exists, remove it
             if proxys_host:
                 # Remove proxy
-                proxyManager.remove_proxy_host_by_app(app_id)
+                proxyManager.remove_proxy_host_by_app(target)
 
             # Uninstall app - Step 2 : remove repo in gitea
             # Check the repo is exists
@@ -2111,10 +2223,11 @@ class AppManger:
             )
         # Check the proxy is exists
         proxyManager = ProxyManager()
-        proxys_host = proxyManager.get_proxy_host_by_app(app_id)
+        target = self._service_proxy_target(app_id)
+        proxys_host = proxyManager.get_proxy_host_by_app(target)
         # If the proxy is exists, remove it
         if proxys_host:
-            proxyManager.remove_proxy_host_by_app(app_id)
+            proxyManager.remove_proxy_host_by_app(target)
 
         # Check the repo is exists
         giteaManager = GiteaManager()
@@ -2170,14 +2283,15 @@ class AppManger:
                 "Invalid Request",
                 f"{app_id} still has a deployment; use app uninstall/app remove explicitly before cleaning its failed record",
             )
+        target = self._service_proxy_target(app_id)
         gitea_manager = GiteaManager()
         if gitea_manager.check_repo_exists(app_id):
             gitea_manager.remove_repo(app_id)
             logger.access(f"Cleaned up Gitea repo for error app: [{app_id}]")
         proxy_manager = ProxyManager()
-        proxy_hosts = proxy_manager.get_proxy_host_by_app(app_id)
+        proxy_hosts = proxy_manager.get_proxy_host_by_app(target)
         if proxy_hosts:
-            proxy_manager.remove_proxy_host_by_app(app_id)
+            proxy_manager.remove_proxy_host_by_app(target)
             logger.access(f"Cleaned up proxy hosts for error app: [{app_id}]")
 
     def start_app(self, app_id: str, endpointId: int | None = None):
@@ -2304,7 +2418,7 @@ class AppManger:
         # Portainer can no longer resolve the stack by name. The My Apps shell
         # may still surface historical app records or existing proxy bindings.
         # Get the proxys
-        return proxyManager.get_proxy_host_by_app(app_id)
+        return proxyManager.get_proxy_host_by_app(self._service_proxy_target(app_id))
 
     def create_proxy_by_app(
         self,
@@ -2395,7 +2509,7 @@ class AppManger:
                             asyncio.run(self.redeploy_app(app_id, False))
 
                 # Get the nginx proxy config
-                default_scheme = self._read_default_scheme_from_repo(app_id, http_port=http_port, https_port=https_port)
+                default_scheme = "https" if https_port and not http_port else "http"
                 if default_scheme == "https" and certificate_id:
                     ssl_forced = True
                 advanced_config = GiteaManager().get_file_raw_from_repo(app_id, "src/nginx-proxy.conf")
@@ -2683,6 +2797,9 @@ class AppManger:
         if not app_info:
             raise CustomException(404, "Invalid Request", f"{app_id} Not Found")
 
+        if app_info.has_service_access and app_info.app_name == "wordpress":
+            return self._update_wordpress_service_root_url(app_id, domain_name.strip(), endpointId)
+
         current_root_url = (app_info.env or {}).get("W9_URL")
         w9_url_replace = (app_info.env or {}).get("W9_URL_REPLACE")
         if not current_root_url or str(w9_url_replace).strip().lower() in {"", "0", "false", "no", "off", "none"}:
@@ -2716,6 +2833,84 @@ class AppManger:
         self._update_gitea_env_file(app_id, current_root_url, next_root_url)
         asyncio.run(self.redeploy_app(app_id, False, endpointId))
         return {"root_url": next_root_url, "updated": True}
+
+    def _update_wordpress_service_root_url(self, app_id: str, domain: str, endpoint_id: int) -> dict[str, Any]:
+        proxy = next((host for host in self.get_proxys_by_app(app_id, endpoint_id) or []
+                      if str(host.get("forward_port")) == "80"
+                      and host.get("enabled", True) and domain in (host.get("domain_names") or [])), None)
+        if proxy is None:
+            raise CustomException(400, "Invalid Request", f"{domain} is not bound to the WordPress service")
+
+        next_url = f"{'https' if proxy.get('certificate_id') else 'http'}://{domain}"
+        updated = self._write_wordpress_service_url(app_id, next_url, True, endpoint_id)
+        return {"root_url": domain, "updated": updated}
+
+    def _write_wordpress_service_url(self, app_id: str, next_url: str, proxied: bool, endpoint_id: int | None,
+                                     *, publish_port: int | None = None, after_deploy=None) -> bool:
+        repository = GiteaManager()
+        path = ".websoft9/compose-metadata.json"
+        metadata_file = repository.read_repo_text_file(app_id, path)
+        metadata = json.loads(metadata_file["content"])
+        access = metadata.get("service_access")
+        if not isinstance(access, dict):
+            raise CustomException(409, "Invalid Request", "WordPress service access metadata is missing")
+        env_file = repository.read_repo_text_file(app_id, ".env")
+        from io import StringIO
+
+        from dotenv import dotenv_values
+
+        site_variables = {"WP_HOME": next_url, "WP_SITEURL": next_url}
+        compose_path = "docker-compose.yml"
+        compose_file = None
+        updated_compose = None
+        if publish_port is not None:
+            compose_file = repository.read_repo_text_file(app_id, compose_path)
+            updated_compose = add_compose_port_mapping(
+                compose_file["content"], "wordpress", f"{publish_port}:80/tcp", lambda service: bool(service.get("ports")),
+            )
+            if updated_compose is None:
+                raise CustomException(409, "Conflict", "The installed WordPress port configuration has changed.")
+            site_variables["W9_HTTP_PORT_SET"] = str(publish_port)
+            access["direct_base_url"] = next_url
+        environment = dotenv_values(stream=StringIO(env_file["content"]), interpolate=False)
+        if publish_port is None and bool(access.get("proxied")) == proxied and access.get("base_url", "") == next_url and all(
+            (environment.get(key) or "") == value for key, value in site_variables.items()
+        ):
+            return False
+        if proxied and not access.get("proxied") and access.get("base_url"):
+            access["direct_base_url"] = access["base_url"]
+        access.update(base_url=next_url, proxied=proxied)
+        env_update = repository.update_env_variables(
+            app_id, site_variables, expected_sha=env_file["sha"],
+        )
+        metadata_update = None
+        compose_update = None
+        deployed = False
+        try:
+            if compose_file is not None and updated_compose is not None:
+                compose_update = repository.write_repo_text_file(
+                    app_id, compose_path, updated_compose, sha=compose_file["sha"],
+                )
+            metadata_update = repository.write_repo_text_file(app_id, path, json.dumps(metadata), sha=metadata_file["sha"])
+            asyncio.run(self.redeploy_app(app_id, False, endpoint_id))
+            deployed = True
+            if after_deploy is not None:
+                after_deploy()
+        except Exception:
+            for file, original, update in ((path, metadata_file, metadata_update), (compose_path, compose_file, compose_update),
+                                           (".env", env_file, env_update)):
+                if update and update.get("sha"):
+                    try:
+                        repository.write_repo_text_file(app_id, file, original["content"], sha=update["sha"])
+                    except Exception:
+                        logger.error(f"Could not restore {file} after Root URL update for {app_id}")
+            if deployed and compose_update is not None:
+                try:
+                    asyncio.run(self.redeploy_app(app_id, False, endpoint_id))
+                except Exception:
+                    logger.error(f"Could not redeploy the original access configuration for {app_id}")
+            raise
+        return True
 
     def _replace_env_variables(self, text: str, env_helper: EnvHelper) -> str:
         """

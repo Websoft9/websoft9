@@ -9,11 +9,15 @@
  * request for a fresh start, so a refreshed page comes back empty instead of resurrecting a dialog.
  * This mirrors how the My Apps detail overlay remembers itself.
  */
+import type { AppStoreApp } from './app-store-model'
+
 export type AppStoreSessionState = {
     appKey: string
+    appOrigin: AppStoreApp['app_origin']
     isInstallMode: boolean
     installName: string
     selectedVersion: string
+    selectedDist?: string
     installSettings: Record<string, string>
     selectedInstallProfile: string | null
     profileInstallSettings: Record<string, Record<string, string>>

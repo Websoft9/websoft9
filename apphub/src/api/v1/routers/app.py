@@ -1,6 +1,9 @@
 import asyncio
 import datetime
 import json
+import shutil
+from pathlib import Path as FilePath
+from tempfile import TemporaryDirectory
 from threading import Thread
 from typing import Any, Dict, Optional
 
@@ -54,7 +57,7 @@ from src.services.compose_install import (
 )
 from src.services.external_database import filter_external_database_profiles
 from src.services.gitea_manager import GiteaManager
-from src.services.image_prewarm import ImagePrewarmService
+from src.services.image_prewarm import ImagePrewarmService, prewarm_selection_key
 from src.services.install_profile import (
     get_external_database_type,
     is_external_database_profile,
@@ -68,6 +71,7 @@ from src.services.local_app_store import (
 from src.services.portainer_manager import PortainerManager
 from src.services.product_auth import ProductAuthService, get_product_session_token
 from src.services.scheduled_tasks import ScheduledTaskService
+from src.services.service_package import resolve_service_package, service_package_revision
 
 router = APIRouter()
 
@@ -85,12 +89,14 @@ router = APIRouter()
 def enqueue_app_image_prewarm(payload: ImagePrewarmRequest, session_token: Optional[str] = Depends(get_product_session_token)):
     service = ScheduledTaskService()
     operator = service.auth_service._require_authenticated_operator(session_token)
-    require_appstore_assets()
-    existing = service.get_prewarm_task(session_token, payload.app_name, payload.version)
+    if payload.origin == "official":
+        require_appstore_assets()
+    version_key = prewarm_selection_key(payload.version, payload.dist, payload.origin)
+    existing = service.get_prewarm_task(session_token, payload.app_name, version_key)
     if existing and existing["queue_state"] in {"success", "failed", "cancelled"}:
         task = service.retry_prewarm(session_token, existing["task_id"], refresh=payload.refresh)
     else:
-        task = service.enqueue_prewarm(session_token, payload.app_name, payload.version, refresh=payload.refresh)
+        task = service.enqueue_prewarm(session_token, payload.app_name, version_key, refresh=payload.refresh)
     service.dispatch_prewarm()
     return service._public_task(service._get_task(str(operator["id"]), task["task_id"]))
 
@@ -107,9 +113,13 @@ def get_app_image_prewarm_status(
     app_name: str = Query(...),
     version: str = Query(...),
     session_token: Optional[str] = Depends(get_product_session_token),
+    dist: str = "community",
+    origin: str = "official",
 ):
-    status = ImagePrewarmService().status(app_name, version)
-    status["task"] = ScheduledTaskService().get_prewarm_task(session_token, app_name, version)
+    version_key = prewarm_selection_key(version, dist, origin)
+    status = ImagePrewarmService().status(app_name, version_key)
+    status["version"] = version
+    status["task"] = ScheduledTaskService().get_prewarm_task(session_token, app_name, version_key)
     return status
 
 
@@ -287,10 +297,11 @@ def get_app_by_id(
     },
 )
 def get_app_access(
+    request: Request,
     app_id: str = Path(..., description="App ID to inspect access for"),
     endpointId: int = Query(None, description="Endpoint ID to inspect app details from. If not set, use the local endpoint"),
 ):
-    return AppAccessManager().get_access_overview(app_id, endpointId)
+    return AppAccessManager().get_access_overview(app_id, endpointId, public_host=request.url.hostname)
 
 
 @router.get(
@@ -322,7 +333,7 @@ def get_app_databases(
 def read_app_credential(
     response: Response,
     app_id: str = Path(...),
-    field: str = Path(..., pattern="^(username|password|token)$"),
+    field: str = Path(..., pattern=r"^(?:setup-)?(?:username|password|token)(?:-[1-9][0-9]*)?$"),
     endpointId: int = Query(None),
     session_token: Optional[str] = Depends(get_product_session_token),
 ):
@@ -391,7 +402,8 @@ def save_app_access_domains(
     endpointId: int = Query(None, description="Endpoint ID to inspect app details from. If not set, use the local endpoint"),
 ):
     return AppAccessManager().save_domain_binding(
-        app_id, payload.domain_names, payload.certificate_id, payload.ssl_forced, payload.proxy_id, endpointId
+        app_id, payload.domain_names, payload.certificate_id, payload.ssl_forced, payload.proxy_id, endpointId,
+        service=payload.service, container_port=payload.container_port,
     )
 
 
@@ -410,7 +422,8 @@ def update_app_access_root_url(
     app_id: str = Path(..., description="App ID to update root URL for"),
     endpointId: int = Query(None, description="Endpoint ID to inspect app details from. If not set, use the local endpoint"),
 ):
-    return AppAccessManager().update_root_url(app_id, payload.domain_name, endpointId)
+    return AppAccessManager().update_root_url(app_id, payload.domain_name, endpointId,
+                                             service=payload.service, container_port=payload.container_port)
 
 
 @router.delete(
@@ -426,11 +439,23 @@ def update_app_access_root_url(
 )
 def delete_app_access_domain(
     request: Request,
+    response: Response,
     app_id: str = Path(..., description="App ID to remove proxy binding from"),
     proxy_id: int = Path(..., description="Proxy ID to delete"),
     endpointId: int = Query(None, description="Endpoint ID to inspect app details from. If not set, use the local endpoint"),
+    fallback: str = Query("existing", pattern="^(existing|internal|publish)$"),
+    replacement_domain: str | None = Query(None, min_length=1, max_length=253),
 ):
-    AppAccessManager().delete_domain_binding(app_id, proxy_id, request.headers.get("Host", ""), endpointId)
+    manager = AppAccessManager()
+    arguments = (app_id, proxy_id, request.headers.get("Host", ""), endpointId)
+    options = {}
+    if fallback != "existing":
+        options["fallback"] = fallback
+    if replacement_domain is not None:
+        options["replacement_domain"] = replacement_domain
+    rebuild = manager.delete_domain_binding(*arguments, **options)
+    if rebuild:
+        response.headers["X-Websoft9-Rebuild-Required"] = "true"
 
 
 @router.post(
@@ -525,22 +550,7 @@ async def apps_install(
     appInstall: appInstall,
     endpointId: int = Query(None, description="Endpoint ID to install app on,if not set, install on the local endpoint"),
 ):
-    # install validate
-    install_validate(appInstall, endpointId)
-
-    app_manager = AppManger()
-    tracked_app_id, tracking_id = app_manager.create_installation_tracking(appInstall)
-
-    # install app
-    Thread(target=app_manager.install_app, args=(appInstall, endpointId, tracked_app_id, tracking_id), daemon=True).start()
-
-    # return success
-    return AppInstallAcceptedResponse(
-        message="Success",
-        details="The app is installing and can be viewed through 'My Apps.'",
-        app_id=tracked_app_id,
-        tracking_id=tracking_id,
-    )
+    return _accept_store_install(appInstall, endpointId)
 
 
 @router.post(
@@ -563,22 +573,60 @@ async def local_apps_install(
     local_app = next((app for app in local_apps if app.get("key", "").lower() == requested_key), None)
     if local_app is None:
         raise CustomException(400, "Invalid Request", f"app_name:{appInstall.app_name} not supported by the local app store")
-    versions = [
-        version
-        for item in local_app.get("distribution") or []
-        for version in (item.get("value") or {} if isinstance(item, dict) else [])
-        if isinstance(item, dict) and isinstance(item.get("value"), list)
-    ]
+    versions = [version for item in local_app.get("distribution") or []
+                if isinstance(item, dict) and item.get("key") == appInstall.edition.dist
+                and isinstance(item.get("value"), list) for version in item["value"]]
     if requested_version not in versions:
         raise CustomException(400, "Invalid Request", f"app_version:{requested_version} not supported by the local app store")
 
-    library_path = str(resolve_local_app_store_root() / "apps")
-    install_validate(appInstall, endpointId, library_path)
+    return _accept_store_install(appInstall, endpointId, str(resolve_local_app_store_root() / "apps"))
+
+
+def _accept_store_install(app_install: appInstall, endpoint_id: int | None,
+                          library_path: str | None = None) -> AppInstallAcceptedResponse:
+    if not library_path:
+        require_appstore_assets()
+    if FilePath(app_install.app_name).name != app_install.app_name or app_install.app_name in {"", ".", ".."}:
+        raise CustomException(400, "Invalid Request", "Invalid application key.")
+    source = FilePath(library_path or ConfigManager("system.ini").get_value("docker_library", "path")) / app_install.app_name
+    workspace = None
+    from src.services.domain_check import release_install_domains, reserve_install_domains
+
+    domain_reservation = None
     app_manager = AppManger()
-    tracked_app_id, tracking_id = app_manager.create_installation_tracking(appInstall)
-    Thread(
-        target=app_manager.install_app, args=(appInstall, endpointId, tracked_app_id, tracking_id, library_path), daemon=True
-    ).start()
+    try:
+        try:
+            resolved = resolve_service_package(source, app_install.edition.dist, app_install.edition.version)
+        except (ValueError, KeyError, TypeError, OSError) as exc:
+            raise CustomException(409, "Install Not Available", f"Invalid application package: {exc}") from exc
+        if resolved is not None:
+            workspace = TemporaryDirectory(prefix="w9-install-source-")
+            staged = FilePath(workspace.name) / app_install.app_name
+            shutil.copytree(source, staged)
+            if app_install.package_revision and service_package_revision(staged) != app_install.package_revision:
+                raise CustomException(409, "Application Package Changed", "Refresh the App Store and select the package again.")
+            library_path = workspace.name
+        install_validate(app_install, endpoint_id, library_path)
+        requested_domains = ([domain for group in app_install.port_groups for domain in group.domains]
+                     if app_install.port_groups is not None else
+                     (app_install.domain_names or []) if app_install.proxy_enabled else [])
+        domain_reservation = reserve_install_domains(requested_domains, app_install.app_id)
+        tracked_app_id, tracking_id = app_manager.create_installation_tracking(app_install, library_path)
+
+        def deploy():
+            try:
+                app_manager.install_app(app_install, endpoint_id, tracked_app_id, tracking_id, library_path)
+            finally:
+                release_install_domains(domain_reservation)
+                if workspace is not None:
+                    workspace.cleanup()
+
+        Thread(target=deploy, daemon=True).start()
+    except Exception:
+        release_install_domains(domain_reservation)
+        if workspace is not None:
+            workspace.cleanup()
+        raise
     return AppInstallAcceptedResponse(
         message="Success",
         details="The app is installing and can be viewed through 'My Apps.'",
@@ -606,8 +654,13 @@ def cancel_app_install(app_id: str = Path(..., description="App ID whose image p
     },
 )
 def test_external_database_install_connection(payload: ExternalDatabaseConnectionTestRequest):
-    require_appstore_assets()
-    library_path = ConfigManager("system.ini").get_value("docker_library", "path")
+    if payload.app_origin == "local":
+        if not any(app.get("key") == payload.app_name for app in get_local_app_store_apps()):
+            raise CustomException(400, "Invalid Request", "The application is not in the local app store.")
+        library_path = resolve_local_app_store_root() / "apps"
+    else:
+        require_appstore_assets()
+        library_path = ConfigManager("system.ini").get_value("docker_library", "path")
     app_directory = f"{library_path}/{payload.app_name}"
     if not is_external_database_profile(app_directory, payload.profile):
         raise CustomException(400, "Invalid Request", "The selected installation profile does not use an external database.")

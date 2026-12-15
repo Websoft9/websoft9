@@ -108,6 +108,9 @@ def _read_env_values(env_path: Path) -> dict[str, str]:
 
 
 def get_external_database_type(app_directory: str | Path) -> str:
+    declaration = external_database_declaration(app_directory)
+    if declaration and declaration.get("drivers") == ["mysql"]:
+        return "mysql"
     database_type = _read_env_values(Path(app_directory) / ".env").get("W9_DB_EXPOSE", "")
     database_type = database_type.split(",", 1)[0].strip().strip("\"'").lower()
     if database_type not in {"mysql", "postgresql"}:

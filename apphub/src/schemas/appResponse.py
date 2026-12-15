@@ -30,6 +30,9 @@ class AppResponse(BaseModel):
         False, description="Whether the app belongs to the monitor capability list", json_schema_extra={"example": False}
     )
     proxy_enabled: bool = Field(False, description="Proxy enabled", json_schema_extra={"example": False})
+    has_service_access: bool = False
+    has_access: bool | None = None
+    has_databases: bool = Field(False, description="Whether the package itself is a database service")
     status: int = Field(
         0,
         description="App status(0:unknown,1:active,2:inactive,3:installing,4:error,6:cancelled)",

@@ -8,6 +8,8 @@ class DomainCheckRequest(BaseModel):
     expected_host: str | None = None
     fresh: bool = False
     exclude_app: str | None = None
+    exclude_proxy_id: int | None = Field(default=None, gt=0)
+    availability_only: bool = False
 
 
 class DomainExpected(BaseModel):

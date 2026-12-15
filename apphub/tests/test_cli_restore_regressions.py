@@ -54,6 +54,7 @@ def cleanup():
     # `remove_error_app` delegates host ACL cleanup to this sibling method, which the extracted
     # class body does not carry; the cleanup ordering under test does not depend on it.
     manager._revoke_sftp_grants = Mock()
+    manager._service_proxy_target = Mock(return_value="demo")
     return SimpleNamespace(
         manager=manager,
         portainer=portainer,

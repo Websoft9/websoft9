@@ -28,7 +28,7 @@ type ResponsePayload = {
 export async function checkDomains(
     domains: string[],
     expectedHost: string,
-    options: { fresh?: boolean; excludeApp?: string } = {},
+    options: { fresh?: boolean; excludeApp?: string; excludeProxyId?: number | null; availabilityOnly?: boolean } = {},
 ): Promise<DomainCheckResult> {
     const targets = domains.map((domain) => domain.trim()).filter(Boolean)
     if (targets.length === 0) return {}
@@ -42,6 +42,8 @@ export async function checkDomains(
             expected_host: expectedHost || null,
             fresh: Boolean(options.fresh),
             exclude_app: options.excludeApp ?? null,
+            exclude_proxy_id: options.excludeProxyId ?? null,
+            availability_only: Boolean(options.availabilityOnly),
         }),
     })
     if (!response.ok) {
@@ -58,4 +60,24 @@ export async function checkDomains(
         }
     }
     return result
+}
+
+export function domainRecommendationBase(name: string, group: { id: string; usage: string } | undefined,
+    groups: { id: string; usage: string }[]) {
+    const usage = group && groups.length > 1
+        ? (groups.filter(item => item.usage === group.usage).length > 1 ? group.id : group.usage) : ''
+    return [name, usage].filter(Boolean).join('-').toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '')
+}
+
+export function domainRecommendationCandidates(base: string, suffix: string, occupied: Set<string>) {
+    return Array.from({ length: 10 }, (_, index) => {
+        const sequence = index > 0 ? `-${index}` : ''
+        return `${base.slice(0, 63 - sequence.length).replace(/-+$/, '')}${sequence}${suffix}`
+    }).filter(host => !occupied.has(host.toLowerCase()))
+}
+
+export async function firstAvailableDomain(candidates: string[]) {
+    if (!candidates.length) return null
+    const results = await checkDomains(candidates, '', { availabilityOnly: true })
+    return candidates.find(host => results[host.toLowerCase()] && results[host.toLowerCase()].status !== 'conflict') ?? null
 }

@@ -78,6 +78,9 @@ def install(monkeypatch, tmp_path):
         def wait_for_stack_containers(self, app_id, endpoint_id):
             return self.containers
 
+        def get_containers(self, endpoint_id):
+            return self.containers
+
         def get_stack_by_name(self, app_id, endpoint_id):
             return self.stack_by_name
 
@@ -267,6 +270,7 @@ def caddy_install(install, monkeypatch):
         captured['compose'] = yaml.safe_load((workspace / 'docker-compose.yml').read_text())
         captured['env'] = dotenv_values(workspace / '.env')
         captured['variables'] = json.loads((workspace / 'variables.json').read_text())
+        captured['metadata'] = json.loads((workspace / '.websoft9' / 'compose-metadata.json').read_text())
         captured['workspace'] = workspace
 
     monkeypatch.setattr(install.manager, '_init_local_repo_and_push_to_remote', push)
@@ -279,24 +283,42 @@ def test_caddy_deploys_from_a_rendered_snapshot(caddy_install, proxy_enabled):
     payload = _payload('caddy', edition={'dist': 'community', 'version': 'latest'},
                        proxy_enabled=proxy_enabled, settings={} if proxy_enabled else {'W9_HTTP_PORT_SET': '19001'})
 
-    _install(install, payload, tracked_app_id='caddy_ab123')
+    _install(install, payload, tracked_app_id='caddy-ab123')
 
     service = captured['compose']['services']['caddy']
     assert service['image'] == 'caddy:latest'
-    assert service['container_name'] == 'caddy_ab123'
-    assert service.get('ports') == (None if proxy_enabled else ['19001:80'])
-    assert captured['env']['W9_APP_NAME'] == 'caddy'
+    assert service['container_name'] == 'caddy-ab123'
+    assert service.get('ports') == (None if proxy_enabled else ['19001:80/tcp'])
+    assert not {'W9_ID', 'W9_APP_NAME', 'W9_DIST', 'W9_VERSION'} & captured['env'].keys()
+    assert {key: captured['metadata'][key] for key in ('app_name', 'dist', 'version')} == {
+        'app_name': 'caddy', 'dist': 'community', 'version': 'latest',
+    }
     assert 'W9_URL' not in captured['env']
     assert 'services' in captured['variables']
     assert install.state.secrets == []
-    assert install.portainer.created[0][:2] == ('caddy_ab123', 42)
+    assert install.portainer.created[0][:2] == ('caddy-ab123', 42)
     if proxy_enabled:
         proxy, = install.proxy.created
-        assert (proxy['app_id'], proxy['forward_port'], proxy['forward_scheme']) == ('caddy_ab123', 80, 'http')
+        assert (proxy['app_id'], proxy['forward_port'], proxy['forward_scheme']) == ('caddy-ab123', 80, 'http')
         assert proxy['domain_names'] == payload.domain_names
     else:
         assert install.proxy.created == []
     assert not captured['workspace'].exists()
+
+
+def test_declared_install_persists_metadata_without_web_access_snapshot(caddy_install):
+    install, captured = caddy_install
+    template = install.library / 'caddy' / 'variables.json'
+    variables = json.loads(template.read_text())
+    variables['services']['caddy']['ports'][0]['endpoints'][0]['scheme'] = 'tcp'
+    template.write_text(json.dumps(variables))
+    payload = _payload('caddy', edition={'dist': 'community', 'version': 'latest'},
+                       proxy_enabled=False, settings={'W9_caddy_80_tcp_PORT_SET': '19001'})
+
+    _install(install, payload, tracked_app_id='caddy-ab123')
+
+    assert captured['metadata'] == {'app_name': 'caddy', 'dist': 'community', 'version': 'latest'}
+    assert not {'W9_ID', 'W9_APP_NAME', 'W9_DIST', 'W9_VERSION'} & captured['env'].keys()
 
 
 def test_caddy_gateway_failure_rolls_back(caddy_install):
@@ -304,9 +326,9 @@ def test_caddy_gateway_failure_rolls_back(caddy_install):
     install.proxy.create_error = CustomException(400, 'Invalid Request', 'Gateway failed')
     payload = _payload('caddy', edition={'dist': 'community', 'version': '2.11'}, proxy_enabled=True)
     with pytest.raises(CustomException, match='Gateway failed'):
-        _install(install, payload, tracked_app_id='caddy_ab123')
+        _install(install, payload, tracked_app_id='caddy-ab123')
     assert install.portainer.removed_stacks == [(77, 42)]
-    assert install.gitea.removed == ['caddy_ab123']
+    assert install.gitea.removed == ['caddy-ab123']
     assert not captured['workspace'].exists()
 
 
@@ -317,12 +339,17 @@ def test_caddy_precheck_only_checks_explicitly_published_ports(caddy_install, mo
     monkeypatch.setattr(common_check, 'check_appId', lambda *args: None)
     monkeypatch.setattr(common_check, 'check_endpointId', lambda *args: None)
     monkeypatch.setattr(common_check, 'check_domain_names', lambda *args: None)
-    monkeypatch.setattr(common_check, '_get_host_bound_ports', lambda: {9001})
+    occupied = {(9001, 'udp'): 'container'}
+    monkeypatch.setattr(common_check, 'collect_port_binding_sources', lambda: occupied)
     payload = _payload('caddy', edition={'dist': 'community', 'version': '2.11'}, proxy_enabled=True)
 
     common_check.install_validate(payload, 42, str(install.library))
 
+    common_check.install_validate(payload.model_copy(update={'proxy_enabled': False, 'domain_names': []}), 42, str(install.library))
+
     direct = payload.model_copy(update={'proxy_enabled': False, 'settings': {'W9_HTTP_PORT_SET': '9001'}})
+    common_check.install_validate(direct, 42, str(install.library))
+    occupied[(9001, 'tcp')] = 'installing'
     with pytest.raises(CustomException) as exc:
         common_check.install_validate(direct, 42, str(install.library))
     assert exc.value.status_code == 400
@@ -417,13 +444,11 @@ def test_a_proxied_web_app_publishes_the_http_port(install):
 
 def test_a_tls_only_app_is_published_over_https_and_gets_a_certificate(install):
     (install.app_dir / '.env').write_text('W9_URL=\nW9_HTTPS_PORT=8443\n')
-    (install.app_dir / 'variables.json').write_text(json.dumps({'access': {'defaultScheme': 'https'}}))
 
     _install(install, payload=_payload(proxy_enabled=True), tracked_app_id=APP_ID, endpointId=42)
 
     assert install.proxy.created[0]['forward_scheme'] == 'https'
     assert install.proxy.created[0]['forward_port'] == '8443'
-    # defaultScheme=https 时自动签发证书
     assert install.proxy.provisioned == [(11, ['wp.example.com'])]
 
 
@@ -446,31 +471,64 @@ def test_the_local_endpoint_is_used_when_none_is_given(install):
 # ── URL rewriting ─────────────────────────────────────────────────────────
 
 
-def test_wordpress_push_receives_materialized_runtime_without_legacy_env(install, monkeypatch):
+def test_wordpress_push_receives_declared_runtime(install, monkeypatch):
     app_dir = install.library / 'wordpress'
     app_dir.mkdir()
     (app_dir / '.env').write_text('WORDPRESS_DB_PASSWORD=template-default\n')
     (app_dir / 'docker-compose.yml').write_text('services: {}\n')
+    (app_dir / 'variables.json').write_text(json.dumps({'name': 'wordpress', 'services': {
+        'wordpress': {'ports': [{'port': 80, 'endpoints': [{'roles': ['admin'], 'path': '/wp-admin'}]}]},
+    }}))
     render = {
         'services': {
-            'wordpress': {'container_name': 'wptest', 'environment': {'WP_HOME': 'wp.example.com', 'WORDPRESS_DB_PASSWORD': 'generated'}},
-            'mysql': {'environment': {'MYSQL_PASSWORD': 'generated'}},
+            'wordpress': {'container_name': 'wordpress-wptest', 'env_file': '.env'},
+            'mysql': {'container_name': 'wordpress-wptest-mysql', 'environment': {'MYSQL_PASSWORD': 'generated'}},
         },
     }
-    monkeypatch.setattr(app_module, 'prepare_service_package', lambda *args: render)
+    def prepare(*args, runtime):
+        runtime.update(
+            template_path=app_dir,
+            variables=json.loads((app_dir / 'variables.json').read_text()),
+            environment={'WP_HOME': 'http://wp.example.com', 'WORDPRESS_DB_PASSWORD': 'generated'},
+            routes=[('wordpress', ['wp.example.com'], 'wordpress-wptest', 80)],
+            route_schemes={('wordpress-wptest', 80): 'http'},
+            tls_routes=set(),
+            service_access={'service': 'wordpress', 'forward_host': 'wordpress-wptest', 'container_port': 80,
+                            'protocol': 'tcp', 'base_url': 'http://wp.example.com',
+                            'endpoints': [{'roles': ['admin'], 'path': '/wp-admin'}]},
+        )
+        return render
+
+    monkeypatch.setattr(app_module, 'prepare_service_package', prepare)
+    monkeypatch.setattr(install.portainer, 'get_containers', lambda endpoint: [], raising=False)
 
     def push(path, url):
         directory = Path(path)
         environment = dotenv_values(directory / '.env')
-        compose = yaml.safe_load((directory / 'docker-compose.yml').read_text())
-        assert environment == {'WP_HOME': 'wp.example.com', 'WORDPRESS_DB_PASSWORD': 'generated'}
+        compose_text = (directory / 'docker-compose.yml').read_text()
+        compose = yaml.safe_load(compose_text)
+        assert '\n\n  mysql:\n' in compose_text
+        assert environment['WP_HOME'] == 'http://wp.example.com'
+        assert not {'W9_ID', 'W9_APP_NAME', 'W9_DIST', 'W9_VERSION'} & environment.keys()
+        assert environment['WORDPRESS_DB_PASSWORD'] == 'generated'
+        assert 'WORDPRESS_CONFIG_EXTRA' not in environment
         assert compose['services']['wordpress']['env_file'] == '.env'
+        assert compose['services']['wordpress']['container_name'].startswith('wordpress-')
         assert compose['services']['mysql']['environment']['MYSQL_PASSWORD'] == 'generated'
+        metadata = json.loads((directory / '.websoft9' / 'compose-metadata.json').read_text())
+        assert metadata['app_name'] == 'wordpress'
+        assert metadata['service_access']['base_url'] == 'http://wp.example.com'
+        assert metadata['service_access']['forward_host'] == compose['services']['wordpress']['container_name']
+        assert {key: metadata['service_access'][key] for key in ('service', 'container_port', 'protocol')} == {
+            'service': 'wordpress', 'container_port': 80, 'protocol': 'tcp',
+        }
+        assert metadata['service_access']['endpoints'] == [{'roles': ['admin'], 'path': '/wp-admin'}]
+        assert 'generated' not in json.dumps(metadata)
         install.state.pushed.append((path, url))
 
     install.manager._init_local_repo_and_push_to_remote = push
     _install(install, payload=_payload(app_name='wordpress', app_id='wptest', proxy_enabled=True),
-             tracked_app_id='wptest', endpointId=42)
+             tracked_app_id='wordpress-wptest', endpointId=42)
 
     assert len(install.state.pushed) == 1
     assert install.state.secrets == []
@@ -501,10 +559,9 @@ def test_a_hostname_is_used_as_is_for_the_root_url(install):
     assert "W9_URL='wp.example.com'" in captured['env']
 
 
-def test_the_schema_rejects_a_web_app_without_domains_before_installing():
-    # appInstall 的校验会先拒绝空 domain_names,安装流程里的同名检查是第二道防线
+def test_the_schema_rejects_proxy_without_domains_before_installing():
     with pytest.raises(CustomException) as error:
-        _payload(domain_names=[])
+        _payload(proxy_enabled=True, domain_names=[])
 
     assert "cannot be empty" in error.value.details
 

@@ -8,6 +8,7 @@ from src.core.exception import CustomException
 class ProxyHost(BaseModel):
     proxy_id: int
     domain_names: List[str]
+    enabled: bool = True
     certificate_id: int | None = None
     certificate_name: str | None = None
     ssl_forced: bool = False

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Iterator, cast
 
 from src.core.logger import logger, set_tracking_context
+from src.services.port_claims import expand_port_claim
 
 MAX_SUB_LOGS = 30
 
@@ -199,14 +200,16 @@ class InstallStateStore:
             """
         )
 
-    def _normalize_ports(self, reserved_ports: Any) -> list[int]:
-        normalized: list[int] = []
+    def _normalize_ports(self, reserved_ports: Any) -> list[int | str]:
+        legacy: set[int] = set()
+        qualified: set[str] = set()
         for value in reserved_ports or []:
-            try:
-                normalized.append(int(value))
-            except (TypeError, ValueError):
-                continue
-        return sorted(set(normalized))
+            for port, protocol in expand_port_claim(value):
+                if "/" in str(value):
+                    qualified.add(f"{port}/{protocol}")
+                else:
+                    legacy.add(port)
+        return [*sorted(legacy), *sorted(qualified)]
 
     def _serialize_log_payload(self, log: Any) -> tuple[str, str | None, str]:
         level = "info"

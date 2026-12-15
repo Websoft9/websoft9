@@ -30,4 +30,6 @@ class SystemTaskScheduleRequest(BaseModel):
 class ImagePrewarmRequest(BaseModel):
     app_name: str = Field(min_length=1, max_length=128, pattern=r"^[a-z0-9][a-z0-9-]*$")
     version: str = Field(min_length=1, max_length=128)
+    dist: str = Field(default="community", pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+    origin: Literal["official", "local"] = "official"
     refresh: bool = False

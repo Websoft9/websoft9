@@ -157,6 +157,17 @@ def wiring(monkeypatch):
 # ── remove_app ─────────────────────────────────────────────────────────────
 
 
+@pytest.mark.parametrize('scheme, role, expected', [
+    ('amqp', 'messaging', False), ('kafka', 'broker', False), ('mysql', 'tcp', True), ('tcp', 'db', True),
+])
+def test_database_capability_does_not_treat_every_non_http_endpoint_as_a_database(scheme, role, expected):
+    template = {'name': 'sample', 'services': {'sample': {'ports': [
+        {'endpoints': [{'scheme': 'http', 'roles': ['admin']}]},
+        {'endpoints': [{'scheme': scheme, 'roles': [role]}]},
+    ]}}}
+    assert AppManger._app_is_database(template) is expected
+
+
 def test_remove_app_rejects_unknown_stack(wiring):
     wiring.portainer.stack_exists = False
 
@@ -533,7 +544,6 @@ def test_create_proxy_rejects_an_app_without_a_forward_port(wiring):
 
 def test_create_proxy_uses_the_http_port_and_advanced_config(wiring):
     wiring.manager.get_app_by_id = _proxy_app({'W9_HTTP_PORT': '8080'}, wiring)
-    wiring.manager._read_default_scheme_from_repo = lambda app_id, http_port=None, https_port=None: 'http'
     wiring.gitea.advanced_config = 'proxy_set_header X-Test 1;'
 
     result = wiring.manager.create_proxy_by_app('wordpress_abc', ['wordpress.example.com'], endpointId=21, ssl_forced=True)
@@ -550,8 +560,6 @@ def test_create_proxy_uses_the_http_port_and_advanced_config(wiring):
 
 def test_create_proxy_falls_back_to_the_https_port(wiring):
     wiring.manager.get_app_by_id = _proxy_app({'W9_HTTPS_PORT': '8443'}, wiring)
-    wiring.manager._read_default_scheme_from_repo = lambda app_id, http_port=None, https_port=None: 'https'
-
     wiring.manager.create_proxy_by_app('wordpress_abc', ['wordpress.example.com'], endpointId=21)
 
     created = wiring.proxy.created[0]
@@ -560,8 +568,7 @@ def test_create_proxy_falls_back_to_the_https_port(wiring):
 
 
 def test_create_proxy_provisions_https_for_a_tls_app_without_a_certificate(wiring):
-    wiring.manager.get_app_by_id = _proxy_app({'W9_HTTP_PORT': '8080'}, wiring)
-    wiring.manager._read_default_scheme_from_repo = lambda app_id, http_port=None, https_port=None: 'https'
+    wiring.manager.get_app_by_id = _proxy_app({'W9_HTTPS_PORT': '8443'}, wiring)
 
     result = wiring.manager.create_proxy_by_app('wordpress_abc', ['wordpress.example.com'], endpointId=21)
 
@@ -570,8 +577,7 @@ def test_create_proxy_provisions_https_for_a_tls_app_without_a_certificate(wirin
 
 
 def test_create_proxy_keeps_the_proxy_when_https_provisioning_fails(wiring):
-    wiring.manager.get_app_by_id = _proxy_app({'W9_HTTP_PORT': '8080'}, wiring)
-    wiring.manager._read_default_scheme_from_repo = lambda app_id, http_port=None, https_port=None: 'https'
+    wiring.manager.get_app_by_id = _proxy_app({'W9_HTTPS_PORT': '8443'}, wiring)
     wiring.proxy.provision_error = RuntimeError('acme unreachable')
 
     result = wiring.manager.create_proxy_by_app('wordpress_abc', ['wordpress.example.com'], endpointId=21)
@@ -581,8 +587,7 @@ def test_create_proxy_keeps_the_proxy_when_https_provisioning_fails(wiring):
 
 
 def test_create_proxy_forces_ssl_when_a_certificate_is_supplied_for_a_tls_app(wiring):
-    wiring.manager.get_app_by_id = _proxy_app({'W9_HTTP_PORT': '8080'}, wiring)
-    wiring.manager._read_default_scheme_from_repo = lambda app_id, http_port=None, https_port=None: 'https'
+    wiring.manager.get_app_by_id = _proxy_app({'W9_HTTPS_PORT': '8443'}, wiring)
 
     wiring.manager.create_proxy_by_app('wordpress_abc', ['wordpress.example.com'], endpointId=21, certificate_id=9)
 
@@ -592,8 +597,6 @@ def test_create_proxy_forces_ssl_when_a_certificate_is_supplied_for_a_tls_app(wi
 
 def test_create_proxy_rejects_without_a_forward_port(wiring):
     wiring.manager.get_app_by_id = _proxy_app({'W9_HTTP_PORT': ''}, wiring)
-    wiring.manager._read_default_scheme_from_repo = lambda app_id, http_port=None, https_port=None: 'http'
-
     with pytest.raises(CustomException):
         wiring.manager.create_proxy_by_app('wordpress_abc', ['wordpress.example.com'], endpointId=21)
 

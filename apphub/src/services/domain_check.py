@@ -18,6 +18,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Iterable
 
+from src.core.exception import CustomException
 from src.core.logger import logger
 
 # Short-lived caches: hostnames change while the dialog is open, so entries must expire quickly.
@@ -25,6 +26,8 @@ _POSITIVE_TTL = 45.0
 _NEGATIVE_TTL = 15.0
 _CACHE: dict[str, tuple[float, list[str]]] = {}
 _CACHE_LOCK = threading.Lock()
+_INSTALL_DOMAIN_LOCK = threading.RLock()
+_INSTALL_DOMAINS: dict[str, tuple[object, str]] = {}
 
 _QUERY_TIMEOUT = 2.5
 _WILDCARD_PROBE_LABEL = 'w9-probe'
@@ -207,25 +210,54 @@ def resolve_expected(expected_host: str | None, fresh: bool = False) -> Expected
     )
 
 
-def occupied_hosts(exclude_app: str | None = None) -> dict[str, str]:
-    """Hostnames already bound to a proxy host, mapped to a human readable owner."""
+def occupied_hosts(exclude_app: str | None = None, exclude_proxy_id: int | None = None) -> dict[str, str]:
+    """Hostnames reserved or bound to a proxy host, mapped to their owner."""
+    with _INSTALL_DOMAIN_LOCK:
+        occupied = {host: owner for host, (_, owner) in _INSTALL_DOMAINS.items()}
+
     try:
         from src.services.proxy_manager import ProxyManager
 
         proxy_hosts = ProxyManager().get_proxy_hosts() or []
     except Exception as exc:  # pragma: no cover - depends on external service
         logger.warning('proxy host list unavailable for domain reuse check: %s', exc)
-        return {}
+        proxy_hosts = []
 
-    occupied: dict[str, str] = {}
+    with _INSTALL_DOMAIN_LOCK:
+        occupied.update({host: owner for host, (_, owner) in _INSTALL_DOMAINS.items()})
     for proxy_host in proxy_hosts:
-        owner = str(proxy_host.get('app_id') or proxy_host.get('proxy_id') or '')
+        proxy_id = proxy_host.get('proxy_id') or proxy_host.get('id')
+        if exclude_proxy_id is not None and str(proxy_id) == str(exclude_proxy_id):
+            continue
+        owner = str(proxy_host.get('app_id') or proxy_id or '')
         if exclude_app and owner and owner == exclude_app:
             continue
         for domain in proxy_host.get('domain_names') or []:
             if isinstance(domain, str) and domain.strip():
                 occupied[normalize_domain(domain)] = owner
     return occupied
+
+
+def reserve_install_domains(domains: Iterable[str], owner: str) -> object | None:
+    hosts = list(dict.fromkeys(normalize_domain(domain) for domain in domains if domain.strip()))
+    if not hosts:
+        return None
+    token = object()
+    with _INSTALL_DOMAIN_LOCK:
+        occupied = occupied_hosts()
+        conflicts = [host for host in hosts if host in occupied]
+        if conflicts:
+            raise CustomException(409, 'Domain Already In Use', ', '.join(conflicts))
+        _INSTALL_DOMAINS.update({host: (token, owner) for host in hosts})
+    return token
+
+
+def release_install_domains(token: object | None) -> None:
+    if token is None:
+        return
+    with _INSTALL_DOMAIN_LOCK:
+        for host in [name for name, (holder, _) in _INSTALL_DOMAINS.items() if holder is token]:
+            del _INSTALL_DOMAINS[host]
 
 
 def check_domain(
@@ -277,9 +309,11 @@ def check_domains(
     expected_host: str | None,
     exclude_app: str | None = None,
     fresh: bool = False,
+    exclude_proxy_id: int | None = None,
+    availability_only: bool = False,
 ) -> tuple[Expected, list[tuple[str, str, Resolved, str | None]]]:
-    expected = resolve_expected(expected_host, fresh=fresh)
-    occupied = occupied_hosts(exclude_app=exclude_app)
+    expected = Expected() if availability_only else resolve_expected(expected_host, fresh=fresh)
+    occupied = occupied_hosts(exclude_app=exclude_app, exclude_proxy_id=exclude_proxy_id)
     results: list[tuple[str, str, Resolved, str | None]] = []
     seen: set[str] = set()
     for raw in domains:
@@ -289,6 +323,9 @@ def check_domains(
         if domain in seen:
             continue
         seen.add(domain)
-        status, records, message = check_domain(domain, expected, occupied, fresh=fresh)
+        if availability_only:
+            status, records, message = ('conflict' if domain in occupied else 'skipped'), Resolved(), occupied.get(domain)
+        else:
+            status, records, message = check_domain(domain, expected, occupied, fresh=fresh)
         results.append((domain, status, records, message))
     return expected, results

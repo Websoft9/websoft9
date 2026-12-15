@@ -1,5 +1,5 @@
 import re
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from pydantic import BaseModel, Field, ValidationInfo, field_validator
 
@@ -13,8 +13,8 @@ class Edition(BaseModel):
     @field_validator('dist')
     @classmethod
     def validate_dist(cls, v):
-        if v != 'community':
-            raise CustomException(400, "Invalid Request", "'dist' must be 'community'.")
+        if not v or not v.isascii() or not v[0].isalnum() or not all(char.isalnum() or char in "._-" for char in v):
+            raise CustomException(400, "Invalid Request", "Invalid distribution identifier.")
         return v
 
     @field_validator('version')
@@ -23,6 +23,13 @@ class Edition(BaseModel):
         if not v.strip():
             raise CustomException(400, "Invalid Request", "'version' cannot be empty.")
         return v
+
+
+class InstallPortGroup(BaseModel):
+    id: str
+    mapped_port: int | None = Field(None, ge=1, le=65535)
+    domains: list[str] = Field(default_factory=list)
+    primary_domain: str | None = None
 
 
 class appInstall(BaseModel):
@@ -53,6 +60,9 @@ class appInstall(BaseModel):
         None, description="The settings for the app", json_schema_extra={"example": {"W9_HTTP_PORT_SET": "9001"}}
     )
     profile: Optional[str] = Field(None, description="Optional locally published installation profile")
+    port_groups: list[InstallPortGroup] | None = None
+    direct_host: str | None = Field(None, max_length=253)
+    package_revision: str | None = Field(None, pattern=r"^[0-9a-f]{64}$")
 
     @field_validator('app_name')
     @classmethod
@@ -90,7 +100,7 @@ class appInstall(BaseModel):
             if not item.strip():
                 raise CustomException(400, "Invalid Request", "domain_names' cannot be empty string.")
 
-        if not v:
+        if not v and info.data.get('proxy_enabled'):
             raise CustomException(400, "Invalid Request", "domain_names' cannot be empty.")
 
         values = info.data or {}
@@ -107,6 +117,7 @@ class appInstall(BaseModel):
 
 class ExternalDatabaseConnectionTestRequest(BaseModel):
     app_name: str = Field(..., min_length=1)
+    app_origin: Literal["local"] | None = None
     app_version: str = Field(..., min_length=1)
     profile: str = Field(..., min_length=1)
     host: str = Field(..., min_length=1)

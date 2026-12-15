@@ -1,12 +1,14 @@
-import { Alert, Box, Button, CircularProgress, IconButton, Snackbar, Switch, Typography } from '@mui/material'
-import { Info, KeyRound } from 'lucide-react'
+import { Alert, Box, Button, CircularProgress, IconButton, Menu, MenuItem, Portal, Radio, Switch, Typography } from '@mui/material'
+import { Check, EllipsisVertical, House, Info, KeyRound, Plug, PlugZap, ShieldCheck, ShieldOff, Undo2, X } from 'lucide-react'
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { SurfaceDialog } from '../../shared/design-system/standard-surfaces'
+import { SurfaceDialog, SurfaceFeedbackToast } from '../../shared/design-system/standard-surfaces'
 import { getSurfacePalette } from '../../shared/design-system/surface-theme'
 import { useConnectionUnavailable } from '../../shared/connection/connection-provider'
 import { isPlatformUnavailableError } from '../../shared/lib/api-error'
+import { checkDomains, domainRecommendationBase, domainRecommendationCandidates, firstAvailableDomain, type DomainCheckResult } from '../app-store/domain-check'
+import { DomainCheckIndicator } from '../app-store/domain-check-indicator'
 import { useMyAppAccess } from './use-my-app-access'
 import { formatDatabaseEndpoint, resolveEndpointFromCandidates } from './database-endpoint'
 import { MyAppCredentials } from './my-app-credentials'
@@ -21,6 +23,9 @@ type ContentScopeRect = {
 
 type MyAppAccessPanelProps = {
     appId: string
+    appName?: string | null
+    showAccessTables?: boolean
+    databaseOnly?: boolean
     env?: Record<string, string>
     isComposeApp: boolean
     onUpdated: () => Promise<void> | void
@@ -177,17 +182,28 @@ function formatAccountLabel(key: string, t: (key: string) => string) {
 
 async function copyTextWithFallback(value: string) {
     if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(value)
-        return
+        const written = await navigator.clipboard.writeText(value).then(() => true, () => false)
+        if (written) return
     }
+    const activeElement = document.activeElement
+    const container = activeElement?.closest('.MuiMenu-paper, [role="dialog"]') ?? document.body
     const input = document.createElement('textarea')
     input.value = value
+    input.readOnly = true
     input.style.position = 'fixed'
+    input.style.inset = '0 auto auto 0'
     input.style.opacity = '0'
-    document.body.appendChild(input)
-    input.select()
-    document.execCommand('copy')
-    document.body.removeChild(input)
+    input.style.pointerEvents = 'none'
+    container.appendChild(input)
+    try {
+        input.focus({ preventScroll: true })
+        input.select()
+        if (document.activeElement !== input || input.selectionStart !== 0 || input.selectionEnd !== value.length ||
+            !document.execCommand('copy')) throw new Error('Copy failed')
+    } finally {
+        input.remove()
+        if (activeElement instanceof HTMLElement) activeElement.focus({ preventScroll: true })
+    }
 }
 
 async function parseJsonError(response: Response, fallbackMessage: string) {
@@ -219,10 +235,14 @@ function getConnectionTitle(t: (key: string, options?: Record<string, unknown>) 
     return t('myAppsDetailPage.accessPanel.serviceConnectionTitle')
 }
 
-export function MyAppAccessPanel({ appId, env, isComposeApp, onUpdated, scopeRect, isDarkMode = false }: MyAppAccessPanelProps) {
+export function MyAppAccessPanel({ appId, appName, showAccessTables = false, databaseOnly = false, env, isComposeApp, onUpdated, scopeRect, isDarkMode = false }: MyAppAccessPanelProps) {
     const { t, i18n } = useTranslation('shell')
     const isConnectionUnavailable = useConnectionUnavailable()
     const palette = getSurfacePalette(isDarkMode)
+    const accessDialogHintSx = {
+        display: 'flex', alignItems: 'flex-start', gap: 0.75,
+    } as const
+    const accessDialogHintTextSx = { fontSize: 13, lineHeight: 1.55, color: palette.subtleText, overflowWrap: 'anywhere' } as const
     const [selectedProxyId, setSelectedProxyId] = useState<number | null>(null)
     const [selectedDomainName, setSelectedDomainName] = useState<string | null>(null)
     const [selectedCandidateKey, setSelectedCandidateKey] = useState('')
@@ -237,9 +257,15 @@ export function MyAppAccessPanel({ appId, env, isComposeApp, onUpdated, scopeRec
     const [isCustomCertNameAuto, setIsCustomCertNameAuto] = useState(true)
     const [isBindDialogOpen, setIsBindDialogOpen] = useState(false)
     const [bindDialogProxyId, setBindDialogProxyId] = useState<number | null>(null)
+    const [entryMenu, setEntryMenu] = useState<{ anchor: HTMLElement; address: string; url?: string; directUrl?: string | null } | null>(null)
+    const [bindDialogTarget, setBindDialogTarget] = useState<{ service: string; container_port: number; updatesEnvironment?: boolean } | null>(null)
     const [bindDialogDomains, setBindDialogDomains] = useState<string[]>([])
     const [bindDialogInitialDomainCount, setBindDialogInitialDomainCount] = useState(0)
-    const [bindDialogDomainInput, setBindDialogDomainInput] = useState('')
+    const [bindDialogDomainDraft, setBindDialogDomainInput] = useState<string>()
+    const [bindRecommendation, setBindRecommendation] = useState<{ key: string; host: string | null } | null>(null)
+    const [bindWildcardDomain, setBindWildcardDomain] = useState('')
+    const [bindDomainChecks, setBindDomainChecks] = useState<{ key: string; results: DomainCheckResult } | null>(null)
+    const [bindCheckRefresh, setBindCheckRefresh] = useState(0)
     const [bindDialogCertId, setBindDialogCertId] = useState<number | null>(null)
     const [bindDialogCertAction, setBindDialogCertAction] = useState<'letsencrypt' | 'upload' | 'existing'>('letsencrypt')
     const [bindDialogDomainInputError, setBindDialogDomainInputError] = useState<string | null>(null)
@@ -248,17 +274,190 @@ export function MyAppAccessPanel({ appId, env, isComposeApp, onUpdated, scopeRec
     const [isBindDialogSubmitting, setIsBindDialogSubmitting] = useState(false)
     const [isDeleting, setIsDeleting] = useState(false)
     const [isRootUrlSubmitting, setIsRootUrlSubmitting] = useState(false)
+    const [pendingRootDomain, setPendingRootDomain] = useState<string | null>(null)
+    const [rootUrlDialogError, setRootUrlDialogError] = useState<string | null>(null)
     const [submittingRootDomain, setSubmittingRootDomain] = useState<string | null>(null)
     const [feedback, setFeedback] = useState<AccessFeedback | null>(null)
     const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
+    const [deleteFallbackChoice, setDeleteFallback] = useState<'internal' | 'publish' | null>(null)
+    const [deleteReplacementDomain, setDeleteReplacementDomain] = useState<string | null>(null)
+    const [deleteDialogError, setDeleteDialogError] = useState<string | null>(null)
+    const [showCredentialsDialog, setShowCredentialsDialog] = useState(false)
     const [visibleCredKeys, setVisibleCredKeys] = useState<Set<string>>(new Set())
     const customCertKeyFileRef = useRef<HTMLInputElement | null>(null)
     const customCertPemFileRef = useRef<HTMLInputElement | null>(null)
     const customCertIntermediateFileRef = useRef<HTMLInputElement | null>(null)
     const { data, error, isLoading, refetch } = useMyAppAccess(appId)
     const proxyHosts = data?.proxy_hosts ?? []
-    const currentProxyHost = proxyHosts.find((host) => host.proxy_id === selectedProxyId) ?? proxyHosts[0] ?? null
+    const serviceGroups = data?.service_groups ?? []
+    const rootUrlGroup = (domain: string) => serviceGroups.find(group =>
+        (group.can_set_primary_domain || (group.service === 'wordpress' && group.container_port === 80)) &&
+        group.bindings.some(binding => binding.enabled !== false && binding.domain_names.includes(domain)))
+    const pendingRootGroup = pendingRootDomain ? rootUrlGroup(pendingRootDomain) : undefined
+    const showRootImpact = !pendingRootGroup?.can_set_primary_domain || pendingRootGroup.domain_updates_environment
+    const recommendationGroups = serviceGroups.filter(group => group.container_port != null).map(group => {
+        const id = `${group.service}:${group.container_port}/${group.protocol}`
+        return { id, usage: group.usage?.trim() || group.roles[0] || id }
+    })
+    const bindTargetId = bindDialogTarget && `${bindDialogTarget.service}:${bindDialogTarget.container_port}/tcp`
+    const bindName = domainRecommendationBase(appName || appId,
+        recommendationGroups.find(group => group.id === bindTargetId), recommendationGroups)
+    const bindDomainSuffix = bindWildcardDomain ? `.${bindWildcardDomain}` : ''
+    const occupiedBindDomains = new Set([...proxyHosts, ...serviceGroups.flatMap(group => group.bindings)]
+        .filter(binding => binding.proxy_id !== bindDialogProxyId)
+        .flatMap(binding => binding.domain_names.map(domain => domain.toLowerCase())))
+    const recommendationKey = bindDomainSuffix && bindDialogProxyId === null
+        ? domainRecommendationCandidates(bindName, bindDomainSuffix, occupiedBindDomains).join(',') : ''
+    const recommendedBindDomain = bindRecommendation?.key === recommendationKey ? bindRecommendation.host : null
+    const bindDialogDomainInput = bindDialogDomainDraft ?? recommendedBindDomain ?? ''
+    useEffect(() => {
+        if (!isBindDialogOpen || !recommendationKey) return
+        let cancelled = false
+        void firstAvailableDomain(recommendationKey.split(',')).catch(() => null).then(host => {
+            if (!cancelled) setBindRecommendation({ key: recommendationKey, host })
+        })
+        return () => { cancelled = true }
+    }, [isBindDialogOpen, recommendationKey])
+    const bindDomainHasSuffix = Boolean(bindDomainSuffix) && bindDialogDomainInput.toLowerCase().endsWith(bindDomainSuffix.toLowerCase())
+    const bindCheckKey = [...new Set([...bindDialogDomains, bindDialogDomainInput]
+        .map(domain => domain.trim().toLowerCase()).filter(isDomainBindingValue))].join(',')
+    const renderBindDomainStatus = (value: string, inline = false) => {
+        const domain = value.trim().toLowerCase()
+        if (!domain) return null
+        const status = !isDomainBindingValue(domain) ? 'invalid' : occupiedBindDomains.has(domain) ? 'conflict'
+            : bindDomainChecks?.key === bindCheckKey ? bindDomainChecks.results[domain]?.status ?? 'skipped' : 'checking'
+        return <DomainCheckIndicator status={status} inline={inline} onCheck={() => {
+            if (!isDomainBindingValue(domain)) return
+            setBindDomainChecks(null)
+            setBindCheckRefresh(count => count + 1)
+        }} />
+    }
+    useEffect(() => {
+        if (!isBindDialogOpen || !bindCheckKey) return
+        let cancelled = false
+        const timeout = window.setTimeout(() => {
+            void checkDomains(bindCheckKey.split(','), window.location.hostname, { excludeProxyId: bindDialogProxyId, fresh: bindCheckRefresh > 0 })
+                .catch((): DomainCheckResult => ({})).then(results => {
+                    if (!cancelled) setBindDomainChecks({ key: bindCheckKey, results })
+                })
+        }, 300)
+        return () => { cancelled = true; window.clearTimeout(timeout) }
+    }, [bindDialogProxyId, bindCheckKey, bindCheckRefresh, isBindDialogOpen])
+    const currentProxyHost = selectedProxyId === null ? (proxyHosts[0] ?? null) : (
+        proxyHosts.find(host => host.proxy_id === selectedProxyId)
+        ?? serviceGroups.flatMap(group => group.bindings).find(host => host.proxy_id === selectedProxyId)
+        ?? null
+    )
     const currentProfile = data?.profile
+    useEffect(() => {
+        if (!isBindDialogOpen || bindDialogProxyId !== null) return
+        const controller = new AbortController()
+        void fetch('/api/settings/domain', { credentials: 'include', signal: controller.signal })
+            .then(response => response.ok ? response.json() : null)
+            .then(settings => {
+                if (!controller.signal.aborted) setBindWildcardDomain(settings?.wildcard_domain?.trim().replace(/^\*?\./, '') ?? '')
+            })
+            .catch(() => {
+                if (!controller.signal.aborted) setBindWildcardDomain('')
+            })
+        return () => controller.abort()
+    }, [isBindDialogOpen, bindDialogProxyId, appId])
+    const canOpenCredentials = Boolean(data?.credentials?.length || data?.cli_commands?.length)
+    const renderCredentialsTrigger = () => <button type="button" className="myapps-access-cred-link" aria-haspopup="dialog"
+        aria-label={t('myAppsDetailPage.accessPanel.openCredentials')} title={t('myAppsDetailPage.accessPanel.openCredentials')}
+        onClick={() => setShowCredentialsDialog(true)}>{t('myAppsDetailPage.accessPanel.viewCredentials')}</button>
+    const initialCredentials = data?.credentials?.filter(credential => credential.kind === 'initial') ?? []
+    const loginCredentials = data?.credentials?.filter(credential => credential.kind !== 'initial') ?? []
+    const hasRoleCredentials = (role: string) => (data?.credentials ?? []).some(
+        credential => !credential.roles?.length || credential.roles.includes(role))
+    const credentialNote = (items: Array<{ note?: string | null }>) => {
+        const notes = [...new Set(items.map(item => item.note).filter((note): note is string => Boolean(note)))]
+        return notes.length ? notes.join(' ') : null
+    }
+    const deletingGroup = showAccessTables && showDeleteConfirm && selectedDomainName === null
+        ? serviceGroups.find(group => group.bindings.some(host => host.proxy_id === currentProxyHost?.proxy_id))
+        : undefined
+    const isWordPressWeb = deletingGroup?.service === 'wordpress' && deletingGroup.container_port === 80
+    const replacementBinding = deletingGroup?.bindings.find(binding => binding.proxy_id !== currentProxyHost?.proxy_id
+        && binding.enabled !== false && binding.domain_names.length > 0)
+    const replacementDirectUrl = deletingGroup?.entries.find(entry => entry.direct_url)?.direct_url
+    const replacementUrl = replacementBinding
+        ? `${replacementBinding.certificate_id ? 'https' : 'http'}://${replacementBinding.domain_names[0]}`
+        : replacementDirectUrl && new URL(replacementDirectUrl).origin
+    const needsDeleteFallback = Boolean(deletingGroup && !replacementUrl && !deletingGroup.mapped_port && !deletingGroup.configured_port)
+    const canPublishDeleteFallback = needsDeleteFallback && Boolean(isWordPressWeb || deletingGroup?.domain_scheme)
+    const deleteFallback = deleteFallbackChoice ?? (canPublishDeleteFallback ? 'publish' : null)
+    const deletingRootBinding = Boolean(deletingGroup?.primary_domain
+        && (isWordPressWeb || deletingGroup.can_set_primary_domain || deletingGroup.domain_updates_environment)
+        && currentProxyHost?.domain_names.includes(deletingGroup.primary_domain))
+    const replacementOptions = deletingRootBinding ? (deletingGroup?.bindings ?? []).flatMap(binding =>
+        binding.proxy_id === currentProxyHost?.proxy_id || binding.enabled === false ? [] : binding.domain_names.map(domain => ({
+            domain, url: `${binding.certificate_id ? 'https' : 'http'}://${domain}`,
+        }))) : []
+    const selectedReplacementDomain = deleteReplacementDomain ?? replacementOptions[0]?.domain
+    const deleteImpact = deletingRootBinding && replacementUrl && replacementOptions.length === 1
+        ? t('myAppsDetailPage.accessPanel.deleteRootUrlReplacement', { url: replacementOptions[0]?.url ?? replacementUrl })
+        : null
+    const deleteChoiceGroupSx = { mt: 1.75, border: 0, p: 0, mx: 0, minWidth: 0 } as const
+    const deleteChoiceTitleSx = { ...accessDialogHintTextSx, p: 0, mb: 0.5 } as const
+    const deleteChoiceLabelSx = { ...accessDialogHintTextSx, minWidth: 0, lineHeight: '24px', color: palette.text } as const
+    const deleteChoiceRowSx = (selected: boolean) => ({
+        display: 'flex', alignItems: 'flex-start', gap: 1, px: 1.25, py: 0.75,
+        cursor: isDeleting ? 'default' : 'pointer',
+        borderLeft: `3px solid ${selected ? palette.accent : 'transparent'}`,
+        borderBottom: `1px solid ${palette.divider}`,
+        '&:first-of-type': { borderTop: `1px solid ${palette.divider}` },
+        backgroundColor: selected ? palette.accentSoft : 'transparent',
+        ...(!isDeleting && { '&:hover': { backgroundColor: selected ? palette.accentSoft : palette.panelHover } }),
+    })
+    const deleteChoiceRadioSx = { p: 0.25, flexShrink: 0, color: palette.subtleText } as const
+    const deleteRebuildHint = deletingRootBinding && !isWordPressWeb && deletingGroup?.domain_updates_environment && replacementOptions.length > 0
+        ? t('myAppsDetailPage.accessPanel.deleteRootUrlManualRebuild')
+        : null
+    const serviceGroupRows = (() => {
+        const order: string[] = []
+        const grouped = new Map<string, typeof serviceGroups>()
+        serviceGroups.forEach(group => {
+            if (!grouped.has(group.service)) {
+                grouped.set(group.service, [])
+                order.push(group.service)
+            }
+            grouped.get(group.service)!.push(group)
+        })
+        return order.map(service => grouped.get(service)!)
+    })()
+    const [portDraft, setPortDraft] = useState<Record<string, string | null>>({})
+    const [portEditor, setPortEditor] = useState<{ key: string; value: string } | null>(null)
+    const editablePorts = serviceGroups.filter(group => group.container_port != null)
+    const portKey = (group: typeof serviceGroups[number]) => `${group.service}:${group.container_port}/${group.protocol}`
+    const originalPort = (group: typeof serviceGroups[number]) => {
+        const port = group.configured_port ?? group.mapped_port
+        return port == null ? null : String(port)
+    }
+    const displayedPort = (group: typeof serviceGroups[number]) => Object.hasOwn(portDraft, portKey(group)) ? portDraft[portKey(group)] : originalPort(group)
+    const portChangeCount = editablePorts.filter(group => displayedPort(group) !== originalPort(group)).length
+    const draftPorts = editablePorts.flatMap(group => {
+        const port = displayedPort(group)
+        return port === null ? [] : [`${Number(port)}/${group.protocol}`]
+    })
+    const isValidPort = (port: string) => /^\d{1,5}$/.test(port) && Number(port) >= 1 && Number(port) <= 65535
+    const duplicatePortDraft = new Set(draftPorts).size !== draftPorts.length
+    const savePortDraft = (key: string, value: string) => {
+        if (!isValidPort(value)) return
+        setPortDraft(previous => ({ ...previous, [key]: String(Number(value)) }))
+        setPortEditor(null)
+    }
+    const entryGroups = serviceGroups.filter(group => databaseOnly || group.roles.length > 0)
+    const renderServiceCell = (service: string, rowCount: number) => (
+        <td className="myapps-access-service-cell" rowSpan={rowCount}>
+            {service}
+            {data?.service_purposes?.[service]?.trim() && <div className="myapps-access-entry-cell">{data.service_purposes[service]}</div>}
+        </td>
+    )
+    const showResultNetwork = entryGroups.some(group => !group.entries.length && group.internal_address)
+    const showResultEntry = entryGroups.some(group => group.entries.length > 0 || group.roles.length > 0) ||
+        (!databaseOnly && (!showResultNetwork || entryGroups.some(group => !group.internal_address)))
+    const canSaveTableBinding = Boolean(currentProfile?.enabled && currentProfile.forward_host && currentProfile.forward_port)
     const hostName = typeof window !== 'undefined' ? window.location.hostname : ''
     const configuredRootDomain = useMemo(() => normalizeConfiguredHost(env?.W9_URL), [env?.W9_URL])
     const supportsRootUrlSelection = useMemo(() => isTruthySetting(env?.W9_URL_REPLACE) && Boolean(env?.W9_URL?.trim()), [env?.W9_URL, env?.W9_URL_REPLACE])
@@ -346,7 +545,7 @@ export function MyAppAccessPanel({ appId, env, isComposeApp, onUpdated, scopeRec
             adminUrl,
             certIsLE: cert?.provider === 'letsencrypt',
         }
-    }), [currentProfile?.forward_scheme, data?.certificates, env?.W9_ADMIN_PATH, hasStandaloneAdmin, proxyHosts])
+    }), [currentProfile?.forward_scheme, data?.certificates, env?.W9_ADMIN_PATH, requireHttps, proxyHosts])
     const totalBoundDomains = useMemo(() => bindingSummaries.reduce((count, binding) => count + binding.hostDomains.length, 0), [bindingSummaries])
     const activeRootDomain = useMemo(() => {
         if (configuredRootDomain && bindingSummaries.some((binding) => binding.hostDomains.includes(configuredRootDomain))) {
@@ -374,6 +573,7 @@ export function MyAppAccessPanel({ appId, env, isComposeApp, onUpdated, scopeRec
         isRoot: activeRootDomain === domain,
     }))), [activeRootDomain, bindingSummaries])
     const serviceAccessCards = useMemo(() => {
+        if (showAccessTables) return []
         if (bindingSummaries.length > 0) {
             const cards: Array<{
                 key: string
@@ -437,7 +637,7 @@ export function MyAppAccessPanel({ appId, env, isComposeApp, onUpdated, scopeRec
             })
         }
         return cards
-    }, [activeRootDomain, backendHref, bindingSummaries, currentProfile?.forward_scheme, env?.W9_ADMIN_PATH, frontendHref, hasStandaloneAdmin, t])
+    }, [activeRootDomain, backendHref, bindingSummaries, currentProfile?.forward_scheme, env?.W9_ADMIN_PATH, frontendHref, hasStandaloneAdmin, showAccessTables, t])
     const nonWebConnections = useMemo<NonWebConnectionEntry[]>(() => {
         if (isComposeApp || serviceAccessCards.length > 0 || !env) return []
 
@@ -495,7 +695,7 @@ export function MyAppAccessPanel({ appId, env, isComposeApp, onUpdated, scopeRec
     const canSubmitBindDialog = isEditingBinding
         ? (usesChipDomainEditor ? bindDialogDomains.length > 0 : Boolean(bindDialogDomainInput.trim()))
         : Boolean(bindDialogDomainInput.trim())
-    const canSubmitBindDialogWithTarget = canSubmitBindDialog && (!showComposeTargetSelector || Boolean(selectedCandidateKey))
+    const canSubmitBindDialogWithTarget = canSubmitBindDialog && (bindDialogTarget !== null || !showComposeTargetSelector || Boolean(selectedCandidateKey))
     const defaultCustomCertName = useMemo(() => {
         if (bindDialogProxyId !== null) {
             return bindDialogDomains[0] ?? ''
@@ -504,6 +704,7 @@ export function MyAppAccessPanel({ appId, env, isComposeApp, onUpdated, scopeRec
     }, [bindDialogDomainInput, bindDialogDomains, bindDialogProxyId])
 
     useEffect(() => {
+        if (showDeleteConfirm) return
         if (proxyHosts.length === 0) {
             if (selectedProxyId !== null) setSelectedProxyId(null)
             return
@@ -511,7 +712,7 @@ export function MyAppAccessPanel({ appId, env, isComposeApp, onUpdated, scopeRec
         if (selectedProxyId === null || !proxyHosts.some((host) => host.proxy_id === selectedProxyId)) {
             setSelectedProxyId(proxyHosts[0].proxy_id)
         }
-    }, [proxyHosts, selectedProxyId])
+    }, [proxyHosts, selectedProxyId, showDeleteConfirm])
 
     useEffect(() => {
         if (!currentProfile) return
@@ -593,6 +794,7 @@ export function MyAppAccessPanel({ appId, env, isComposeApp, onUpdated, scopeRec
                 certificate_id: certificateId,
                 ssl_forced: sslForced,
                 proxy_id: effectiveProxyId,
+                ...(isBindDialogOpen && bindDialogTarget ? { service: bindDialogTarget.service, container_port: bindDialogTarget.container_port } : null),
             }),
         })
 
@@ -603,8 +805,17 @@ export function MyAppAccessPanel({ appId, env, isComposeApp, onUpdated, scopeRec
         return response.json() as Promise<{ proxy_id?: number }>
     }
 
+    function openDeleteDialog(proxyId: number) {
+        setDeleteReplacementDomain(null)
+        setSelectedProxyId(proxyId)
+        setSelectedDomainName(null)
+        setDeleteFallback(null)
+        setDeleteDialogError(null)
+        setShowDeleteConfirm(true)
+    }
+
     async function handleDelete() {
-        if (!currentProxyHost) return
+        if (!currentProxyHost || (needsDeleteFallback && !deleteFallback)) return
 
         const deleteDomain = selectedDomainName?.trim() ?? null
         const remainingDomains = currentProxyHost.domain_names
@@ -613,11 +824,17 @@ export function MyAppAccessPanel({ appId, env, isComposeApp, onUpdated, scopeRec
 
         setIsDeleting(true)
         setFeedback(null)
+        setDeleteDialogError(null)
+        let rebuildRequired = false
         try {
             if (deleteDomain && remainingDomains.length > 0) {
                 await ensureDomainBinding(remainingDomains, currentProxyHost.certificate_id ?? null, Boolean(currentProxyHost.ssl_forced && currentProxyHost.certificate_id), currentProxyHost.proxy_id)
             } else {
-                const response = await fetch(`/api/apps/${encodeURIComponent(appId)}/access/domains/${currentProxyHost.proxy_id}`, {
+                const params = new URLSearchParams()
+                if (needsDeleteFallback && deleteFallback) params.set('fallback', deleteFallback)
+                else if (selectedReplacementDomain) params.set('replacement_domain', selectedReplacementDomain)
+                const query = params.size ? `?${params}` : ''
+                const response = await fetch(`/api/apps/${encodeURIComponent(appId)}/access/domains/${currentProxyHost.proxy_id}${query}`, {
                     method: 'DELETE',
                     credentials: 'include',
                     headers: {
@@ -628,28 +845,30 @@ export function MyAppAccessPanel({ appId, env, isComposeApp, onUpdated, scopeRec
                 if (!response.ok) {
                     throw new Error(await parseJsonError(response, `Failed to delete access settings: ${response.status}`))
                 }
+                rebuildRequired = response.headers.get('X-Websoft9-Rebuild-Required') === 'true'
             }
 
-            await refetch()
-            await onUpdated()
             setShowDeleteConfirm(false)
             setSelectedDomainName(null)
-            setFeedback({ severity: 'success', message: t('myAppsDetailPage.accessPanel.deleteSuccess') })
+            setFeedback({ severity: 'success', message: t(rebuildRequired ? 'myAppsDetailPage.accessPanel.deleteDomainRebuildRequired' : 'myAppsDetailPage.accessPanel.deleteSuccess') })
+            await refetch()
+            await onUpdated()
         } catch (deleteError) {
-            setFeedback({
-                severity: 'error',
-                message: deleteError instanceof Error ? deleteError.message : t('myAppsDetailPage.accessPanel.deleteFailed'),
-            })
+            setDeleteDialogError(deleteError instanceof Error ? deleteError.message : t('myAppsDetailPage.accessPanel.deleteFailed'))
         } finally {
             setIsDeleting(false)
         }
     }
 
     async function handleRootUrlSelect(domainName: string) {
-        if (!supportsRootUrlSelection || !domainName || isRootUrlSubmitting || activeRootDomain === domainName) return
+        const serviceGroup = rootUrlGroup(domainName)
+        if (!domainName || isRootUrlSubmitting || (showAccessTables
+            ? !serviceGroup || serviceGroup.primary_domain === domainName
+            : !supportsRootUrlSelection || activeRootDomain === domainName)) return
 
         setSubmittingRootDomain(domainName)
         setIsRootUrlSubmitting(true)
+        setRootUrlDialogError(null)
         setFeedback(null)
         try {
             const response = await fetch(`/api/apps/${encodeURIComponent(appId)}/access/root-url`, {
@@ -659,7 +878,10 @@ export function MyAppAccessPanel({ appId, env, isComposeApp, onUpdated, scopeRec
                     Accept: 'application/json',
                     'Content-Type': 'application/json',
                 },
-                body: JSON.stringify({ domain_name: domainName }),
+                body: JSON.stringify({
+                    domain_name: domainName, ...(showAccessTables && serviceGroup?.can_set_primary_domain
+                        ? { service: serviceGroup.service, container_port: serviceGroup.container_port } : {})
+                }),
             })
 
             if (!response.ok) {
@@ -668,12 +890,12 @@ export function MyAppAccessPanel({ appId, env, isComposeApp, onUpdated, scopeRec
 
             await refetch()
             await onUpdated()
+            setPendingRootDomain(null)
             setFeedback({ severity: 'success', message: t('myAppsDetailPage.accessPanel.rootUrlUpdated') })
         } catch (rootUrlError) {
-            setFeedback({
-                severity: 'error',
-                message: rootUrlError instanceof Error ? rootUrlError.message : t('myAppsDetailPage.accessPanel.genericError'),
-            })
+            const message = rootUrlError instanceof Error ? rootUrlError.message : t('myAppsDetailPage.accessPanel.genericError')
+            if (pendingRootDomain) setRootUrlDialogError(message)
+            else setFeedback({ severity: 'error', message })
         } finally {
             setIsRootUrlSubmitting(false)
             setSubmittingRootDomain(null)
@@ -750,9 +972,15 @@ export function MyAppAccessPanel({ appId, env, isComposeApp, onUpdated, scopeRec
         if (bindDialogDomainInputError) setBindDialogDomainInputError(null)
     }
 
-    function openBindDialog(proxyId: number | null) {
+    function openBindDialog(proxyId: number | null, target: typeof bindDialogTarget = null) {
+        setBindDialogTarget(target)
+        setBindWildcardDomain('')
+        setBindRecommendation(null)
+        setBindDomainChecks(null)
+        setBindCheckRefresh(0)
         if (proxyId !== null) {
-            const host = proxyHosts.find((h) => h.proxy_id === proxyId)
+            const host = proxyHosts.find(h => h.proxy_id === proxyId)
+                ?? serviceGroups.flatMap(group => group.bindings).find(h => h.proxy_id === proxyId)
             if (host) {
                 const domains = host.domain_names.filter(isDomainBindingValue)
                 setBindDialogDomains(domains)
@@ -767,7 +995,7 @@ export function MyAppAccessPanel({ appId, env, isComposeApp, onUpdated, scopeRec
         } else {
             setBindDialogDomains([])
             setBindDialogInitialDomainCount(0)
-            setBindDialogDomainInput('')
+            setBindDialogDomainInput(undefined)
             setBindDialogForceHttps(requireHttps)
             setBindDialogCertId(null)
             setBindDialogProxyId(null)
@@ -886,7 +1114,15 @@ export function MyAppAccessPanel({ appId, env, isComposeApp, onUpdated, scopeRec
         setIsBindDialogSubmitting(true)
         setFeedback(null)
         try {
-            await persistProfileSelection()
+            const checked = await checkDomains(domains, window.location.hostname, { fresh: true, excludeProxyId: bindDialogProxyId })
+                .catch((): DomainCheckResult => ({}))
+            const conflict = domains.find(domain => occupiedBindDomains.has(domain.toLowerCase())
+                || checked[domain.toLowerCase()]?.status === 'conflict')
+            if (conflict) {
+                setBindDialogDomainInputError(`${conflict}: ${t('appStorePage.install.domainCheck.conflict')}`)
+                return
+            }
+            if (!bindDialogTarget) await persistProfileSelection()
 
             if (bindDialogSslEnabled && bindDialogCertAction === 'letsencrypt') {
                 const binding = await ensureDomainBinding(domains, null, false, bindDialogProxyId)
@@ -935,7 +1171,7 @@ ${customCertIntermediate.trim()}`
                 await refetch()
                 await onUpdated()
                 resetBindDialogState()
-                setFeedback({ severity: 'success', message: t('myAppsDetailPage.accessPanel.customCertUploaded') })
+                setFeedback({ severity: 'success', message: t(bindDialogTarget?.updatesEnvironment ? 'myAppsDetailPage.accessPanel.domainRebuildRequired' : 'myAppsDetailPage.accessPanel.customCertUploaded') })
             } else {
                 const certificateId = bindDialogSslEnabled ? bindDialogCertId : null
                 const sslForced = requireHttps ? true : (bindDialogSslEnabled && bindDialogCertId !== null && bindDialogForceHttps)
@@ -943,7 +1179,7 @@ ${customCertIntermediate.trim()}`
                 await refetch()
                 await onUpdated()
                 resetBindDialogState()
-                setFeedback({ severity: 'success', message: t(bindDialogProxyId !== null ? 'myAppsDetailPage.accessPanel.updateSuccess' : 'myAppsDetailPage.accessPanel.createSuccess') })
+                setFeedback({ severity: 'success', message: t(bindDialogTarget?.updatesEnvironment ? 'myAppsDetailPage.accessPanel.domainRebuildRequired' : bindDialogProxyId !== null ? 'myAppsDetailPage.accessPanel.updateSuccess' : 'myAppsDetailPage.accessPanel.createSuccess') })
             }
         } catch (err) {
             setFeedback({ severity: 'error', message: err instanceof Error ? err.message : t('myAppsDetailPage.accessPanel.genericError') })
@@ -975,7 +1211,218 @@ ${customCertIntermediate.trim()}`
                 </Alert>
             ) : null}
 
-            {showDomainAccessSection ? (
+            {showAccessTables && data ? (
+                <div className="myapps-access-tables">
+                    <section className="myapps-access-section">
+                        <div className="myapps-access-section-head">
+                            <div className="myapps-section-label-bar">
+                                <span className="myapps-section-label-indicator" />
+                                <span className="myapps-section-label-text">{t('myAppsDetailPage.accessPanel.resultTitle')}</span>
+                            </div>
+                        </div>
+                        <div className="myapps-access-inner-card">
+                            <table className="myapps-access-table is-result">
+                                <thead><tr>
+                                    <th className="myapps-access-col-service" scope="col">{t('myAppsDetailPage.accessPanel.colService')}</th>
+                                    {showResultEntry && <th className="myapps-access-col-entry" scope="col">{t('myAppsDetailPage.accessPanel.colEntry')}</th>}
+                                    <th scope="col">{t('myAppsDetailPage.accessPanel.colAccessUrl')}</th>
+                                    {showResultNetwork && <th className="myapps-access-col-network" scope="col">{t('myAppsDetailPage.accessPanel.colNetwork')}</th>}
+                                    {canOpenCredentials && <th className="myapps-access-col-credentials" scope="col">{t('myAppsDetailPage.accessPanel.credentialsColumn')}</th>}
+                                    <th className="myapps-access-col-more" scope="col" aria-label={t('myAppsDetailPage.accessPanel.entryMore')} />
+                                </tr></thead>
+                                <tbody>
+                                    {serviceGroupRows.flatMap(groups => {
+                                        const rows = groups.filter(group => entryGroups.includes(group)).flatMap(group =>
+                                            (group.entries.length ? group.entries : [null]).map(entry => ({ group, entry })))
+                                        return rows.map(({ group, entry }, index) => (
+                                            <tr key={`${portKey(group)}-${entry?.role ?? 'unconfigured'}-${index}`}>
+                                                {index === 0 && renderServiceCell(group.service, rows.length)}
+                                                {entry ? <>
+                                                    {showResultEntry && <td className="myapps-access-entry-cell">{entry.role}</td>}
+                                                    <td><a className="myapps-access-address-link" href={entry.url} rel="noreferrer" target="_blank">{entry.url}</a></td>
+                                                    {showResultNetwork && <td />}
+                                                    {canOpenCredentials && <td>{hasRoleCredentials(entry.role) ? renderCredentialsTrigger() : null}</td>}
+                                                </> : <>
+                                                    {showResultEntry && <td className="myapps-access-entry-cell">{group.roles.map(role => <div key={role}>{role}</div>)}</td>}
+                                                    {group.internal_address ? (
+                                                        <>
+                                                            <td><code>{group.internal_address}</code></td>
+                                                            <td><code>websoft9</code></td>
+                                                        </>
+                                                    ) : <td colSpan={1 + Number(showResultNetwork)}>{t(databaseOnly ? 'myAppsDetailPage.accessPanel.addressEmpty' : 'myAppsDetailPage.accessPanel.browserAccessUnconfigured')}</td>}
+                                                    {canOpenCredentials && <td>{renderCredentialsTrigger()}</td>}
+                                                </>}
+                                                <td className="myapps-access-more-cell">
+                                                    {(entry?.url || group.internal_address) && (
+                                                        <IconButton size="small" aria-haspopup="menu"
+                                                            aria-expanded={entryMenu?.address === (entry?.url ?? group.internal_address)}
+                                                            aria-label={t('myAppsDetailPage.accessPanel.entryMore')}
+                                                            title={t('myAppsDetailPage.accessPanel.entryMore')}
+                                                            onClick={event => setEntryMenu({
+                                                                anchor: event.currentTarget,
+                                                                address: entry?.url ?? group.internal_address ?? '', url: entry?.url, directUrl: entry?.direct_url
+                                                            })}>
+                                                            <EllipsisVertical size={17} />
+                                                        </IconButton>
+                                                    )}
+                                                </td>
+                                            </tr>
+                                        ))
+                                    })}
+                                    {!entryGroups.length && (
+                                        <tr><td colSpan={2 + Number(showResultEntry) + Number(showResultNetwork)}>{t('myAppsDetailPage.accessPanel.addressEmpty')}</td>
+                                            {canOpenCredentials && <td>{renderCredentialsTrigger()}</td>}
+                                            <td />
+                                        </tr>
+                                    )}
+                                </tbody>
+                            </table>
+                            <Menu anchorEl={entryMenu?.anchor} open={entryMenu !== null} onClose={() => setEntryMenu(null)}
+                                className="myapps-access-entry-menu" sx={{ zIndex: 1510 }} slotProps={{ paper: { square: true } }}>
+                                {entryMenu?.url && <MenuItem component="a" href={entryMenu.url} target="_blank" rel="noreferrer"
+                                    onClick={() => setEntryMenu(null)}>{t('myAppsDetailPage.accessPanel.entryOpen')}</MenuItem>}
+                                {entryMenu?.directUrl && <MenuItem component="a" href={entryMenu.directUrl} target="_blank" rel="noreferrer"
+                                    onClick={() => setEntryMenu(null)}>{t('myAppsDetailPage.accessPanel.entryOpenIp')}</MenuItem>}
+                                <MenuItem onClick={() => {
+                                    if (entryMenu) void copyConnectionValue(entryMenu.address).finally(() => setEntryMenu(null))
+                                }}>{t('myAppsDetailPage.accessPanel.entryCopy')}</MenuItem>
+                            </Menu>
+                        </div>
+                    </section>
+                    <section className="myapps-access-section">
+                        <div className="myapps-access-section-head">
+                            <div className="myapps-section-label-bar">
+                                <span className="myapps-section-label-indicator" />
+                                <span className="myapps-section-label-text">{t('myAppsDetailPage.accessPanel.networkTitle')}</span>
+                            </div>
+                        </div>
+                        <div className="myapps-access-inner-card">
+                            <table className="myapps-access-table is-network">
+                                <thead><tr>
+                                    <th className="myapps-access-col-service" scope="col">{t('myAppsDetailPage.accessPanel.colService')}</th>
+                                    <th className="myapps-access-col-port" scope="col">{t('myAppsDetailPage.accessPanel.colPortExpose')}</th>
+                                    <th className="myapps-access-col-entry" scope="col">{t('myAppsDetailPage.accessPanel.colPurpose')}</th>
+                                    <th scope="col">{t('myAppsDetailPage.accessPanel.colBoundDomains')}</th>
+                                </tr></thead>
+                                <tbody>
+                                    {serviceGroupRows.flatMap(rows => rows.filter(group => group.container_port !== null).map((group, rowIndex, rows) => ({
+                                        group, rowIndex, rowCount: rows.length,
+                                    }))).map(({ group, rowIndex, rowCount }) => {
+                                        const usage = group.usage?.trim() || group.roles.join(' · ')
+                                        const showPrimaryDomain = group.bindings.reduce((count, binding) => count + binding.domain_names.length, 0) > 1
+                                            && (group.can_set_primary_domain || (group.service === 'wordpress' && group.container_port === 80))
+                                        const primaryDomain = group.primary_domain ?? ''
+                                        const bindingPriority = (binding: typeof group.bindings[number]) =>
+                                            binding.domain_names.includes(primaryDomain) ? 0 : binding.certificate_id ? 1 : 2
+                                        const sortedBindings = [...group.bindings].sort((left, right) => bindingPriority(left) - bindingPriority(right))
+                                        const domainTarget = group.domain_scheme && group.container_port !== null
+                                            ? { service: group.service, container_port: group.container_port, updatesEnvironment: group.domain_updates_environment } : null
+                                        const canBind = domainTarget !== null || (canSaveTableBinding && group.protocol === 'tcp' && group.roles.length > 0 &&
+                                            group.forward_host === currentProfile?.forward_host && group.container_port === currentProfile?.forward_port)
+                                        const key = portKey(group)
+                                        const draftPort = displayedPort(group)
+                                        const currentPort = originalPort(group)
+                                        const changed = draftPort !== currentPort
+                                        const editor = portEditor?.key === key ? portEditor : null
+                                        const portLabel = t('myAppsDetailPage.accessPanel.hostPort')
+                                        const openLabel = t('myAppsDetailPage.accessPanel.openHostPort')
+                                        const closeLabel = t('myAppsDetailPage.accessPanel.closeHostPort')
+                                        const confirmLabel = t('myAppsDetailPage.accessPanel.stageHostPort')
+                                        const cancelLabel = t('myAppsDetailPage.accessPanel.cancelHostPort')
+                                        const undoLabel = t('myAppsDetailPage.accessPanel.undoHostPort')
+                                        return (
+                                            <tr className={rowIndex === 0 ? 'is-service-group-start' : undefined} key={`${group.service}-${group.container_port}-${group.protocol}`}>
+                                                {rowIndex === 0 && renderServiceCell(group.service, rowCount)}
+                                                <td>{group.container_port === null ? '—' : <div className="myapps-access-port-control">
+                                                    <span>{group.container_port}/{group.protocol.toUpperCase()}</span>
+                                                    <span aria-hidden="true">{'\u2192'}</span>
+                                                    <div className="myapps-access-port-field">
+                                                        {(editor || draftPort !== null) && (
+                                                            <input autoFocus={editor !== null && draftPort === null}
+                                                                aria-label={`${portLabel}: ${key}`} inputMode="numeric" maxLength={5} value={editor?.value ?? draftPort ?? ''}
+                                                                aria-invalid={Boolean(editor?.value && !isValidPort(editor.value))}
+                                                                onChange={event => setPortEditor({ key, value: event.target.value })}
+                                                                onKeyDown={event => {
+                                                                    if (!editor || (event.key !== 'Enter' && event.key !== 'Escape')) return
+                                                                    event.preventDefault()
+                                                                    event.stopPropagation()
+                                                                    if (event.key === 'Enter') savePortDraft(key, editor.value)
+                                                                    else setPortEditor(null)
+                                                                }} />
+                                                        )}
+                                                        <div className="myapps-access-port-actions">
+                                                            {editor ? <>
+                                                                <IconButton size="small" title={confirmLabel} aria-label={`${confirmLabel}: ${key}`} disabled={!isValidPort(editor.value)}
+                                                                    onClick={() => savePortDraft(key, editor.value)}><Check size={15} /></IconButton>
+                                                                <IconButton size="small" title={cancelLabel} aria-label={`${cancelLabel}: ${key}`} onClick={() => setPortEditor(null)}><X size={15} /></IconButton>
+                                                            </> : <>
+                                                                {draftPort === null && !changed && <IconButton size="small" title={openLabel} aria-label={`${openLabel}: ${key}`}
+                                                                    onClick={() => setPortEditor({ key, value: '' })}><Plug size={14} /></IconButton>}
+                                                                {draftPort !== null && currentPort !== null && <IconButton className={group.mapped_port != null ? 'is-connected' : undefined} size="small" title={group.mapped_port != null ? closeLabel : t('myAppsDetailPage.accessPanel.publicPortUnconfirmed')} aria-label={`${closeLabel}: ${key}`}
+                                                                    onClick={() => setPortDraft(previous => ({ ...previous, [key]: null }))}><PlugZap size={14} /></IconButton>}
+                                                                {changed && <IconButton size="small" title={undoLabel} aria-label={`${undoLabel}: ${key}`}
+                                                                    onClick={() => setPortDraft(previous => ({ ...previous, [key]: currentPort }))}><Undo2 size={15} /></IconButton>}
+                                                            </>}
+                                                        </div>
+                                                        {!editor && draftPort === null && <span className="myapps-access-port-placeholder">{t(`myAppsDetailPage.accessPanel.${changed ? 'pendingHostPortClose' : 'portClosed'}`)}</span>}
+                                                    </div>
+                                                </div>}</td>
+                                                <td className="myapps-access-entry-cell">{usage || '—'}</td>
+                                                <td>
+                                                    {sortedBindings.map((binding, index) => (
+                                                        <div className="myapps-access-domain-cell" key={binding.proxy_id}>
+                                                            <div className="myapps-access-domain-cell-main">
+                                                                <span className={`myapps-access-domain-ssl${binding.certificate_id ? ' is-secure' : ''}`} title={binding.certificate_id ? 'HTTPS' : 'HTTP'}>
+                                                                    {binding.certificate_id ? <ShieldCheck size={16} /> : <ShieldOff size={16} />}
+                                                                </span>
+                                                                <div className="myapps-access-chips">
+                                                                    {[...binding.domain_names].sort((left, right) =>
+                                                                        Number(right === primaryDomain) - Number(left === primaryDomain)
+                                                                    ).map(domain => {
+                                                                        const url = `${binding.certificate_id ? 'https' : 'http'}://${domain}`
+                                                                        return <div className="myapps-access-domain-line" key={domain}>
+                                                                            <a className="myapps-access-address-link" href={url} rel="noreferrer" target="_blank" title={url}>{domain}</a>
+                                                                            {showPrimaryDomain && (domain === primaryDomain ? (
+                                                                                <span className="myapps-access-chip-star is-on" title={t('myAppsDetailPage.accessPanel.rootUrlBadge')}><House size={14} strokeWidth={2.8} /></span>
+                                                                            ) : binding.enabled !== false && (
+                                                                                <button className="myapps-access-chip-star" type="button" disabled={isRootUrlSubmitting} title={`${t('myAppsDetailPage.accessPanel.setAsRootUrl')}: ${domain}`} aria-label={`${t('myAppsDetailPage.accessPanel.setAsRootUrl')}: ${domain}`} onClick={() => setPendingRootDomain(domain)}><House size={14} /></button>
+                                                                            ))}
+                                                                        </div>
+                                                                    })}
+                                                                </div>
+                                                            </div>
+                                                            <div className="myapps-access-domain-cell-actions">
+                                                                {canBind && index === group.bindings.length - 1 && (
+                                                                    <button className="myapps-access-domain-add" onClick={() => openBindDialog(null, domainTarget)} type="button" title={t('myAppsDetailPage.accessPanel.addDomain')} aria-label={t('myAppsDetailPage.accessPanel.addDomain')}>
+                                                                        <IconPlus /><span className="myapps-access-domain-add-label">{t('myAppsDetailPage.accessPanel.addDomain')}</span>
+                                                                    </button>
+                                                                )}
+                                                                {canBind && <IconButton onClick={() => openBindDialog(binding.proxy_id, domainTarget)} size="small" title={t('myAppsDetailPage.accessPanel.edit')}><IconEdit /></IconButton>}
+                                                                {canBind && <IconButton className="is-danger" onClick={() => openDeleteDialog(binding.proxy_id)} size="small" title={t('myAppsDetailPage.accessPanel.deleteDomain')}><IconDelete /></IconButton>}
+                                                            </div>
+                                                        </div>
+                                                    ))}
+                                                    {!group.bindings.length && (canBind
+                                                        ? <button className="myapps-access-domain-add" onClick={() => openBindDialog(null, domainTarget)} type="button"><IconPlus />{t('myAppsDetailPage.accessPanel.addDomain')}</button>
+                                                        : <span className="myapps-access-domain-unsupported">{t('myAppsDetailPage.accessPanel.domainUnsupported')}</span>)}
+                                                </td>
+                                            </tr>
+                                        )
+                                    })}
+                                    {editablePorts.length === 0 && <tr><td colSpan={4}>{t('myAppsDetailPage.accessPanel.noManagedPorts')}</td></tr>}
+                                </tbody>
+                            </table>
+                            {portChangeCount > 0 && <div className="myapps-access-port-draft">
+                                <span role="status"><strong>{t('myAppsDetailPage.accessPanel.portChangeCount', { count: portChangeCount })}</strong>
+                                    {t(`myAppsDetailPage.accessPanel.${duplicatePortDraft ? 'duplicatePortDraft' : 'portPreviewHint'}`)}</span>
+                                <Button size="small" onClick={() => { setPortDraft({}); setPortEditor(null) }}>{t('myAppsDetailPage.accessPanel.closePortPreview')}</Button>
+                            </div>}
+                        </div>
+                    </section>
+                </div>
+            ) : null}
+
+            {!showAccessTables && showDomainAccessSection ? (
                 <div className="myapps-access-section myapps-access-binding-section">
                     <div className="myapps-access-section-head">
                         <div className="myapps-section-label-stack">
@@ -1021,7 +1468,7 @@ ${customCertIntermediate.trim()}`
                                             <IconButton onClick={() => openBindDialog(binding.proxyId)} size="small" title={t('myAppsDetailPage.accessPanel.edit')}>
                                                 <IconEdit />
                                             </IconButton>
-                                            <IconButton onClick={() => { setSelectedProxyId(binding.proxyId); setSelectedDomainName(null); setShowDeleteConfirm(true) }} size="small" title={t('myAppsDetailPage.accessPanel.deleteDomain')}>
+                                            <IconButton onClick={() => openDeleteDialog(binding.proxyId)} size="small" title={t('myAppsDetailPage.accessPanel.deleteDomain')}>
                                                 <IconDelete />
                                             </IconButton>
                                         </div>
@@ -1074,7 +1521,7 @@ ${customCertIntermediate.trim()}`
                                         <button
                                             className="myapps-root-url-action-btn"
                                             disabled={isRootUrlSubmitting}
-                                            onClick={() => void handleRootUrlSelect(option.domain)}
+                                            onClick={() => setPendingRootDomain(option.domain)}
                                             title={t('myAppsDetailPage.accessPanel.setAsRootUrl')}
                                             type="button"
                                         >
@@ -1213,7 +1660,7 @@ ${customCertIntermediate.trim()}`
                 </div>
             ) : null}
 
-            {(serviceAccessCards.length > 0 || accountEntries.length > 0 || Boolean(data?.credentials?.length || data?.cli_commands?.length || data?.credential_login_help)) ? (
+            {(serviceAccessCards.length > 0 || accountEntries.length > 0 || (!showAccessTables && Boolean(data?.credentials?.length || data?.cli_commands?.length || data?.credential_login_help))) ? (
                 <div className="myapps-creds-section">
                     <div className="myapps-creds-section-head">
                         <div className="myapps-section-label-bar">
@@ -1221,7 +1668,7 @@ ${customCertIntermediate.trim()}`
                             <span className="myapps-section-label-text">{combinedSectionTitle}</span>
                         </div>
                     </div>
-                    {data?.credentials?.length || data?.cli_commands?.length ? (
+                    {!showAccessTables && (data?.credentials?.length || data?.cli_commands?.length) ? (
                         <div className="myapps-access-entry-grid is-single">
                             <MyAppCredentials
                                 appId={appId}
@@ -1253,7 +1700,7 @@ ${customCertIntermediate.trim()}`
                                                     </a>
                                                 </div>
                                                 <div className="myapps-access-entry-actions">
-                                                    <button className="myapps-access-entry-copy-btn" onClick={() => void copyTextWithFallback(card.url)} title={t('myAppsDetailPage.accessPanel.copySuccess')} type="button">
+                                                    <button className="myapps-access-entry-copy-btn" onClick={() => void copyConnectionValue(card.url)} title={t('myAppsDetailPage.accessPanel.copySuccess')} type="button">
                                                         <IconCopy />
                                                     </button>
                                                     <a
@@ -1326,7 +1773,7 @@ ${customCertIntermediate.trim()}`
                             </section>
                         </div>
                     ) : null}
-                    {data?.credential_login_help ? (
+                    {!showAccessTables && data?.credential_login_help ? (
                         <p className="myapps-login-help" role="note"><Info size={14} aria-hidden="true" /><span>{data.credential_login_help}</span></p>
                     ) : null}
                 </div>
@@ -1392,7 +1839,7 @@ ${customCertIntermediate.trim()}`
                 </Box>
                 <Box sx={{ px: { xs: 2, md: 2.5 }, py: 1.125, overflowY: 'auto', maxHeight: '65vh', backgroundColor: palette.dialogBg }}>
                     <div className="myapps-bind-dialog-form">
-                        {showComposeTargetSelector ? (
+                        {showComposeTargetSelector && !bindDialogTarget ? (
                             <div className="myapps-bind-target-group">
                                 <div className="myapps-domain-field myapps-bind-target-field-block">
                                     <label className="myapps-domain-field-label" style={{ color: palette.text }}>
@@ -1470,6 +1917,7 @@ ${customCertIntermediate.trim()}`
                                     {bindDialogDomains.map((domain, index) => (
                                         <span className="myapps-domain-chip-item" key={`${domain}-${index}`}>
                                             <span className="myapps-domain-chip-item-text">{domain}</span>
+                                            {renderBindDomainStatus(domain, true)}
                                             <button
                                                 className="myapps-domain-chip-item-remove"
                                                 disabled={isBindDialogSubmitting}
@@ -1514,24 +1962,37 @@ ${customCertIntermediate.trim()}`
                                     className="myapps-domain-chip-box"
                                     onClick={(e) => (e.currentTarget.querySelector('input') as HTMLInputElement | null)?.focus()}
                                 >
-                                    <input
-                                        className="myapps-domain-chip-input"
-                                        disabled={isBindDialogSubmitting}
-                                        onBlur={() => {
-                                            const raw = bindDialogDomainInput.trim()
-                                            if (!raw) {
-                                                setBindDialogDomainInputError(null)
-                                                return
-                                            }
-                                            setBindDialogDomainInputError(validateDomainDraft(raw))
-                                        }}
-                                        onChange={(e) => {
-                                            setBindDialogDomainInput(e.target.value)
-                                            if (bindDialogDomainInputError) setBindDialogDomainInputError(null)
-                                        }}
-                                        placeholder={t('myAppsDetailPage.accessPanel.domainExample')}
-                                        value={bindDialogDomainInput}
-                                    />
+                                    <div className="myapps-domain-chip-field">
+                                        {bindDialogDomainInput ? (
+                                            <span aria-hidden="true" className="myapps-domain-chip-mirror">
+                                                {bindDomainHasSuffix
+                                                    ? bindDialogDomainInput.slice(0, bindDialogDomainInput.length - bindDomainSuffix.length)
+                                                    : bindDialogDomainInput}
+                                                {bindDomainHasSuffix ? (
+                                                    <span className="myapps-domain-chip-mirror-suffix">{bindDomainSuffix}</span>
+                                                ) : null}
+                                            </span>
+                                        ) : null}
+                                        <input
+                                            className={`myapps-domain-chip-input${bindDialogDomainInput ? ' myapps-domain-chip-input-masked' : ''}`}
+                                            disabled={isBindDialogSubmitting}
+                                            onBlur={() => {
+                                                const raw = bindDialogDomainInput.trim()
+                                                if (!raw) {
+                                                    setBindDialogDomainInputError(null)
+                                                    return
+                                                }
+                                                setBindDialogDomainInputError(validateDomainDraft(raw))
+                                            }}
+                                            onChange={(e) => {
+                                                setBindDialogDomainInput(e.target.value)
+                                                if (bindDialogDomainInputError) setBindDialogDomainInputError(null)
+                                            }}
+                                            placeholder={t('myAppsDetailPage.accessPanel.domainExample')}
+                                            value={bindDialogDomainInput}
+                                        />
+                                        {renderBindDomainStatus(bindDialogDomainInput)}
+                                    </div>
                                 </div>
                             )}
                             {bindDialogDomainInputError ? (
@@ -1822,9 +2283,54 @@ ${customCertIntermediate.trim()}`
                 </Box>
             </SurfaceDialog>
 
+            {showAccessTables && showCredentialsDialog && canOpenCredentials && <SurfaceDialog
+                open
+                onClose={() => setShowCredentialsDialog(false)}
+                aria-labelledby={`myapps-credentials-title-${appId}`}
+                scope="content"
+                scopeRect={scopeRect ?? null}
+                contentStrategy="viewport-fixed"
+                darkMode={isDarkMode}
+                sx={{ zIndex: 1510, '& .MuiDialog-container': { alignItems: 'flex-start', justifyContent: 'center', pt: 3, pb: { xs: 1.5, md: 2.5 } } }}
+                paperSx={{
+                    maxWidth: '820px', width: '100%', borderRadius: 0,
+                    backgroundColor: palette.dialogBg, color: palette.text, border: `1px solid ${palette.borderStrong}`,
+                    boxShadow: isDarkMode ? '0 24px 64px rgba(2,6,23,0.56)' : '0 16px 40px rgba(15,23,42,0.16)',
+                }}
+            >
+                <div className={`myapps-access-dialog-surface myapps-access-credentials-surface${isDarkMode ? ' is-dark' : ''}`}>
+                    <Box sx={{ px: { xs: 2, sm: 3 }, py: 1.5, borderBottom: `1px solid ${palette.divider}`, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
+                        <Typography id={`myapps-credentials-title-${appId}`} sx={{ fontSize: 16, fontWeight: 700, color: palette.text }}>
+                            {t('myAppsDetailPage.accessPanel.credentialsColumn')}
+                        </Typography>
+                        <IconButton aria-label={t('myAppsDetailPage.accessPanel.closeCredentials')} onClick={() => setShowCredentialsDialog(false)} size="small">
+                            <X size={16} />
+                        </IconButton>
+                    </Box>
+                    <Box sx={{ px: { xs: 2, sm: 3 }, py: 2.5, display: 'grid', gap: 2.5, maxHeight: '60vh', overflowY: 'auto' }}>
+                        {[
+                            { key: 'initial', title: t('myAppsDetailPage.accessPanel.runtimeCredentials.title'), credentials: initialCredentials, cliCommands: data?.cli_commands ?? [], note: credentialNote(initialCredentials) },
+                            { key: 'login', title: t('myAppsDetailPage.accessPanel.loginCredentialsTitle'), credentials: loginCredentials, cliCommands: [], note: credentialNote(loginCredentials) ?? (initialCredentials.length ? t('myAppsDetailPage.accessPanel.loginAfterInitialHint') : null) },
+                        ].filter(group => group.credentials.length || group.cliCommands.length).map(group => (
+                            <MyAppCredentials appId={appId} credentials={group.credentials} cliCommands={group.cliCommands}
+                                key={group.key} title={group.title} note={group.note}
+                                onCopy={copyTextWithFallback}
+                                onCopyFeedback={success => setFeedback({ severity: success ? 'success' : 'error', message: t(`myAppsDetailPage.accessPanel.copy${success ? 'Success' : 'Failed'}`) })} />
+                        ))}
+                    </Box>
+                    <Box sx={{ px: { xs: 2, sm: 3 }, py: 1.25, display: 'flex', justifyContent: 'flex-end', borderTop: `1px solid ${palette.divider}` }}>
+                        <Button variant="outlined" onClick={() => setShowCredentialsDialog(false)} sx={{ borderRadius: 0 }}>
+                            {t('myAppsDetailPage.accessPanel.dismissCredentials')}
+                        </Button>
+                    </Box>
+                </div>
+            </SurfaceDialog>}
+
             <SurfaceDialog
                 onClose={() => { if (!isDeleting) setShowDeleteConfirm(false) }}
                 open={showDeleteConfirm}
+                aria-labelledby="myapps-delete-domain-title"
+                aria-describedby={['myapps-delete-domain-description', deleteImpact && 'myapps-delete-domain-impact', deleteRebuildHint && 'myapps-delete-domain-rebuild'].filter(Boolean).join(' ')}
                 scope="content"
                 scopeRect={scopeRect ?? null}
                 contentStrategy="viewport-fixed"
@@ -1839,7 +2345,7 @@ ${customCertIntermediate.trim()}`
                     },
                 }}
                 paperSx={{
-                    maxWidth: '480px',
+                    maxWidth: '560px',
                     borderRadius: 0,
                     backgroundColor: palette.dialogBg,
                     color: palette.text,
@@ -1847,17 +2353,54 @@ ${customCertIntermediate.trim()}`
                     boxShadow: isDarkMode ? '0 24px 64px rgba(2,6,23,0.56)' : '0 16px 40px rgba(15,23,42,0.16)',
                 }}
             >
-                <Box sx={{ px: 2.25, py: 1.5, borderBottom: `1px solid ${palette.divider}`, backgroundColor: palette.warningSoft }}>
-                    <Typography sx={{ fontSize: 16, fontWeight: 700, color: palette.warning }}>
+                <Box sx={{ px: 2.25, py: 1.5, borderBottom: `1px solid ${palette.divider}`, backgroundColor: palette.panelSoft }}>
+                    <Typography id="myapps-delete-domain-title" component="h2" sx={{ fontSize: 16, fontWeight: 700, color: palette.text }}>
                         {t('myAppsDetailPage.accessPanel.deleteConfirmTitle')}
                     </Typography>
                 </Box>
                 <Box sx={{ px: 2.25, py: 2, borderBottom: `1px solid ${palette.divider}`, backgroundColor: palette.dialogBg }}>
-                    <Typography sx={{ m: 0, fontSize: 14, lineHeight: 1.7, color: palette.subtleText }}>
-                        {t('myAppsDetailPage.accessPanel.deleteConfirmDescription', {
+                    <Typography id="myapps-delete-domain-description" sx={{ fontSize: 14, lineHeight: 1.65, color: palette.text, overflowWrap: 'anywhere' }}>
+                        {t(needsDeleteFallback || !deletingRootBinding
+                            ? 'myAppsDetailPage.accessPanel.deleteConfirmDescription'
+                            : currentDomains.length > 1
+                                ? 'myAppsDetailPage.accessPanel.deleteRootUrlBinding'
+                                : 'myAppsDetailPage.accessPanel.deleteRootUrlCurrent', {
                             domains: currentDomains.join(', ') || '-',
                         })}
                     </Typography>
+                    {deleteImpact && <Typography id="myapps-delete-domain-impact" sx={{ ...accessDialogHintTextSx, mt: 0.75 }}>{deleteImpact}</Typography>}
+                    {replacementOptions.length > 1 && <Box component="fieldset" disabled={isDeleting} sx={deleteChoiceGroupSx}>
+                        <Typography component="legend" sx={deleteChoiceTitleSx}>
+                            {t('myAppsDetailPage.accessPanel.deleteRootUrlChoose')}
+                        </Typography>
+                        {replacementOptions.map(option => <Box component="label" key={option.domain} sx={deleteChoiceRowSx(selectedReplacementDomain === option.domain)}>
+                            <Radio size="small" name="myapps-delete-root-replacement" checked={selectedReplacementDomain === option.domain} disabled={isDeleting} onChange={() => setDeleteReplacementDomain(option.domain)} sx={deleteChoiceRadioSx} />
+                            <Typography component="span" sx={deleteChoiceLabelSx}>{option.url}</Typography>
+                        </Box>)}
+                    </Box>}
+                    {deleteRebuildHint && <Box id="myapps-delete-domain-rebuild" sx={{ ...accessDialogHintSx, mt: 1.5 }}>
+                        <Box sx={{ display: 'flex', flexShrink: 0, mt: '2px', color: palette.warning }}><Info size={15} aria-hidden="true" /></Box>
+                        <Typography sx={accessDialogHintTextSx}>{deleteRebuildHint}</Typography>
+                    </Box>}
+                    {needsDeleteFallback && <Box component="fieldset" disabled={isDeleting} sx={deleteChoiceGroupSx}>
+                        <Typography component="legend" sx={deleteChoiceTitleSx}>
+                            {t('myAppsDetailPage.accessPanel.deleteDomainAccessHint')}
+                        </Typography>
+                        {(['publish', 'internal'] as const).filter(option => option === 'internal' || canPublishDeleteFallback).map(option => (
+                            <Box component="label" key={option} sx={deleteChoiceRowSx(deleteFallback === option)}>
+                                <Radio size="small" name="myapps-delete-domain-fallback" checked={deleteFallback === option} disabled={isDeleting} onChange={() => setDeleteFallback(option)} sx={deleteChoiceRadioSx} />
+                                <Box component="span" sx={{ minWidth: 0, display: 'grid' }}>
+                                    <Typography component="span" sx={deleteChoiceLabelSx}>
+                                        {t(`myAppsDetailPage.accessPanel.${option === 'publish' ? 'deleteDomainPublishTitle' : 'deleteDomainInternalTitle'}`)}
+                                    </Typography>
+                                    {option === 'publish' && <Typography component="span" sx={accessDialogHintTextSx}>
+                                        {t('myAppsDetailPage.accessPanel.deleteDomainPublish')}
+                                    </Typography>}
+                                </Box>
+                            </Box>
+                        ))}
+                    </Box>}
+                    {deleteDialogError && <Alert severity="error" sx={{ mt: 1.5, borderRadius: 0 }}>{deleteDialogError}</Alert>}
                 </Box>
                 <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 1, px: 2.25, py: 1.25, backgroundColor: palette.dialogBg }}>
                     <Button
@@ -1873,7 +2416,7 @@ ${customCertIntermediate.trim()}`
                         {t('myAppsDetailPage.accessPanel.cancel')}
                     </Button>
                     <Button
-                        disabled={isDeleting}
+                        disabled={isDeleting || (needsDeleteFallback && !deleteFallback) || !currentProxyHost}
                         onClick={() => void handleDelete()}
                         sx={{
                             minWidth: 68, borderRadius: 0, boxShadow: 'none',
@@ -1887,16 +2430,94 @@ ${customCertIntermediate.trim()}`
                 </Box>
             </SurfaceDialog>
 
-            <Snackbar
-                anchorOrigin={{ vertical: 'top', horizontal: 'center' }}
-                autoHideDuration={3000}
-                onClose={() => setFeedback(null)}
-                open={Boolean(feedback)}
+            <SurfaceDialog
+                open={pendingRootDomain !== null}
+                onClose={() => {
+                    if (isRootUrlSubmitting) return
+                    setPendingRootDomain(null)
+                    setRootUrlDialogError(null)
+                }}
+                scope="content"
+                scopeRect={scopeRect ?? null}
+                contentStrategy="viewport-fixed"
+                darkMode={isDarkMode}
+                aria-labelledby="myapps-root-url-confirm-title"
+                aria-describedby={showRootImpact ? 'myapps-root-url-target myapps-root-url-impact' : 'myapps-root-url-target'}
+                sx={{
+                    zIndex: 1510,
+                    '& .MuiDialog-container': {
+                        alignItems: 'flex-start',
+                        justifyContent: 'center',
+                        pt: 3,
+                        pb: { xs: 1.5, md: 2.5 },
+                    },
+                }}
+                paperSx={{
+                    maxWidth: '560px',
+                    borderRadius: 0,
+                    backgroundColor: palette.dialogBg,
+                    color: palette.text,
+                    border: `1px solid ${palette.borderStrong}`,
+                    boxShadow: isDarkMode ? '0 24px 64px rgba(2,6,23,0.56)' : '0 16px 40px rgba(15,23,42,0.16)',
+                }}
             >
-                <Alert onClose={() => setFeedback(null)} severity={feedback?.severity ?? 'success'} variant="filled" sx={{ width: '100%' }}>
-                    {feedback?.message}
-                </Alert>
-            </Snackbar>
+                <Box sx={{ px: 2.25, py: 1.5, borderBottom: `1px solid ${palette.divider}`, backgroundColor: palette.panelSoft }}>
+                    <Typography id="myapps-root-url-confirm-title" component="h2" sx={{ fontSize: 16, fontWeight: 700, color: palette.text }}>
+                        {t('myAppsDetailPage.accessPanel.setAsRootUrl')}
+                    </Typography>
+                </Box>
+                <Box sx={{ px: 2.25, py: 2, display: 'grid', gap: 1.25, borderBottom: `1px solid ${palette.divider}` }}>
+                    <Typography id="myapps-root-url-target" sx={{ fontSize: 14, lineHeight: 1.65, color: palette.text, overflowWrap: 'anywhere' }}>
+                        {t('myAppsDetailPage.accessPanel.rootUrlConfirmDescription', { domain: pendingRootDomain })}
+                    </Typography>
+                    {showRootImpact && <Box id="myapps-root-url-impact" sx={accessDialogHintSx}>
+                        <Box sx={{ display: 'flex', flexShrink: 0, mt: '2px', color: palette.warning }}><Info size={15} aria-hidden="true" /></Box>
+                        <Typography sx={accessDialogHintTextSx}>{t(pendingRootGroup?.can_set_primary_domain
+                            ? 'myAppsDetailPage.accessPanel.deleteRootUrlManualRebuild' : 'myAppsDetailPage.accessPanel.rootUrlRedeployHint')}</Typography>
+                    </Box>}
+                    {isRootUrlSubmitting && <Box role="status" sx={{ display: 'flex', gap: 1, alignItems: 'center', color: palette.subtleText }}>
+                        <CircularProgress size={14} color="inherit" aria-hidden="true" sx={{ flexShrink: 0 }} />
+                        <Typography sx={{ fontSize: 13, overflowWrap: 'anywhere' }}>{t('myAppsDetailPage.accessPanel.rootUrlSetting', { domain: pendingRootDomain })}</Typography>
+                    </Box>}
+                    {rootUrlDialogError && <Alert severity="error" sx={{ borderRadius: 0, overflowWrap: 'anywhere' }}>{rootUrlDialogError}</Alert>}
+                </Box>
+                <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 1, px: 2.25, py: 1.25 }}>
+                    <Button autoFocus disabled={isRootUrlSubmitting} onClick={() => {
+                        setPendingRootDomain(null)
+                        setRootUrlDialogError(null)
+                    }} sx={{
+                        minWidth: 68, borderRadius: 0, boxShadow: 'none',
+                        border: `1px solid ${palette.borderStrong}`,
+                        backgroundColor: palette.actionBg, color: palette.subtleText,
+                        '&:hover': { backgroundColor: palette.actionHover, color: palette.text, boxShadow: 'none' },
+                    }}>{t('myAppsDetailPage.accessPanel.cancel')}</Button>
+                    <Button
+                        variant="contained"
+                        disabled={!pendingRootDomain || isRootUrlSubmitting}
+                        onClick={() => {
+                            if (!pendingRootDomain) return
+                            void handleRootUrlSelect(pendingRootDomain)
+                        }}
+                        sx={{
+                            minWidth: 68, borderRadius: 0, boxShadow: 'none',
+                            backgroundColor: '#ffbc00', border: '1px solid #ffbc00', color: '#313a46',
+                            '&:hover': { backgroundColor: '#e0a700', border: '1px solid #e0a700', boxShadow: 'none' },
+                        }}
+                    >{t('myAppsDetailPage.accessPanel.confirmRootUrlAction')}</Button>
+                </Box>
+            </SurfaceDialog>
+
+            <Portal>
+                <SurfaceFeedbackToast
+                    autoHideDuration={3000}
+                    onClose={(_, reason) => { if (reason !== 'clickaway') setFeedback(null) }}
+                    open={Boolean(feedback)}
+                    message={feedback?.message ?? ''}
+                    severity={feedback?.severity ?? 'success'}
+                    darkMode={isDarkMode}
+                    zIndex={1520}
+                />
+            </Portal>
         </div>
     )
 }

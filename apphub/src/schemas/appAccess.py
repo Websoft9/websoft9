@@ -1,9 +1,13 @@
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
 from src.core.exception import CustomException
 from src.schemas.proxyHosts import ProxyHost
+
+# Service packages declare the roles an endpoint serves (web, admin, dashboard, api, db, ...).
+# Keep them as short lowercase tokens so labels can be rendered without trusting template text.
+AccessRole = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]{0,31}$")]
 
 
 class AppAccessCandidate(BaseModel):
@@ -28,12 +32,15 @@ class AppAccessProfile(BaseModel):
 
 class AppCredentialDescriptor(BaseModel):
     field: str
-    source: Literal["container-file", "container-log"]
+    source: Literal["container-file", "container-log", "instance-config"]
+    kind: Literal["initial", "login"] = "login"
+    note: Optional[str] = None
+    roles: list[AccessRole] = Field(default_factory=list)
 
 
 class AppCredentialResult(BaseModel):
     field: str
-    source: Literal["container-file", "container-log"]
+    source: Literal["container-file", "container-log", "instance-config"]
     status: Literal["ready", "unavailable", "error"]
     content: Optional[str] = None
     error_code: Optional[str] = None
@@ -57,6 +64,30 @@ class AppCliCommandRequest(BaseModel):
     command: str = Field(..., min_length=1, max_length=256)
 
 
+class AppServiceAccessEntry(BaseModel):
+    role: AccessRole
+    url: str
+    direct_url: str | None = None
+
+
+class AppServiceAccessGroup(BaseModel):
+    service: str
+    forward_host: str | None = None
+    container_port: int | None
+    protocol: str
+    usage: str | None = None
+    domain_scheme: Optional[Literal["http", "https"]] = None
+    domain_updates_environment: bool = False
+    can_set_primary_domain: bool = False
+    mapped_port: int | None = None
+    configured_port: int | None = None
+    internal_address: str | None = None
+    roles: list[AccessRole]
+    entries: list[AppServiceAccessEntry]
+    bindings: list[ProxyHost]
+    primary_domain: str | None = None
+
+
 class AppAccessOverviewResponse(BaseModel):
     app_id: str
     app_dist: Optional[str] = None
@@ -64,6 +95,9 @@ class AppAccessOverviewResponse(BaseModel):
     profile: AppAccessProfile
     candidates: list[AppAccessCandidate] = Field(default_factory=list)
     proxy_hosts: list[ProxyHost] = Field(default_factory=list)
+    service_entries: list[AppServiceAccessEntry] = Field(default_factory=list)
+    service_groups: list[AppServiceAccessGroup] = Field(default_factory=list)
+    service_purposes: dict[str, str] = Field(default_factory=dict)
     certificates: list[dict] = Field(default_factory=list)
     credentials: list[AppCredentialDescriptor] = Field(default_factory=list)
     cli_commands: list[AppCliCommand] = Field(default_factory=list)
@@ -91,6 +125,8 @@ class AppAccessDomainBindingRequest(BaseModel):
     certificate_id: Optional[int] = Field(default=None, description="Optional certificate id")
     ssl_forced: bool = Field(default=False, description="Whether HTTP should be redirected to HTTPS")
     proxy_id: Optional[int] = Field(default=None, description="Optional proxy host id to update")
+    service: str | None = None
+    container_port: int | None = Field(default=None, ge=1, le=65535)
 
     @field_validator("domain_names")
     @classmethod
@@ -105,6 +141,8 @@ class AppAccessDomainBindingRequest(BaseModel):
 
 class AppAccessRootUrlRequest(BaseModel):
     domain_name: str = Field(..., description="Domain name to persist as the app root URL")
+    service: str | None = None
+    container_port: int | None = Field(default=None, ge=1, le=65535)
 
     @field_validator("domain_name")
     @classmethod

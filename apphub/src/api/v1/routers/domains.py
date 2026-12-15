@@ -33,6 +33,8 @@ def check_domains(payload: DomainCheckRequest):
         expected_host=payload.expected_host,
         exclude_app=payload.exclude_app,
         fresh=payload.fresh,
+        exclude_proxy_id=payload.exclude_proxy_id,
+        availability_only=payload.availability_only,
     )
 
     return DomainCheckResponse(

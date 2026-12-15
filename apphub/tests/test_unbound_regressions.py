@@ -4,6 +4,9 @@ Each case below used to raise ``UnboundLocalError`` (or silently use a stale
 value) and surface as an opaque 500 to the caller.
 """
 
+import json
+
+import pytest
 import sys
 from pathlib import Path
 
@@ -60,6 +63,31 @@ def test_installation_tracking_still_works_when_the_app_library_is_unreadable(mo
     assert captured["app_id"] == tracked_app_id
     assert captured["app_name"] == "wordpress"
     assert captured["reserved_ports"] == set()
+
+
+@pytest.mark.parametrize("app_name,expected_prefix", [("wordpress", "wordpress"), ("kong", "kong"), ("third_party", "third-party")])
+def test_only_services_packages_use_the_package_name_for_tracking(tmp_path, monkeypatch, app_name, expected_prefix):
+    package = tmp_path / app_name
+    package.mkdir()
+    metadata = package / "variables.json"
+    reservations = []
+    def start(*args, reserved_ports):
+        reservations.append(reserved_ports)
+        return "tracking"
+
+    monkeypatch.setattr(app_manager_module, "start_app_installation", start)
+    monkeypatch.setattr(app_manager_module, "prepare_service_package", lambda *args: {
+        "services": {app_name: {"ports": ["127.0.0.1:5140:5140/tcp", "[::1]:5140:5140/udp"]}},
+    })
+    monkeypatch.setattr(app_manager_module.PasswordGenerator, "generate_random_string", lambda length: "abc12")
+    manager = AppManger()
+    payload = _install_payload(app_id="customname", app_name=app_name)
+
+    metadata.write_text(json.dumps({"name": app_name, "services": {app_name: {}}}))
+    assert manager.create_installation_tracking(payload, str(tmp_path)) == (f"{expected_prefix}-abc12", "tracking")
+    metadata.write_text(json.dumps({"name": app_name, "access": {}}))
+    assert manager.create_installation_tracking(payload, str(tmp_path)) == ("customname_abc12", "tracking")
+    assert reservations == [{"5140/tcp", "5140/udp"}, set()]
 
 
 # ── list_prewarm_records ──────────────────────────────────────────────────

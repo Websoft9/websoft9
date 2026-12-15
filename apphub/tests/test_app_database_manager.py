@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
 from src.services import app_database_manager as db_module
 from src.services.app_database_manager import AppDatabaseManager, EnvironmentResolver, expand_value, parse_env_text
+from src.services.app_manager import AppManger
 
 
 class FakeGitea:
@@ -92,6 +94,23 @@ def test_missing_declaration_keeps_the_caller_on_the_old_path(wiring):
 
     assert response.declaration == "missing"
     assert response.components == []
+
+
+def test_services_package_datastores_become_declared_components(wiring):
+    variables = {"name": "graylog", "services": {
+        "graylog": {"scope": "public", "ports": [{"port": 9000}]},
+        "mongodb": {"scope": "internal", "providers": [{"type": "internal", "driver": "mongodb"}],
+                    "databases": [{"source": "literal", "value": "graylog"}], "users": []},
+        "datanode": {"scope": "none"},
+    }}
+    manager = wiring({"variables.json": json.dumps(variables)})
+
+    response = manager.get_databases("graylog-demo")
+
+    assert response.declaration == "v2"
+    assert [(c.id, c.driver, c.service, c.mode, c.names, c.accounts) for c in response.components] == [
+        ("mongodb", "mongodb", "mongodb", "internal", ["graylog"], []),
+    ]
 
 
 def test_legacy_object_is_reported_instead_of_guessed(wiring):
@@ -195,6 +214,24 @@ def test_empty_users_means_no_authentication(wiring):
     assert component.auth == "none"
     assert component.accounts == []
     assert component.names == ["graylog"]
+
+
+def test_services_database_uses_driver_environment_without_explicit_fields(wiring):
+    manager = wiring({
+        "variables.json": json.dumps({"services": {"db": {"providers": [
+            {"type": "internal", "driver": "postgresql"},
+        ]}}}),
+        "docker-compose.yml": (
+            "services:\n  db:\n    image: postgres\n    environment:\n"
+            "      POSTGRES_DB: kong\n      POSTGRES_USER: kong\n      POSTGRES_PASSWORD: '${DB_PASSWORD}'\n"
+        ),
+        ".env": "DB_PASSWORD=test-password\n",
+    })
+
+    component = manager.get_databases("demo").components[0]
+
+    assert component.names == ["kong"]
+    assert [(account.user, account.password) for account in component.accounts] == [("kong", "test-password")]
 
 
 def test_declared_but_unresolvable_accounts_are_unknown_not_none(wiring):
@@ -359,6 +396,47 @@ def test_external_mode_prefers_the_declared_datasource(wiring):
     assert (component.host, component.port) == ("aws.example.com", 3307)
     assert component.names == ["blog"]
     assert component.accounts[0].user == "wp"
+
+
+def test_native_external_wordpress_reads_all_fields_and_groups_matching_apps(wiring, monkeypatch):
+    connection = {
+        "WORDPRESS_DB_HOST": "mysql.test:3307",
+        "WORDPRESS_DB_NAME": "blog",
+        "WORDPRESS_DB_USER": "wp",
+        "WORDPRESS_DB_PASSWORD": "example-secret",
+    }
+    variables = {"name": "wordpress", "services": {"mysql": {
+        "providers": [{"type": "external", "drivers": ["mysql"]}],
+        "bindings": [
+            {"name": name, "value": value} for name, value in zip(
+                connection, ("{host}:{port}", "{database}", "{user}", "{password}"), strict=True
+            )
+        ],
+    }}}
+    files = {
+        "variables.json": json.dumps(variables),
+        "docker-compose.yml": "services:\n  wordpress:\n    env_file: .env\n",
+        ".env": "".join(f"{name}={value}\n" for name, value in connection.items()),
+    }
+    app_database = wiring(files).get_databases("wordpress-first")
+    component = app_database.components[0]
+    assert app_database.external_active
+    assert (component.host, component.port, component.names) == ("mysql.test", 3307, ["blog"])
+    assert (component.accounts[0].user, component.accounts[0].password) == ("wp", "example-secret")
+
+    manager = AppManger()
+    apps = [SimpleNamespace(app_id=app_id, app_name="wordpress", has_service_access=True,
+                            env=env, gitConfig=None, status=1) for app_id, env in (
+        ("wordpress-first", connection), ("wordpress-second", connection),
+        ("wordpress-third", {**connection, "WORDPRESS_DB_PASSWORD": "other-secret"}),
+    )]
+    monkeypatch.setattr(manager, "get_apps", lambda *args, **kwargs: apps)
+    monkeypatch.setattr("src.services.app_manager.GiteaManager", lambda: FakeGitea(files))
+    rows = manager.get_external_databases()
+    assert len(rows) == 2
+    assert [app["app_id"] for app in rows[0]["apps"]] == ["wordpress-first", "wordpress-second"]
+    assert [app["app_id"] for app in rows[1]["apps"]] == ["wordpress-third"]
+    assert (rows[0]["database_name"], rows[0]["username"], rows[0]["password"]) == ("blog", "wp", "example-secret")
 
 
 def test_a_literal_dollar_in_a_password_survives(wiring):

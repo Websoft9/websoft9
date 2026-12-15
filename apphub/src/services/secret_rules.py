@@ -28,6 +28,7 @@ from src.core.exception import CustomException
 
 SECRET_RULES_FILENAME = "secret-rules.json"
 SECRET_RULES_ENV = "WEBSOFT9_SECRET_RULES_PATH"
+SERVICE_SECRET_RULES_ENV = "WEBSOFT9_V3_SECRET_RULES_PATH"
 REQUIRED_PROFILES = ("base64", "fernet", "jwt")
 
 _RULE = re.compile(r"^(?P<profile>base64|fernet|jwt)(?::(?P<signing>[A-Za-z_][A-Za-z0-9_]*))?$")
@@ -113,6 +114,34 @@ def load_secret_rules() -> dict[str, dict[str, Any]]:
             raise _invalid(f"{candidate} is not valid JSON") from None
         return validate_secret_rules(payload)
     raise _invalid("the published dictionary is missing")
+
+
+def load_service_secret_rules() -> dict[str, dict[str, Any]]:
+    defaults = {
+        "password": {"type": "random", "charset": "alphanumeric", "length": 16},
+        "secretKey": {"type": "random", "charset": "alphanumeric", "length": 32},
+        "hex": {"type": "random_bytes", "encoding": "hex", "bytes": 16},
+        "base64": {"type": "random_bytes", "encoding": "base64", "bytes": 32},
+        "fernet": {"type": "random_bytes", "encoding": "base64url", "bytes": 32},
+        "jwt": {"type": "jwt", "algorithm": "HS256"},
+        "sha256": {"type": "hash", "algorithm": "sha256"},
+    }
+    candidates = _candidates()
+    if override := os.getenv(SERVICE_SECRET_RULES_ENV):
+        candidates.insert(0, Path(override))
+    else:
+        candidates = [candidate.with_name("secret-rules.v3.json") for candidate in candidates
+                      if candidate.name == SECRET_RULES_FILENAME] + candidates
+    for candidate in candidates:
+        try:
+            payload = json.loads(candidate.read_text(encoding="utf-8"))
+        except OSError:
+            continue
+        if not isinstance(payload, dict):
+            raise ValueError("Invalid service secret rules dictionary")
+        if "password" in payload or any(isinstance(rule, dict) and "type" in rule for rule in payload.values()):
+            return payload
+    return defaults
 
 
 def parse_secret_rule(rule: str) -> tuple[str, str]:

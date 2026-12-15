@@ -100,9 +100,34 @@ def test_get_apps_marks_active_stack_without_containers_as_error(monkeypatch):
     assert apps[0].error == 'No containers were created for this stack.'
 
 
-def test_get_app_by_id_marks_active_stack_without_containers_as_error(monkeypatch):
+def test_get_apps_recognizes_package_metadata_without_access_snapshot(monkeypatch):
     _patch_dependencies(monkeypatch)
     _clear_install_state()
+    stack, = FakePortainerManager().get_stacks(21)
+    stack['GitConfig'] = {'URL': 'https://git.example.test/app'}
+    monkeypatch.setattr(FakePortainerManager, 'get_stacks', lambda *_: [stack])
+    monkeypatch.setattr(AppManger, '_read_compose_metadata_safe', lambda *_: {
+        'app_name': 'sample', 'dist': 'community', 'version': '1.0',
+    })
+
+    app, = AppManger().get_apps(endpointId=21)
+
+    assert (app.app_name, app.app_dist, app.app_version) == ('sample', 'community', '1.0')
+    assert not app.is_compose_app
+    assert not app.has_service_access
+
+
+@pytest.mark.parametrize("template,has_access", [
+    ({}, None),
+    ({"services": {"worker": {"scope": "none"}}}, False),
+    ({"services": {"cache": {"scope": "public", "ports": [
+        {"port": 6379, "public": False, "endpoints": [{"scheme": "redis"}]},
+    ]}}}, True),
+])
+def test_get_app_by_id_preserves_declared_access_without_containers(monkeypatch, template, has_access):
+    _patch_dependencies(monkeypatch)
+    _clear_install_state()
+    monkeypatch.setattr(AppManger, '_read_installed_template', staticmethod(lambda app_id: template))
 
     app = AppManger().get_app_by_id('php_t87jd', endpointId=21)
 
@@ -110,6 +135,7 @@ def test_get_app_by_id_marks_active_stack_without_containers_as_error(monkeypatc
     assert app.status == 4
     assert app.error == 'No containers were created for this stack.'
     assert app.containers == []
+    assert app.has_access is has_access
 
 
 def test_get_apps_preserves_original_install_error(monkeypatch):

@@ -355,7 +355,7 @@ def test_install_validation_runs_every_gate(orchestration):
     assert ("ports", {"W9_HTTP_PORT_SET": 8080}) in orchestration.calls
 
 
-@pytest.mark.parametrize("metadata", [{"services": {}}, {"access": []}])
+@pytest.mark.parametrize("metadata", [{"services": {}}])
 def test_legacy_install_rejects_new_package_formats_before_deployment(tmp_path, monkeypatch, metadata):
     library = _library(tmp_path)
     variables_path = library / "wordpress" / "variables.json"

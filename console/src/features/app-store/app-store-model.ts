@@ -110,6 +110,7 @@ export type AppStoreDistribution = {
 export type AppStoreInstallProfile = {
     settings?: Record<string, string>
     is_external_database?: boolean
+    replaced_services?: string[]
 }
 
 type AppStoreAccessPort = {
@@ -121,18 +122,38 @@ type AppStoreAccessPort = {
     /** Classified from the endpoint roles: `ui` groups are the ones recommended a domain. */
     main_kind?: 'ui' | 'api' | 'infra'
     purpose?: string
+    usage?: string
     /** Every listener of the group, carrying the roles that describe what it serves. */
     endpoints?: Array<{ roles?: string[]; scheme?: string; path?: string }>
     scope?: 'public' | 'internal' | 'none'
     port_setting?: string
 }
 
+export type AppStoreServiceInstall = {
+    declared?: boolean
+    internal_only?: boolean
+    ports?: (AppStoreAccessPort & { scope: NonNullable<AppStoreAccessPort['scope']>; setting: string; public: boolean; requireDomain?: boolean; requireHttps?: boolean })[]
+    inventory?: (Omit<AppStoreAccessPort, 'container_port'> & { container_port: number | string | null })[]
+}
+
+export type AppStoreInstallPort = AppStoreAccessPort & { id: string; public: boolean; requireDomain?: boolean; requireHttps?: boolean }
+
+export function getServiceInstallPorts(install: AppStoreServiceInstall | null | undefined): AppStoreInstallPort[] | undefined {
+    if (!install) return undefined
+    if (install.internal_only) return []
+    return (install.ports ?? []).map((port) => ({
+        ...port,
+        id: `${port.service}:${port.container_port}/${port.protocol}`,
+        can_bind_domain: port.scope === 'public' && port.protocol === 'tcp' && port.requireDomain !== false
+            && Boolean(port.endpoints?.some(({ scheme }) => scheme === 'http' || scheme === 'https' || scheme === 'ws' || scheme === 'wss')),
+        port_setting: port.setting,
+    }))
+}
+
 export type AppStoreApp = {
-    service_install?: {
-        service: string; container_port: number; protocol: 'tcp'; role: string
-        ports?: (AppStoreAccessPort & { scope: NonNullable<AppStoreAccessPort['scope']>; setting: string })[]
-    } | null
-    access?: (AppStoreAccessPort & { id: string; public: boolean; default_mapped_port?: number | null })[] | null
+    service_install?: AppStoreServiceInstall | null
+    service_install_versions?: Record<string, Record<string, AppStoreServiceInstall | null>>
+    package_revision?: string
     unmanaged_ports?: (AppStoreAccessPort & { mapped_port: number })[] | null
     key?: string
     app_origin?: 'local' | 'development'
@@ -290,18 +311,29 @@ export function matchesAppStoreSearch(app: AppStoreApp, keyword: string) {
 }
 
 export function getAppStoreVersionSummary(app: AppStoreApp) {
-    const versions = (app.distribution ?? []).flatMap((item) => {
-        if (Array.isArray(item.value)) {
-            return item.value
-        }
+    return getAppStoreInstallDistributions(app).flatMap(({ versions }) => versions).join(', ')
+}
 
-        if (typeof item.value === 'string') {
-            return [item.value]
-        }
+const versionCollator = new Intl.Collator('en', { numeric: true, sensitivity: 'base' })
 
-        return []
+function sortAppStoreVersions(versions: string[]) {
+    return [...new Set(versions)].sort((left, right) => {
+        const latestOrder = Number(left.toLowerCase() === 'latest') - Number(right.toLowerCase() === 'latest')
+        if (latestOrder) return latestOrder
+        const leftVersion = /^v?(\d+(?:\.\d+)*)([^+]*)(?:\+.*)?$/i.exec(left)
+        const rightVersion = /^v?(\d+(?:\.\d+)*)([^+]*)(?:\+.*)?$/i.exec(right)
+        if (!leftVersion || !rightVersion) {
+            return Number(Boolean(rightVersion)) - Number(Boolean(leftVersion)) || versionCollator.compare(right, left)
+        }
+        const leftParts = leftVersion[1].split('.')
+        const rightParts = rightVersion[1].split('.')
+        for (let index = 0; index < Math.max(leftParts.length, rightParts.length); index += 1) {
+            const order = versionCollator.compare(rightParts[index] ?? '0', leftParts[index] ?? '0')
+            if (order) return order
+        }
+        return Number(Boolean(leftVersion[2])) - Number(Boolean(rightVersion[2]))
+            || versionCollator.compare(rightVersion[2], leftVersion[2])
     })
-    return versions.join(', ')
 }
 
 export function getAppStoreInstallDistributions(app: AppStoreApp): AppStoreInstallDistribution[] {
@@ -317,7 +349,7 @@ export function getAppStoreInstallDistributions(app: AppStoreApp): AppStoreInsta
 
             return {
                 dist,
-                versions,
+                versions: sortAppStoreVersions(versions),
             }
         })
         .filter((item) => item.versions.length > 0)
@@ -325,7 +357,11 @@ export function getAppStoreInstallDistributions(app: AppStoreApp): AppStoreInsta
 
 export function getPreferredAppStoreInstallDistribution(app: AppStoreApp) {
     const distributions = getAppStoreInstallDistributions(app)
-    return distributions[0] ?? { dist: 'community', versions: ['latest'] }
+    return distributions.find(({ dist }) => dist === 'community') ?? distributions[0] ?? { dist: 'community', versions: ['latest'] }
+}
+
+export function getDefaultAppStoreInstallVersion(versions: string[]) {
+    return sortAppStoreVersions(versions)[0] ?? ''
 }
 
 export function getPreferredAppStoreScreenshot(app: AppStoreApp) {

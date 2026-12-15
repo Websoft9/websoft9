@@ -46,16 +46,20 @@ import {
     APP_STORE_SYNC_FAILURE_MESSAGE_KEYS,
     getAppStoreInstallDistributions,
     getAppStoreSyncFeedback,
+    getDefaultAppStoreInstallVersion,
     getPreferredAppStoreInstallDistribution,
     getPreferredAppStoreScreenshot,
     getAppStoreVersionSummary,
+    getServiceInstallPorts,
     matchesAppStoreSearch,
     resolveAppStoreNotice,
     type AppStoreCatalogItem,
     type AppStoreApp,
+    type AppStoreServiceInstall,
 } from './app-store-model'
-import { checkPortAvailability, fetchPortSuggestions, isPortSettingKey, type PortCheckStatus, type PortSuggestion } from './app-store-ports'
-import { checkDomains, type DomainCheckResult } from './domain-check'
+import { checkPortAvailability, fetchPortSuggestions, isPortSettingKey, type PortCheckStatus, type PortProtocol, type PortSuggestion } from './app-store-ports'
+import { checkDomains, domainRecommendationBase, domainRecommendationCandidates, firstAvailableDomain, type DomainCheckResult } from './domain-check'
+import { DomainCheckIndicator } from './domain-check-indicator'
 import { readAppStoreSessionState, writeAppStoreSessionState, type AppStoreSessionState } from './app-store-session-state'
 import { useAppStoreApps } from './use-app-store-apps'
 import { useAppStoreCatalogs } from './use-app-store-catalogs'
@@ -398,19 +402,25 @@ type InstallPortGroup = {
 async function installApp(
     app: AppStoreApp,
     appId: string,
+    dist: string,
     version: string,
+    serviceInstall: AppStoreServiceInstall | null | undefined,
     settings: Record<string, string>,
     domainNames: string[],
     proxyEnabled: boolean,
     profile: string | null,
     portGroups: InstallPortGroup[] | null,
 ) {
-    const distribution = getPreferredAppStoreInstallDistribution(app)
-    const requestSettings = app.service_install
-        ? Object.fromEntries((portGroups ?? []).flatMap(({ id, mapped_port }) => {
-            const setting = app.access?.find((group) => group.id === id)?.port_setting
-            return setting && mapped_port != null ? [[setting, String(mapped_port)]] : []
-        }))
+    const installPorts = getServiceInstallPorts(serviceInstall)
+    const requestSettings = serviceInstall
+        ? {
+            ...(profile === 'external-db' ? Object.fromEntries(Object.entries(settings).filter(([key]) =>
+                ['W9_DB_HOST_SET', 'W9_DB_PORT_SET', 'W9_DB_NAME_SET', 'W9_DB_USER_SET', 'W9_DB_PASSWORD_SET'].includes(key),
+            )) : {}), ...Object.fromEntries((portGroups ?? []).flatMap(({ id, mapped_port }) => {
+                const setting = installPorts?.find((group) => group.id === id)?.port_setting
+                return setting && mapped_port != null ? [[setting, String(mapped_port)]] : []
+            }))
+        }
         : settings
     const response = await fetch(app.app_origin === 'local' ? '/api/apps/local/install' : '/api/apps/install', {
         method: 'POST',
@@ -422,13 +432,14 @@ async function installApp(
         body: JSON.stringify({
             app_name: app.key,
             edition: {
-                dist: distribution.dist,
+                dist,
                 version,
             },
             app_id: appId,
             proxy_enabled: proxyEnabled,
             domain_names: domainNames,
             settings: requestSettings,
+            ...(serviceInstall?.declared ? { port_groups: portGroups, direct_host: window.location.hostname, package_revision: app.package_revision } : {}),
             ...(profile ? { profile } : {}),
         }),
     })
@@ -456,6 +467,7 @@ async function testExternalDatabaseConnection(app: AppStoreApp, version: string,
         method: 'POST',
         body: JSON.stringify({
             app_name: app.key,
+            ...(app.app_origin === 'local' ? { app_origin: 'local' } : {}),
             app_version: version,
             profile,
             host: settings.W9_DB_HOST_SET,
@@ -939,7 +951,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
     const [isInstallMode, setIsInstallMode] = useState(false)
     const [installStep, setInstallStep] = useState(0)
     const [showOtherServices, setShowOtherServices] = useState(false)
-    const installAccessGrid = 'minmax(96px, 0.55fr) 282px minmax(0, 2.3fr)'
+    const installAccessGrid = 'minmax(112px, .85fr) minmax(260px, 1.65fr) minmax(200px, 2fr)'
     const [installSeedAppKey, setInstallSeedAppKey] = useState<string | null>(null)
     // The page unmounts on navigation, so the surface the operator left behind is kept outside the
     // component and read back on mount.
@@ -947,7 +959,13 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
     const sessionSettledRef = useRef(false)
     const skipInstallSeedRef = useRef(false)
     const [installName, setInstallName] = useState(() => appStoreSessionRef.current?.installName ?? '')
-    const [selectedVersion, setSelectedVersion] = useState(() => appStoreSessionRef.current?.selectedVersion ?? 'latest')
+    const [selectedDist, setSelectedDist] = useState(() => appStoreSessionRef.current?.selectedDist ?? '')
+    const [selectedVersion, setSelectedVersion] = useState(() => appStoreSessionRef.current?.selectedVersion ?? '')
+    const installDistributions = selectedApp ? getAppStoreInstallDistributions(selectedApp) : []
+    const selectedServiceInstall = selectedApp?.service_install_versions
+        ? selectedApp.service_install_versions[selectedDist]?.[selectedVersion]
+        : selectedApp?.service_install
+    const selectedPorts = useMemo(() => getServiceInstallPorts(selectedServiceInstall), [selectedServiceInstall])
     const [installSettings, setInstallSettings] = useState<Record<string, string>>(() => appStoreSessionRef.current?.installSettings ?? {})
     const [portCheckStates, setPortCheckStates] = useState<Record<string, PortCheckStatus>>({})
     const portInputRefs = useRef<Record<string, HTMLInputElement | null>>({})
@@ -1137,35 +1155,25 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
     // follow every layout change instead of being captured once when a dialog opens.
     const { rect: contentViewportRect, refresh: refreshContentViewport } = useContentScopeRect(contentScopeContainer)
     const favoriteSet = useMemo(() => new Set((favoritesData?.favorites ?? []).map((item) => item.toLowerCase())), [favoritesData?.favorites])
-    const selectedAppSettings = useMemo(() => {
+    const canonicalSelectedApp = useMemo(() => {
         const selectedAppKey = (selectedApp?.key ?? '').toLowerCase()
-        if (!selectedAppKey) {
-            return selectedApp?.settings ?? {}
-        }
-
-        const canonicalSelectedApp = apps.find((app) => (app.key ?? '').toLowerCase() === selectedAppKey)
-        return canonicalSelectedApp?.settings ?? selectedApp?.settings ?? {}
-    }, [apps, selectedApp])
-    const selectedAppProfiles = useMemo(() => {
-        const selectedAppKey = (selectedApp?.key ?? '').toLowerCase()
-        const canonicalSelectedApp = selectedAppKey
-            ? apps.find((app) => (app.key ?? '').toLowerCase() === selectedAppKey)
+        return selectedAppKey
+            ? apps.find((app) => app.app_origin === selectedApp?.app_origin && (app.key ?? '').toLowerCase() === selectedAppKey)
             : undefined
-        return canonicalSelectedApp?.profiles ?? selectedApp?.profiles ?? {}
     }, [apps, selectedApp])
+    const selectedAppSettings = canonicalSelectedApp?.settings ?? selectedApp?.settings ?? {}
+    const selectedAppProfiles = canonicalSelectedApp?.profiles ?? selectedApp?.profiles ?? {}
     const selectedProfileTemplateSettings = selectedInstallProfile
         ? selectedAppProfiles[selectedInstallProfile]?.settings ?? {}
         : {}
-    const externalDatabaseHelp = useMemo(() => {
-        const selectedAppKey = (selectedApp?.key ?? '').toLowerCase()
-        const canonicalSelectedApp = selectedAppKey
-            ? apps.find((app) => (app.key ?? '').toLowerCase() === selectedAppKey)
-            : undefined
-        return canonicalSelectedApp?.help?.db ?? selectedApp?.help?.db ?? ''
-    }, [apps, selectedApp])
+    const externalDatabaseHelp = canonicalSelectedApp?.help?.db ?? selectedApp?.help?.db ?? ''
     const isExternalDatabaseProfile = Boolean(
         selectedInstallProfile && selectedAppProfiles[selectedInstallProfile]?.is_external_database,
     )
+    const replacedServices = isExternalDatabaseProfile && selectedInstallProfile
+        ? selectedAppProfiles[selectedInstallProfile]?.replaced_services ?? []
+        : []
+    const activeAccess = selectedPorts?.filter((group) => !replacedServices.includes(group.service))
     const externalDatabaseSettingKeys = [
         'W9_DB_HOST_SET',
         'W9_DB_PORT_SET',
@@ -1303,22 +1311,14 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
         },
     } as const
     const domainSuffix = wildcardDomain ? `.${wildcardDomain}` : ''
-    const multiAccessGroups = (selectedApp?.access?.length ?? 0) > 1
-    /** The recommended host is `{app}-{role}` so Kong's admin and gateway read differently. */
-    const roleOfGroup = (groupId: string) => {
-        const group = (selectedApp?.access ?? []).find((item) => item.id === groupId)
-        const roles = [...new Set((group?.endpoints ?? []).flatMap((endpoint) => endpoint.roles ?? []))]
-        return roles[0] ?? groupId
+    const usageOfGroup = (groupId: string) => {
+        const group = (selectedPorts ?? []).find((item) => item.id === groupId)
+        return group?.usage?.trim() || group?.endpoints?.find(endpoint => endpoint.roles?.length)?.roles?.[0] || groupId
     }
-    const platformPrefixFor = (groupId: string) => {
-        // The install name can still be empty while seeding, so fall back to the app key.
-        const baseName = installName || selectedApp?.key || 'app'
-        if (!multiAccessGroups) return baseName
-        const role = roleOfGroup(groupId)
-        const sameRole = (selectedApp?.access ?? []).filter((item) => roleOfGroup(item.id) === role)
-        return sameRole.length > 1 ? `${baseName}-${groupId}` : `${baseName}-${role}`
+    const platformPrefixFor = (groupId: string, name = installName) => {
+        const groups = (selectedPorts ?? []).map(group => ({ id: group.id, usage: usageOfGroup(group.id) }))
+        return domainRecommendationBase(name || selectedApp?.key || 'app', groups.find(group => group.id === groupId), groups)
     }
-    const platformHostFor = (groupId: string) => `${platformPrefixFor(groupId)}${domainSuffix}`
     /** A port that has no value yet is only an error once the operator tried to install. */
     const accessPortFieldError = (groupId: string) => {
         const entry = serviceDomains[groupId]
@@ -1334,50 +1334,77 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
      * is requested, and when the range has nothing left the service's container port is tried.
      */
     const suggestAccessPort = async (groupId: string) => {
-        const usedPorts = () => new Set(Object.values(serviceDomainsRef.current).map((item) => item.port).filter(Boolean))
+        const groups = selectedPorts ?? []
+        const targetGroup = groups.find((group) => group.id === groupId)
+        const protocol = targetGroup?.protocol === 'udp' ? 'udp' : 'tcp'
+        const sibling = targetGroup && groups.find((group) => group.service === targetGroup.service
+            && group.container_port === targetGroup.container_port && group.protocol !== protocol)
+        const usedPorts = (table = serviceDomainsRef.current, forProtocol: PortProtocol = protocol) => new Set(groups
+            .filter((group) => group.id !== groupId && group.protocol === forProtocol && table[group.id]?.open)
+            .map((group) => Number(table[group.id]?.port))
+            .filter((port) => Number.isInteger(port) && port > 0))
         const assignPort = (port: number) => {
             const latest = serviceDomainsRef.current
             const target = latest[groupId]
             if (!target?.open || target.port) return
-            if (usedPorts().has(String(port))) return
+            if (usedPorts().has(port)) return
             autoSuggestedPortsRef.current[groupId] = String(port)
             // Updated eagerly: the next request in this batch reads the ref, not the state.
             serviceDomainsRef.current = { ...latest, [groupId]: { ...target, port: String(port) } }
             setServiceDomains((current) => {
                 const entryToFill = current[groupId]
                 if (!entryToFill?.open || entryToFill.port) return current
-                const taken = new Set(Object.values(current).map((item) => item.port).filter(Boolean))
-                if (taken.has(String(port))) return current
+                if (usedPorts(current).has(port)) return current
                 return { ...current, [groupId]: { ...entryToFill, port: String(port) } }
             })
         }
-        const isUsable = async (port: number) => {
-            if (usedPorts().has(String(port))) return false
+        const isUsable = async (port: number, allowUnchecked = true) => {
+            if (usedPorts().has(port)) return false
             try {
-                const result = await checkPortAvailability(port)
+                const result = await checkPortAvailability(port, protocol)
                 return result.available
             } catch {
                 // An unreachable check must not block the suggestion.
-                return true
+                return allowUnchecked
             }
         }
 
         const rejected = new Set<number>()
+        const entry = serviceDomainsRef.current[groupId]
+        if (!entry?.open || entry.port) return
+        if (sibling) {
+            const siblingEntry = serviceDomainsRef.current[sibling.id]
+            const siblingPort = siblingEntry?.open ? Number(siblingEntry.port) : 0
+            if (Number.isInteger(siblingPort) && siblingPort > 0 && siblingPort <= 65535) {
+                if (await isUsable(siblingPort, false)) {
+                    assignPort(siblingPort)
+                    return
+                }
+                rejected.add(siblingPort)
+            } else {
+                const exclude = [...new Set([...usedPorts(), ...usedPorts(serviceDomainsRef.current, sibling.protocol)])]
+                const shared = await fetchPortSuggestions([groupId], { exclude, protocols: [protocol, sibling.protocol] })
+                    .catch(() => [])
+                const port = shared.find((item) => item.key === groupId)?.port
+                if (port && await isUsable(port, false)) {
+                    assignPort(port)
+                    return
+                }
+                if (port) rejected.add(port)
+            }
+        }
         for (let attempt = 0; attempt < 4; attempt += 1) {
             const table = serviceDomainsRef.current
             const entry = table[groupId]
             if (!entry?.open || entry.port) return
             const exclude = [...new Set([
-                ...Object.entries(table)
-                    .filter(([gid]) => gid !== groupId)
-                    .map(([, item]) => Number((item.port ?? '').trim()))
-                    .filter((value) => Number.isFinite(value) && value > 0),
+                ...usedPorts(table),
                 ...rejected,
             ])]
 
             let candidate: number | null = null
             try {
-                const suggestions = await fetchPortSuggestions([groupId], { exclude })
+                const suggestions = await fetchPortSuggestions([groupId], { exclude, protocols: [protocol] })
                 candidate = suggestions.find((item) => item.key === groupId)?.port ?? null
             } catch {
                 return
@@ -1390,7 +1417,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
         }
 
         // The platform range had nothing left, so fall back to the port the app itself publishes.
-        const containerPort = (selectedApp?.access ?? []).find((group) => group.id === groupId)?.container_port ?? 0
+        const containerPort = targetGroup?.container_port ?? 0
         if (containerPort > 0 && !rejected.has(containerPort) && await isUsable(containerPort)) {
             assignPort(containerPort)
         }
@@ -1447,12 +1474,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
 
     /** Readable candidates (app, app1, app2 ...) that are still free in this dialog. */
     const candidatePlatformHosts = (base: string, used: Set<string>) => {
-        const hosts: string[] = []
-        for (let index = 0; index <= 9; index += 1) {
-            const host = `${base}${index === 0 ? '' : index}${domainSuffix}`
-            if (!used.has(host.toLowerCase())) hosts.push(host)
-        }
-        return hosts
+        return domainRecommendationCandidates(base, domainSuffix, used)
     }
 
     /** First candidate the platform reports as free, so the default can really install. */
@@ -1461,9 +1483,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
         const fallback = candidates[0] ?? `${base}${domainSuffix}`
         if (candidates.length === 0) return fallback
         try {
-            const result = await checkDomains(candidates, domainExpectedHost, {
-                excludeApp: selectedApp?.key ?? undefined,
-            })
+            const result = await checkDomains(candidates, domainExpectedHost, { fresh: true })
             setDomainCheck((current) => ({ ...current, ...result }))
             return candidates.find((host) => result[host]?.status === 'ok')
                 ?? candidates.find((host) => result[host]?.status !== 'conflict')
@@ -1476,7 +1496,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
 
     const addServiceDomain = (groupId: string) => {
         const entry = serviceDomainsRef.current[groupId] ?? { open: false, port: '', platformHost: null, customs: [] }
-        const bindable = (selectedApp?.access ?? []).find((group) => group.id === groupId)?.can_bind_domain !== false
+        const bindable = (selectedPorts ?? []).find((group) => group.id === groupId)?.can_bind_domain !== false
         if (!entry.platformHost && entry.customs.length === 0 && wildcardDomain && bindable) {
             // Reaching the app through the domain makes the host port unnecessary.
             void suggestFreePlatformHost(platformPrefixFor(groupId), groupId).then((host) => {
@@ -1515,7 +1535,11 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
             })
         })
     }
+    const automaticServiceDomains = useRef<Record<string, string>>({})
+    const preparedDomainName = useRef<string | null>(null)
+    const [isPreparingDomains, setIsPreparingDomains] = useState(false)
     const updateServiceDomain = (groupId: string, index: number, value: string) => {
+        if (index === -1) delete automaticServiceDomains.current[groupId]
         setServiceDomains((current) => {
             const entry = current[groupId] ?? { open: false, port: '', platformHost: null, customs: [] }
             if (index === -1) {
@@ -1527,6 +1551,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
         })
     }
     const removeServiceDomain = (groupId: string, kind: 'platform' | 'custom', index: number) => {
+        if (kind === 'platform') delete automaticServiceDomains.current[groupId]
         const entry = serviceDomains[groupId] ?? { open: false, port: '', platformHost: null, customs: [] }
         const next = kind === 'platform'
             ? { ...entry, platformHost: null }
@@ -1537,14 +1562,12 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
             setServiceDomains((current) => ({ ...current, [groupId]: next }))
             return
         }
-        const takenPorts = new Set(
-            Object.entries(serviceDomains)
-                .filter(([gid]) => gid !== groupId)
-                .map(([, item]) => (item.port ?? '').trim())
-                .filter(Boolean),
-        )
+        const groups = selectedPorts ?? []
+        const protocol = groups.find((group) => group.id === groupId)?.protocol
         const keptPort = (next.port ?? '').trim()
-        const resolvedPort = keptPort && !takenPorts.has(keptPort) ? keptPort : ''
+        const taken = groups.some((group) => group.id !== groupId && group.protocol === protocol
+            && serviceDomains[group.id]?.open && Number(serviceDomains[group.id]?.port) === Number(keptPort))
+        const resolvedPort = taken ? '' : keptPort
         serviceDomainsRef.current = { ...serviceDomainsRef.current, [groupId]: { ...next, open: true, port: resolvedPort } }
         setServiceDomains((current) => ({ ...current, [groupId]: { ...next, open: true, port: resolvedPort } }))
         if (!resolvedPort) {
@@ -1556,50 +1579,31 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
     useEffect(() => {
         if (!isInstallMode || !selectedApp) return
         setShowOtherServices(false)
-        const groups = selectedApp.access ?? []
-        const bindable = groups.filter((group) => (!group.scope || group.scope === 'public') && group.can_bind_domain !== false)
-        const recommended = bindable.find((group) => group.main_kind === 'ui') ?? bindable[0]
+        const groups = selectedPorts ?? []
         const next: Record<string, { open: boolean; port: string; platformHost: string | null; customs: string[] }> = {}
+        automaticServiceDomains.current = {}
+        preparedDomainName.current = null
         for (const group of groups) {
-            const hasRecommendedDomain = Boolean(wildcardDomain) && group.id === recommended?.id
-            // A group that already gets a domain is reachable through the gateway, so its host port
-            // stays closed until the operator asks for direct access.
-            const open = Boolean(group.public) && !hasRecommendedDomain
+            const secureDirect = group.endpoints?.some(({ scheme }) => scheme === 'https' || scheme === 'wss') ?? false
+            const open = group.public && !group.requireDomain && (!group.requireHttps || secureDirect)
             next[group.id] = {
                 open,
                 // Always ask the platform port range for a free port; the compose mapping is only the
                 // upstream default and can be occupied on this host.
                 port: '',
-                platformHost: hasRecommendedDomain ? platformHostFor(group.id) : null,
+                platformHost: null,
                 customs: [],
             }
         }
-        if (groups.length === 0) {
+        if (!selectedPorts && !selectedApp.service_install_versions) {
             next.__app = { open: true, port: '', platformHost: wildcardDomain ? (installName || 'app') : null, customs: [] }
         }
         setServiceDomains(next)
         serviceDomainsRef.current = next
         setInstallSubmitAttempted(false)
 
-        // The seeded default is only a first guess: swap it for the first host the
-        // platform reports as free, so an existing binding never blocks the install.
-        const seededGroup = recommended && wildcardDomain ? recommended.id : null
-        const seededHost = seededGroup ? next[seededGroup]?.platformHost ?? null : null
-        if (seededGroup && seededHost) {
-            void suggestFreePlatformHost(platformPrefixFor(seededGroup), seededGroup).then((host) => {
-                if (!host || host === seededHost) return
-                setServiceDomains((current) => {
-                    const target = current[seededGroup]
-                    if (!target || target.platformHost !== seededHost) return current
-                    const refined = { ...current, [seededGroup]: { ...target, platformHost: host } }
-                    serviceDomainsRef.current = refined
-                    return refined
-                })
-            })
-        }
-
         // Host ports come from the platform range, exactly like the install settings do.
-        const missing = groups.filter((group) => next[group.id].open && !next[group.id].port)
+        const missing = groups.filter(group => next[group.id].open && !(wildcardDomain && group.can_bind_domain !== false))
         if (missing.length > 0) {
             let cancelled = false
             const missingGroupIds = missing.map((group) => group.id)
@@ -1612,31 +1616,45 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
             })().finally(() => markAccessPortPending(missingGroupIds, false))
             return () => { cancelled = true }
         }
-    }, [isInstallMode, selectedApp, wildcardDomain])
-    // Renaming the app should carry the auto-derived domains along, while leaving edited ones alone.
-    const lastInstallNameRef = useRef(installName)
-    useEffect(() => {
-        const previous = lastInstallNameRef.current
-        lastInstallNameRef.current = installName
-        if (!isInstallMode || !selectedApp || previous === installName) return
-        setServiceDomains((current) => {
-            const next = { ...current }
-            let changed = false
-            for (const [groupId, entry] of Object.entries(current)) {
-                if (!entry.platformHost) continue
-                const previousPrefix = multiAccessGroups
-                    ? `${previous}-${roleOfGroup(groupId)}`
-                    : (previous || selectedApp.key || 'app')
-                if (entry.platformHost === `${previousPrefix}${domainSuffix}`) {
-                    next[groupId] = { ...entry, platformHost: platformHostFor(groupId) }
-                    changed = true
-                }
+    }, [isInstallMode, selectedApp, selectedPorts, selectedDist, selectedVersion, wildcardDomain])
+    async function prepareServiceDomains(name: string) {
+        if (!domainSuffix || preparedDomainName.current === name) return
+        const groups = (selectedPorts ?? []).filter(group => group.can_bind_domain !== false)
+        const initial = preparedDomainName.current === null
+        const occupied = usedDomainHosts()
+        for (const host of Object.values(automaticServiceDomains.current)) occupied.delete(host.toLowerCase())
+        const recommendations: Record<string, string> = {}
+        for (const group of groups) {
+            const entry = serviceDomainsRef.current[group.id]
+            if (!entry || (!initial && entry.platformHost !== automaticServiceDomains.current[group.id])) continue
+            const candidates = candidatePlatformHosts(platformPrefixFor(group.id, name), occupied)
+            const host = await firstAvailableDomain(candidates).catch(() => null)
+            if (host) {
+                recommendations[group.id] = host
+                occupied.add(host.toLowerCase())
             }
-            return changed ? next : current
-        })
-    }, [installName, isInstallMode, selectedApp, domainSuffix, multiAccessGroups])
+        }
+        const next = { ...serviceDomainsRef.current }
+        for (const group of groups) {
+            const entry = next[group.id]
+            const host = recommendations[group.id]
+            if (entry && host) next[group.id] = { ...entry, platformHost: host, open: initial ? false : entry.open }
+        }
+        automaticServiceDomains.current = recommendations
+        preparedDomainName.current = name
+        serviceDomainsRef.current = next
+        setServiceDomains(next)
+        for (const group of groups) {
+            if (next[group.id]?.open && !next[group.id].port) {
+                markAccessPortPending([group.id], true)
+                await suggestAccessPort(group.id).finally(() => markAccessPortPending([group.id], false))
+            }
+        }
+    }
 
-    const availableVersions = selectedApp ? getAppStoreInstallDistributions(selectedApp).flatMap((distribution) => distribution.versions) : []
+    const availableVersions = installDistributions.find(({ dist }) => dist === selectedDist)?.versions ?? []
+    const installSelectionValid = availableVersions.includes(selectedVersion)
+        && (!selectedApp?.service_install_versions || Boolean(selectedServiceInstall))
     // Readiness must come from the local image check alone: a historical `success` on the task can
     // outlive the images themselves (pruned or removed), which would advertise an app as ready when
     // the install would still have to pull.
@@ -1928,7 +1946,8 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
         const portKeys = portKeysFor(undefined, false)
         const blankPortSettings = blankPortsFor(undefined, false)
         setInstallName(normalizeInstallName(selectedApp.trademark ?? selectedApp.key ?? ''))
-        setSelectedVersion(distribution.versions[0] ?? 'latest')
+        setSelectedDist(distribution.dist)
+        setSelectedVersion(getDefaultAppStoreInstallVersion(distribution.versions))
         setInstallSettings({ ...templateSettings, ...blankPortSettings })
         setSelectedInstallProfile(null)
         setProfileInstallSettings(
@@ -2050,10 +2069,11 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
     // One polling loop covers every case: the first load, a failed lookup, an in-flight pull and a
     // pull that finishes while the dialog is open. Splitting these across two effects meant a single
     // failed request left the field showing "Prewarm images" even when the images were present.
-    const imageCheckKey = `${selectedApp?.key ?? ''}:${selectedVersion}`
-    const imageCheckPending = isInstallMode && imageCheck?.key !== imageCheckKey
+    const installOrigin = selectedApp?.app_origin === 'local' ? 'local' : 'official'
+    const imageCheckKey = `${installOrigin}:${selectedApp?.key ?? ''}:${selectedDist}:${selectedVersion}`
+    const imageCheckPending = isInstallMode && installSelectionValid && imageCheck?.key !== imageCheckKey
     const imageCheckFailed = isInstallMode && imageCheck?.key === imageCheckKey && imageCheck.state === 'failed'
-    const installPreparationPending = isInstallMode && (installSeedAppKey !== selectedApp?.key || isPortSuggestionPending || imageCheckPending || domainSettingsPending)
+    const installPreparationPending = isInstallMode && (installSeedAppKey !== selectedApp?.key || isPortSuggestionPending || imageCheckPending || domainSettingsPending || isPreparingDomains)
 
     useEffect(() => {
         setShowInstallPreparation(false)
@@ -2063,7 +2083,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
     }, [installPreparationPending, imageCheckKey])
 
     useEffect(() => {
-        if (!selectedApp?.key || !isInstallMode || !selectedVersion) {
+        if (!selectedApp?.key || !isInstallMode || !installSelectionValid) {
             setPrewarmStatus(null)
             setPrewarmQueueState(null)
             setImageCheck(null)
@@ -2083,7 +2103,9 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
             const timeout = window.setTimeout(() => controller?.abort(), 15_000)
             try {
                 const status = await requestJson<ImagePrewarmStatus>(
-                    `/api/apps/images/prewarm/status?app_name=${encodeURIComponent(selectedApp.key!)}&version=${encodeURIComponent(selectedVersion)}`,
+                    `/api/apps/images/prewarm/status?${new URLSearchParams({
+                        app_name: selectedApp.key!, version: selectedVersion, dist: selectedDist, origin: installOrigin,
+                    })}`,
                     { method: 'GET', signal: controller.signal },
                 )
                 if (cancelled) return
@@ -2108,7 +2130,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
             controller?.abort()
             window.clearTimeout(pollTimer)
         }
-    }, [isInstallMode, selectedApp?.key, selectedVersion, imageCheckKey, imageCheckRevision, installSeedAppKey])
+    }, [isInstallMode, installSelectionValid, selectedApp?.key, selectedVersion, selectedDist, installOrigin, imageCheckKey, imageCheckRevision, installSeedAppKey])
 
     function clearPortSuggestionSpinnerTimer() {
         if (portSuggestionSpinnerTimerRef.current !== null) {
@@ -2135,7 +2157,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
         })
     }
 
-    async function handlePortCheck(key: string, rawValue: string) {
+    async function handlePortCheck(key: string, rawValue: string, protocol?: PortProtocol) {
         const trimmedValue = rawValue.trim()
         const port = Number(trimmedValue)
         if (!/^\d+$/.test(trimmedValue) || !Number.isInteger(port) || port < 1 || port > 65535) {
@@ -2145,7 +2167,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
 
         setPortCheckStates((currentValue) => ({ ...currentValue, [key]: 'checking' }))
         try {
-            const result = await checkPortAvailability(port)
+            const result = await checkPortAvailability(port, protocol)
             setPortCheckStates((currentValue) => ({ ...currentValue, [key]: result.available ? 'available' : 'occupied' }))
         } catch {
             setPortCheckStates((currentValue) => ({ ...currentValue, [key]: 'failed' }))
@@ -2269,7 +2291,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
         }
 
         sessionSettledRef.current = true
-        const matchedApp = apps.find((app) => (app.key ?? '').toLowerCase() === stored.appKey.toLowerCase())
+        const matchedApp = apps.find((app) => app.app_origin === stored.appOrigin && (app.key ?? '').toLowerCase() === stored.appKey.toLowerCase())
         if (!matchedApp) {
             return
         }
@@ -2280,7 +2302,11 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
         openAppDetail(matchedApp, 'catalog')
         setIsInstallMode(stored.isInstallMode)
         setInstallName(stored.installName)
-        setSelectedVersion(stored.selectedVersion)
+        const distribution = getAppStoreInstallDistributions(matchedApp).find(({ dist }) => dist === stored.selectedDist)
+            ?? getPreferredAppStoreInstallDistribution(matchedApp)
+        setSelectedDist(distribution.dist)
+        setSelectedVersion(distribution.versions.includes(stored.selectedVersion)
+            ? stored.selectedVersion : getDefaultAppStoreInstallVersion(distribution.versions))
         setInstallSettings(stored.installSettings)
         setSelectedInstallProfile(stored.selectedInstallProfile)
         setProfileInstallSettings(stored.profileInstallSettings)
@@ -2301,8 +2327,10 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
 
         writeAppStoreSessionState({
             appKey: selectedApp.key,
+            appOrigin: selectedApp.app_origin,
             isInstallMode,
             installName,
+            selectedDist,
             selectedVersion,
             installSettings,
             selectedInstallProfile,
@@ -2311,7 +2339,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
             isDomainEnabled,
             customDomains,
         })
-    }, [selectedApp, isInstallMode, installName, selectedVersion, installSettings, selectedInstallProfile, profileInstallSettings, wildcardDomain, isDomainEnabled, customDomains])
+    }, [selectedApp, isInstallMode, installName, selectedDist, selectedVersion, installSettings, selectedInstallProfile, profileInstallSettings, wildcardDomain, isDomainEnabled, customDomains])
 
     useEffect(() => {
         if (!(contentScopeContainer instanceof HTMLElement) || (!selectedApp && !isFavoritesOpen)) {
@@ -2349,7 +2377,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
         if (pending.length === 0) return
         const timer = window.setTimeout(() => {
             setDomainCheckBusy((current) => [...new Set([...current, ...pending])])
-            void checkDomains(pending, domainExpectedHost, { excludeApp: selectedApp.key ?? undefined })
+            void checkDomains(pending, domainExpectedHost)
                 .then((result) => setDomainCheck((current) => ({ ...current, ...result })))
                 .catch(() => undefined)
                 .finally(() => setDomainCheckBusy((current) => current.filter((item) => !pending.includes(item))))
@@ -2357,12 +2385,13 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
         return () => window.clearTimeout(timer)
     }, [installStep, isInstallMode, selectedApp, domainCheckTargets, domainExpectedHost, domainCheck, domainCheckBusy])
 
+
     /** Manual check from the row; bypasses the cached answer for that hostname only. */
     const checkSingleDomain = (rawDomain: string) => {
         const target = normalizeCustomDomain(rawDomain)
         if (!target || domainCheckBusy.includes(target) || describeDomainFormatError(target)) return
         setDomainCheckBusy((current) => (current.includes(target) ? current : [...current, target]))
-        void checkDomains([target], domainExpectedHost, { fresh: true, excludeApp: selectedApp?.key ?? undefined })
+        void checkDomains([target], domainExpectedHost, { fresh: true })
             .then((result) => setDomainCheck((current) => ({ ...current, ...result })))
             .catch(() => undefined)
             .finally(() => setDomainCheckBusy((current) => current.filter((item) => item !== target)))
@@ -2400,54 +2429,8 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
                 : domainCheckBusy.includes(host)
                     ? 'checking'
                     : result?.status ?? 'unchecked'
-        const message = t(`appStorePage.install.domainCheck.${duplicatedHost ? 'duplicate' : formatError ?? status}`)
-        const tone = status === 'ok'
-            ? palette.accent
-            : status === 'conflict' || status === 'wrong_target'
-                ? palette.danger
-                : palette.subtleText
-        const iconStatus: PortCheckStatus | undefined = status === 'ok'
-            ? 'available'
-            : status === 'conflict' || status === 'wrong_target' || status === 'invalid' || status === 'duplicate'
-                ? 'invalid'
-                : status === 'not_found' || status === 'proxied' || status === 'skipped'
-                    ? 'failed'
-                    : undefined
-        return (
-            <Tooltip
-                title={(
-                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, whiteSpace: 'nowrap' }}>
-                        <Box component="span">{message}</Box>
-                        <Box
-                            component="button"
-                            type="button"
-                            onClick={(event) => {
-                                event.stopPropagation()
-                                checkSingleDomain(rawValue)
-                            }}
-                            sx={{
-                                border: 0, background: 'none', p: 0, cursor: 'pointer',
-                                fontSize: 12, fontWeight: 500, color: '#93c5fd',
-                                textDecoration: 'underline', whiteSpace: 'nowrap',
-                            }}
-                        >
-                            {t('appStorePage.install.domainCheck.recheck')}
-                        </Box>
-                    </Box>
-                )}
-                arrow
-                slotProps={{ tooltip: { sx: { borderRadius: 0, fontSize: 12, px: 1, py: 0.5, whiteSpace: 'nowrap' } } }}
-            >
-                <IconButton
-                    size="small"
-                    onClick={() => checkSingleDomain(rawValue)}
-                    aria-label={message}
-                    sx={{ position: 'absolute', right: 2, top: '50%', transform: 'translateY(-50%)', p: 0.25, color: tone, backgroundColor: palette.dialogBg, zIndex: 2 }}
-                >
-                    <PortCheckIcon status={iconStatus} size={15} />
-                </IconButton>
-            </Tooltip>
-        )
+        return <DomainCheckIndicator status={status} messageKey={duplicatedHost ? 'duplicate' : formatError ?? status}
+            onCheck={() => checkSingleDomain(rawValue)} />
     }
 
     // An open port is checked as soon as it has a value; the icon turns green without a click.
@@ -2460,9 +2443,10 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
             const key = `access-table:${groupId}`
             const status = portCheckStates[key]
             if (status === 'checking' || status === 'available' || status === 'occupied') continue
-            void handlePortCheck(key, value)
+            const protocol = selectedPorts?.find((item) => item.id === groupId)?.protocol
+            void handlePortCheck(key, value, protocol === 'udp' ? 'udp' : 'tcp')
         }
-    }, [isInstallMode, installStep, serviceDomains, portCheckStates])
+    }, [isInstallMode, installStep, serviceDomains, portCheckStates, selectedApp])
 
     // A port the platform picked can be taken by someone else later (for example while this row sat
     // closed). Silently swap it for another free one; ports typed by hand are never replaced.
@@ -2496,7 +2480,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
 
 
     async function handleInstallSubmit() {
-        if (installPreparationPending || imageCheckFailed) return
+        if (!installSelectionValid || installPreparationPending || imageCheckFailed) return
         if (!selectedApp) {
             return
         }
@@ -2509,9 +2493,10 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
         setInstallSubmitAttempted(true)
 
         // Every access group must end up reachable: a valid published port or a usable domain.
-        const accessGroups = selectedApp.access?.length
-            ? selectedApp.access
+        const accessGroups = selectedServiceInstall?.internal_only ? [] : activeAccess
+            ? activeAccess
             : [{ id: selectedApp.key ?? 'app', service: selectedApp.key ?? 'app', container_port: 0, protocol: 'tcp' as const, public: true }]
+        const activeDomainEntries = Object.entries(serviceDomains).filter(([id]) => accessGroups.some((group) => group.id === id))
         const seenPorts = new Map<string, string>()
         const seenHosts = new Map<string, string>()
         for (const group of accessGroups) {
@@ -2530,12 +2515,13 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
                     portInputRefs.current[group.id]?.focus()
                     return
                 }
-                if (seenPorts.has(port)) {
+                const portKey = `${Number(port)}/${group.protocol}`
+                if (seenPorts.has(portKey)) {
                     setInstallError(t('appStorePage.install.portCheck.duplicate'))
                     portInputRefs.current[group.id]?.focus()
                     return
                 }
-                seenPorts.set(port, group.id)
+                seenPorts.set(portKey, group.id)
                 if (portCheckStates[`access-table:${group.id}`] === 'occupied') {
                     setInstallError(t('appStorePage.install.portCheck.occupied', { port }))
                     return
@@ -2584,7 +2570,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
         // Local rules first: a malformed or duplicated hostname never reaches the resolver, so it
         // stops the install here with the reason spelled out in the row and in the error line.
         const seenDomains = new Set<string>()
-        for (const entry of Object.values(serviceDomains)) {
+        for (const [, entry] of activeDomainEntries) {
             const hosts = [normalizeCustomDomain(entry.platformHost ?? ''), ...entry.customs.map(normalizeCustomDomain)]
             for (const domain of hosts) {
                 if (!domain) continue
@@ -2609,10 +2595,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
         // other answers are advisory and only ask for confirmation.
         if (domainCheckTargets.length > 0) {
             try {
-                const fresh = await checkDomains(domainCheckTargets, domainExpectedHost, {
-                    fresh: true,
-                    excludeApp: selectedApp.key,
-                })
+                const fresh = await checkDomains(domainCheckTargets, domainExpectedHost, { fresh: true })
                 setDomainCheck(fresh)
                 const conflict = Object.values(fresh).find((item) => item.status === 'conflict')
                 if (conflict) {
@@ -2641,7 +2624,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
             const port = Number((entry.port ?? '').trim())
             if (!Number.isInteger(port)) continue
             try {
-                const result = await checkPortAvailability(port)
+                const result = await checkPortAvailability(port, group.protocol === 'udp' ? 'udp' : 'tcp')
                 setPortCheckStates((current) => ({ ...current, [`access-table:${group.id}`]: result.available ? 'available' : 'occupied' }))
                 if (!result.available) {
                     setInstallError(t('appStorePage.install.portCheck.occupied', { port }))
@@ -2666,9 +2649,9 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
             }
         }
 
-        const duplicatePortPair = Object.entries(serviceDomains).find(([gid, entry]) => (
+        const duplicatePortPair = activeDomainEntries.find(([gid, entry]) => (
             entry.open && (entry.port ?? '').trim() !== ''
-            && Object.entries(serviceDomains).some(([other, o]) => other !== gid && o.open && (o.port ?? '').trim() === (entry.port ?? '').trim())
+            && activeDomainEntries.some(([other, o]) => other !== gid && o.open && (o.port ?? '').trim() === (entry.port ?? '').trim())
         ))
         if (duplicatePortPair) {
             setInstallError(t('appStorePage.install.portCheck.duplicate'))
@@ -2703,7 +2686,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
         try {
             const domainNames: string[] = []
             if (selectedApp.is_web_app) {
-                for (const entry of Object.values(serviceDomains)) {
+                for (const [, entry] of activeDomainEntries) {
                     if (entry.platformHost) {
                         const host = normalizeCustomDomain(entry.platformHost)
                         if (!domainNames.includes(host)) domainNames.push(host)
@@ -2714,12 +2697,12 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
                     }
                 }
             }
-            const proxyEnabled = Boolean(selectedApp.is_web_app) && domainNames.length > 0
-            if (domainNames.length === 0) {
+            const proxyEnabled = Boolean(selectedServiceInstall || selectedApp.is_web_app) && domainNames.length > 0
+            if (domainNames.length === 0 && !selectedServiceInstall?.internal_only) {
                 domainNames.push(currentHostname)
             }
 
-            const installPortGroups: InstallPortGroup[] = (selectedApp.access ?? []).map((group) => {
+            const installPortGroups: InstallPortGroup[] = (activeAccess ?? []).map((group) => {
                 const entry = serviceDomains[group.id]
                 const groupDomains: string[] = []
                 if (entry?.platformHost) {
@@ -2746,9 +2729,11 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
             const installResult = await installApp(
                 selectedApp,
                 normalizedAppId,
+                selectedDist,
                 selectedVersion,
+                selectedServiceInstall,
                 effectiveInstallSettings,
-                domainNames.length > 0 ? domainNames : [currentHostname],
+                domainNames,
                 proxyEnabled,
                 selectedInstallProfile ?? null,
                 installPortGroups,
@@ -2795,7 +2780,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
         try {
             const task = await requestJson<ImagePrewarmTask>('/api/apps/images/prewarm', {
                 method: 'POST',
-                body: JSON.stringify({ app_name: selectedApp.key, version: selectedVersion, refresh: isPrewarmReady }),
+                body: JSON.stringify({ app_name: selectedApp.key, version: selectedVersion, dist: selectedDist, origin: installOrigin, refresh: isPrewarmReady }),
             })
             setPrewarmQueueState(task.queue_state)
         } catch (error) {
@@ -4453,34 +4438,28 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
                                                 </Box>) : null}
 
                                                 {installStep === 1 ? (() => {
-                                                    const groups = selectedApp.access?.length
-                                                        ? selectedApp.access
-                                                        : [{ id: selectedApp.key ?? 'app', service: selectedApp.key ?? 'app', container_port: 0, protocol: 'tcp' as const, public: true }]
-                                                    const publicGroups = groups.filter((group) => !group.scope || group.scope === 'public')
-                                                    const otherGroups = groups.filter((group) => group.scope && group.scope !== 'public')
+                                                    if (selectedServiceInstall?.internal_only) return null
+                                                    const groups = activeAccess
+                                                        ?? [{ id: selectedApp.key ?? 'app', service: selectedApp.key ?? 'app', container_port: 0, protocol: 'tcp' as const, public: true }]
+                                                    const sortedGroups = groups.toSorted((left, right) =>
+                                                        Number(left.can_bind_domain === false) - Number(right.can_bind_domain === false))
+                                                    const publicGroups = sortedGroups.filter((group) => !group.scope || group.scope === 'public')
+                                                    const otherGroups = sortedGroups.filter((group) => group.scope && group.scope !== 'public')
                                                     const cardSx = { border: `1px solid ${palette.border}`, borderRadius: 0, overflow: 'hidden' }
-                                                    const renderGroup = (group: typeof groups[number], separated: boolean) => (
+                                                    const renderGroup = (group: typeof groups[number]) => (
                                                         <Box
                                                             key={group.id}
-                                                            sx={{ display: 'grid', gridTemplateColumns: installAccessGrid, gap: 1, alignItems: 'center', px: 1.5, py: 1.25, borderTop: separated ? `1px solid ${palette.border}` : 0 }}
+                                                            sx={{ display: 'contents' }}
                                                         >
-                                                            <Box sx={{ minWidth: 0 }}>
-                                                                <Typography sx={{ fontSize: 13, color: palette.text }}>{group.service}</Typography>
-                                                                <Typography sx={{ fontSize: 12, color: palette.subtleText }}>
-                                                                    {group.endpoints?.length ? group.endpoints.map((endpoint, endpointIndex) => (
-                                                                        <Box component="span" key={endpointIndex} title={endpoint.path}>
-                                                                            {endpointIndex > 0 ? ' · ' : ''}{endpoint.roles?.join(', ') || endpoint.path || endpoint.scheme}
-                                                                        </Box>
-                                                                    )) : group.scope ? null : group.id}
-                                                                </Typography>
-                                                            </Box>
                                                             <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, minWidth: 0 }}>
-                                                                <Typography sx={{ flex: '0 0 auto', width: 68, textAlign: 'left', fontSize: 13, color: palette.text }}>
-                                                                    {group.container_port ? `${group.container_port}/${group.protocol.toUpperCase()}` : '—'}
+                                                                <Typography component="div" sx={{ flex: '0 0 auto', width: 92, textAlign: 'left', fontSize: 13, color: palette.text }}>
+                                                                    <span>{group.container_port ? `${group.container_port}/${group.protocol.toUpperCase()}` : '—'}</span>
+                                                                    {group.usage?.trim() && <Box component="span" sx={{ display: 'block', color: palette.subtleText, fontSize: 11, overflowWrap: 'anywhere' }}>{group.usage}</Box>}
                                                                 </Typography>
                                                                 <Typography sx={{ flex: '0 0 auto', fontSize: 13, color: palette.subtleText }}>-</Typography>
                                                                 <OutlinedInput
                                                                     size="small"
+                                                                    readOnly={!serviceDomains[group.id]?.open}
                                                                     inputRef={(element) => { portInputRefs.current[group.id] = element }}
                                                                     value={serviceDomains[group.id]?.open ? (serviceDomains[group.id]?.port ?? '') : ''}
                                                                     onChange={(event) => {
@@ -4525,7 +4504,8 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
                                                                                 const portValue = serviceDomains[group.id]?.port ?? ''
                                                                                 const rawPortStatus = portCheckStates[portKey]
                                                                                 const duplicatedPort = portValue.trim() !== '' && Object.entries(serviceDomains).some(([gid, entry]) => (
-                                                                                    gid !== group.id && entry.open && (entry.port ?? '').trim() === portValue.trim()
+                                                                                    gid !== group.id && entry.open && Number(entry.port) === Number(portValue)
+                                                                                    && groups.find((candidate) => candidate.id === gid)?.protocol === group.protocol
                                                                                 ))
                                                                                 const portStatus: PortCheckStatus | undefined = duplicatedPort ? 'invalid' : rawPortStatus
                                                                                 return (
@@ -4539,7 +4519,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
                                                                                                         type="button"
                                                                                                         onClick={(event) => {
                                                                                                             event.stopPropagation()
-                                                                                                            void handlePortCheck(portKey, portValue)
+                                                                                                            void handlePortCheck(portKey, portValue, group.protocol === 'udp' ? 'udp' : 'tcp')
                                                                                                         }}
                                                                                                         sx={{
                                                                                                             border: 0, background: 'none', p: 0, cursor: 'pointer',
@@ -4554,7 +4534,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
                                                                                             arrow
                                                                                             slotProps={{ tooltip: { sx: { borderRadius: 0, fontSize: 12, px: 1, py: 0.5, whiteSpace: 'nowrap' } } }}
                                                                                         >
-                                                                                            <IconButton size="small" disabled={portStatus === 'checking'} onClick={() => void handlePortCheck(portKey, portValue)} sx={{ p: 0.25 }}>
+                                                                                            <IconButton size="small" disabled={portStatus === 'checking'} onClick={() => void handlePortCheck(portKey, portValue, group.protocol === 'udp' ? 'udp' : 'tcp')} sx={{ p: 0.25 }}>
                                                                                                 <PortCheckIcon status={portStatus} size={14} />
                                                                                             </IconButton>
                                                                                         </Tooltip>
@@ -4568,6 +4548,8 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
                                                                                     : 'appStorePage.install.accessTable.openPort')} arrow>
                                                                                     <IconButton
                                                                                         size="small"
+                                                                                        aria-label={t(serviceDomains[group.id]?.open ? 'appStorePage.install.accessTable.closePort' : 'appStorePage.install.accessTable.openPort')}
+                                                                                        aria-pressed={Boolean(serviceDomains[group.id]?.open)}
                                                                                         onClick={() => toggleGroupPort(group.id)}
                                                                                         sx={{ p: 0, width: 22, height: 22, color: serviceDomains[group.id]?.open ? palette.accent : palette.placeholderText }}
                                                                                     >
@@ -4773,20 +4755,53 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
                                                             </Box>
                                                         </Box>
                                                     )
+                                                    const renderRows = (editable: typeof groups) => {
+                                                        const byService = new Map<string, typeof groups>()
+                                                        for (const row of editable) {
+                                                            const rows = byService.get(row.service) ?? []
+                                                            rows.push(row)
+                                                            byService.set(row.service, rows)
+                                                        }
+                                                        let offset = 0
+                                                        return [...byService].flatMap(([name, rows]) => {
+                                                            const start = offset + 1
+                                                            offset += rows.length
+                                                            const purpose = rows.find(row => row.purpose?.trim())?.purpose
+                                                            const roles = [...new Set(rows.flatMap(row => row.endpoints?.flatMap(endpoint => endpoint.roles ?? []) ?? []))]
+                                                            return [
+                                                                <Box key={name} sx={{ gridColumn: 1, gridRow: `${start} / span ${rows.length}`, alignSelf: 'stretch', display: 'grid', alignContent: 'center', px: 1.5, py: 1, overflowWrap: 'anywhere', borderTop: start > 1 ? `1px solid ${palette.border}` : 0 }}>
+                                                                    <Typography sx={{ fontSize: 13, color: palette.text }}>{name}</Typography>
+                                                                    {purpose || roles.length ? <Typography sx={{ fontSize: 12, color: palette.subtleText }}>{purpose || roles.join(' · ')}</Typography> : null}
+                                                                </Box>,
+                                                                ...rows.map((row, index) => {
+                                                                    const gridRow = start + index
+                                                                    const borderTop = gridRow > 1 ? `1px solid ${palette.border}` : 0
+                                                                    return <Box key={`${name}:${row.container_port}/${row.protocol}`} sx={{
+                                                                        display: 'contents',
+                                                                        '& > div > :nth-child(1)': { gridColumn: 2, gridRow, borderTop, alignSelf: 'stretch', alignItems: 'center', py: 1.25 },
+                                                                        '& > div > :nth-child(2)': { gridColumn: 3, gridRow, borderTop, alignSelf: 'stretch', alignContent: 'center', pr: 1.5, py: 1.25 },
+                                                                    }}>
+                                                                        {renderGroup(row)}
+                                                                    </Box>
+                                                                }),
+                                                            ]
+                                                        })
+                                                    }
+                                                    const installRowsSx = { display: 'grid', gridTemplateColumns: installAccessGrid, columnGap: 1 }
                                                     return (
                                                         <Box sx={{ display: 'grid', gap: 1, minWidth: 0 }}>
                                                             {publicGroups.length > 0 ? (
-                                                                <Box role="group" aria-label={t('appStorePage.install.accessTable.service')} sx={cardSx}>
-                                                                    <Box sx={{ display: 'grid', gridTemplateColumns: installAccessGrid, gap: 1, px: 1.5, py: 0.875, backgroundColor: palette.panelSoft, borderBottom: `1px solid ${palette.border}` }}>
-                                                                        <Typography sx={{ fontSize: 12, color: palette.subtleText }}>{t('appStorePage.install.accessTable.service')}</Typography>
+                                                                <Box role="group" aria-label={t('appStorePage.install.accessTable.service')} sx={{ ...cardSx, overflowX: 'auto' }}>
+                                                                    <Box sx={{ ...installRowsSx, minWidth: 600, py: 0.875, backgroundColor: palette.panelSoft, borderBottom: `1px solid ${palette.border}` }}>
+                                                                        <Typography sx={{ pl: 1.5, fontSize: 12, color: palette.subtleText }}>{t('appStorePage.install.accessTable.service')}</Typography>
                                                                         <Typography sx={{ fontSize: 12, color: palette.subtleText }}>{t('appStorePage.install.accessTable.port')}</Typography>
                                                                         <Typography sx={{ fontSize: 12, color: palette.subtleText }}>{t('appStorePage.install.accessTable.domain')}</Typography>
                                                                     </Box>
-                                                                    {publicGroups.map((group, index) => renderGroup(group, index > 0))}
+                                                                    <Box sx={{ ...installRowsSx, minWidth: 600 }}>{renderRows(publicGroups)}</Box>
                                                                 </Box>
                                                             ) : null}
                                                             {otherGroups.length > 0 ? (
-                                                                <Box role="group" aria-label={t('appStorePage.install.moreServices')} sx={cardSx}>
+                                                                <Box role="group" aria-label={t('appStorePage.install.moreServices')} sx={{ ...cardSx, overflowX: 'auto' }}>
                                                                     <Button
                                                                         fullWidth
                                                                         aria-expanded={showOtherServices}
@@ -4797,7 +4812,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
                                                                         {t('appStorePage.install.moreServices')}
                                                                         <ChevronDown aria-hidden="true" size={14} style={{ transform: showOtherServices ? 'rotate(180deg)' : undefined }} />
                                                                     </Button>
-                                                                    {showOtherServices ? otherGroups.map((group) => renderGroup(group, true)) : null}
+                                                                    {showOtherServices ? <Box sx={{ ...installRowsSx, minWidth: 600 }}>{renderRows(otherGroups)}</Box> : null}
                                                                 </Box>
                                                             ) : null}
                                                         </Box>
@@ -4805,6 +4820,27 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
                                                 })() : null}
 
                                                 {installStep === 0 ? (<Box>
+                                                    {installDistributions.length > 1 && <Box sx={{ mb: 2 }}>
+                                                        <Typography id="app-store-install-edition-label" sx={{ mb: 0.5, fontSize: 14, fontWeight: 400, color: palette.subtleText }}>{t('appStorePage.install.distributionLabel')}</Typography>
+                                                        <TextField
+                                                            select fullWidth size="small" sx={versionFieldSx}
+                                                            value={selectedDist}
+                                                            slotProps={{ select: { MenuProps: installDialogSelectMenuProps, labelId: 'app-store-install-edition-label' } }}
+                                                            onChange={(event) => {
+                                                                const dist = event.target.value
+                                                                const versions = installDistributions.find((item) => item.dist === dist)?.versions ?? []
+                                                                setSelectedDist(dist)
+                                                                setSelectedVersion(getDefaultAppStoreInstallVersion(versions))
+                                                                setInstallError(null)
+                                                                setSelectedInstallProfile(null)
+                                                                setInstallSettings(selectedApp.settings ?? {})
+                                                            }}
+                                                        >
+                                                            {installDistributions.map(({ dist }) => (
+                                                                <MenuItem key={dist} value={dist}>{t(`appStorePage.install.editionNames.${dist}`, { defaultValue: dist })}</MenuItem>
+                                                            ))}
+                                                        </TextField>
+                                                    </Box>}
                                                     <Typography sx={{ mb: 0.5, fontSize: 14, fontWeight: 400, color: palette.subtleText }}>{t('appStorePage.install.versionLabel')}</Typography>
                                                     {availableVersions.length > 1 ? (
                                                         <TextField
@@ -5187,6 +5223,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
                                     </Button>
                                 ) : installStep === 0 ? (
                                     <Button
+                                        disabled={!installSelectionValid}
                                         onClick={() => {
                                             const normalized = normalizeInstallName(installName)
                                             if (!isInstallNameValid(normalized)) {
@@ -5210,7 +5247,9 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
                                                     return
                                                 }
                                             }
-                                            setInstallStep(1)
+                                            setIsPreparingDomains(true)
+                                            void prepareServiceDomains(normalized).then(() => setInstallStep(1))
+                                                .finally(() => setIsPreparingDomains(false))
                                         }}
                                         variant="contained"
                                         sx={{ minWidth: 68, borderRadius: 0, boxShadow: 'none' }}

@@ -14,6 +14,9 @@ export type MyApp = {
     app_name?: string | null
     logo_url?: string | null
     app_dist?: string | null
+    has_service_access?: boolean
+    has_access?: boolean | null
+    has_databases?: boolean
     app_version?: string | null
     app_official: boolean
     is_compose_app?: boolean
@@ -156,7 +159,11 @@ function buildMyAppsStreamUrl(apiLocale: string) {
     return `/api/apps/stream?locale=${encodeURIComponent(apiLocale)}`
 }
 
-function mergeMyAppSummaryIntoDetail(previousData: MyApp, app: MyApp): MyApp {
+export function usesServiceAccessTables(app: Pick<MyApp, 'has_access' | 'has_service_access'>): boolean {
+    return app.has_access ?? Boolean(app.has_service_access)
+}
+
+export function mergeMyAppSummaryIntoDetail(previousData: MyApp, app: MyApp): MyApp {
     return {
         ...previousData,
         ...app,
@@ -164,6 +171,9 @@ function mergeMyAppSummaryIntoDetail(previousData: MyApp, app: MyApp): MyApp {
         logo_url: app.logo_url ?? previousData.logo_url,
         app_dist: app.app_dist ?? previousData.app_dist,
         app_version: app.app_version ?? previousData.app_version,
+        has_access: previousData.has_access,
+        has_databases: previousData.has_databases,
+        has_service_access: previousData.has_service_access,
         env: Object.keys(app.env ?? {}).length > 0 ? app.env : previousData.env,
         gitConfig: app.gitConfig ?? previousData.gitConfig,
         volumes: (app.volumes ?? []).length > 0 ? app.volumes : previousData.volumes,
@@ -196,11 +206,7 @@ export function useMyApps() {
                 }
 
                 queryClient.setQueryData(detailQueryKey, (previousData: MyApp | undefined) => {
-                    if (!previousData) {
-                        return app
-                    }
-
-                    return mergeMyAppSummaryIntoDetail(previousData, app)
+                    return previousData ? mergeMyAppSummaryIntoDetail(previousData, app) : undefined
                 })
             })
         }

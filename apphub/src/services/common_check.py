@@ -19,6 +19,8 @@ from src.services.install_profile import (
     validate_profile_settings,
 )
 from src.services.portainer_manager import PortainerManager
+from src.services.port_allocator import collect_port_binding_sources
+from src.services.port_claims import declared_port_claims, expand_port_claim
 from src.services.product_metadata import read_product_edition
 from src.services.proxy_manager import ProxyManager
 from src.services.service_package import prepare_service_package
@@ -105,7 +107,8 @@ def check_port_conflicts(settings: dict, app_name: str | None = None):
     # Ports claimed by apps currently being installed (not yet Docker-bound)
     installing_ports: set = set()
     for entry in appInstalling.values():
-        installing_ports.update(entry.get('reserved_ports') or set())
+        installing_ports.update(port for claim in entry.get('reserved_ports') or set()
+                    for port, _ in expand_port_claim(claim))
 
     docker_ports = _get_host_bound_ports()
     all_used = docker_ports | installing_ports
@@ -276,22 +279,40 @@ def install_validate(appInstall: appInstall, endpointId: int, library_path: str 
         app_id = appInstall.app_id
 
         # Check the app_name and app_version is exists in docker library
-        check_appName_and_appVersion(app_name, app_version, library_path)
         library_path = library_path or ConfigManager("system.ini").get_value("docker_library", "path")
         app_directory = os.path.join(library_path, app_name)
         service_compose = prepare_service_package(app_directory, appInstall, app_id)
+        if service_compose is None:
+            check_appName_and_appVersion(app_name, app_version, library_path)
 
         portainerManager = PortainerManager()
         giteaManager = GiteaManager()
 
         if service_compose is not None:
+            external = is_external_database_profile(app_directory, appInstall.profile)
+            if external:
+                settings = appInstall.settings or {}
+                validate_external_database_connection(
+                    get_external_database_type(app_directory),
+                    settings.get("W9_DB_HOST_SET", ""), settings.get("W9_DB_PORT_SET", ""),
+                    settings.get("W9_DB_NAME_SET"), settings.get("W9_DB_USER_SET", ""),
+                    settings.get("W9_DB_PASSWORD_SET", ""),
+                )
             check_appId(app_id, endpointId, giteaManager, portainerManager)
             if proxy_enabled:
                 check_domain_names(domain_names or [])
             check_endpointId(endpointId, portainerManager)
-            check_port_conflicts(appInstall.settings)
+            claims = declared_port_claims(service_compose)
+            if claims:
+                occupied = collect_port_binding_sources()
+                for claim in sorted(claims):
+                    if not expand_port_claim(claim).isdisjoint(occupied):
+                        port, _, protocol = claim.partition("/")
+                        raise CustomException(400, "Invalid Request", f"Port {port} is already in use ({protocol.upper()}).")
             return
 
+        if not domain_names:
+            raise CustomException(400, "Invalid Request", "An address is required for this application")
         validate_profile_settings(
             os.path.join(library_path, app_name),
             appInstall.profile,
