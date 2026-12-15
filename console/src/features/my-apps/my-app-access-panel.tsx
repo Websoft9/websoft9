@@ -1,5 +1,5 @@
 import { Alert, Box, Button, CircularProgress, IconButton, Menu, MenuItem, Portal, Radio, Switch, Typography } from '@mui/material'
-import { Check, EllipsisVertical, House, Info, KeyRound, Plug, PlugZap, ShieldCheck, ShieldOff, Undo2, X } from 'lucide-react'
+import { Check, EllipsisVertical, House, Info, KeyRound, Pencil, Plug, ShieldCheck, ShieldOff, X } from 'lucide-react'
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -7,6 +7,7 @@ import { SurfaceDialog, SurfaceFeedbackToast } from '../../shared/design-system/
 import { getSurfacePalette } from '../../shared/design-system/surface-theme'
 import { useConnectionUnavailable } from '../../shared/connection/connection-provider'
 import { isPlatformUnavailableError } from '../../shared/lib/api-error'
+import { checkPortAvailability, fetchPortSuggestions } from '../app-store/app-store-ports'
 import { checkDomains, domainRecommendationBase, domainRecommendationCandidates, firstAvailableDomain, type DomainCheckResult } from '../app-store/domain-check'
 import { DomainCheckIndicator } from '../app-store/domain-check-indicator'
 import { useMyAppAccess } from './use-my-app-access'
@@ -427,26 +428,229 @@ export function MyAppAccessPanel({ appId, appName, showAccessTables = false, dat
         return order.map(service => grouped.get(service)!)
     })()
     const [portDraft, setPortDraft] = useState<Record<string, string | null>>({})
-    const [portEditor, setPortEditor] = useState<{ key: string; value: string } | null>(null)
+    const [portApplied, setPortApplied] = useState<Record<string, string | null>>({})
+    const [portEditing, setPortEditing] = useState(false)
+    const portHeaderRef = useRef<HTMLTableCellElement | null>(null)
+    const portTableRef = useRef<HTMLTableElement | null>(null)
+    const [portFloatingBar, setPortFloatingBar] = useState<{ left: number; top: number } | null>(null)
+    const [portCheckStates, setPortCheckStates] = useState<Record<string, { status: 'idle' | 'checking' | 'available' | 'occupied' | 'failed'; message?: string }>>({})
+    const portCheckTimers = useRef<Record<string, number>>({})
+    const portCheckSequences = useRef<Record<string, number>>({})
     const editablePorts = serviceGroups.filter(group => group.container_port != null)
     const portKey = (group: typeof serviceGroups[number]) => `${group.service}:${group.container_port}/${group.protocol}`
-    const originalPort = (group: typeof serviceGroups[number]) => {
+    const isValidPort = (port: string) => /^\d{1,5}$/.test(port) && Number(port) >= 1 && Number(port) <= 65535
+    const serverPort = (group: typeof serviceGroups[number]) => {
         const port = group.configured_port ?? group.mapped_port
         return port == null ? null : String(port)
     }
-    const displayedPort = (group: typeof serviceGroups[number]) => Object.hasOwn(portDraft, portKey(group)) ? portDraft[portKey(group)] : originalPort(group)
-    const portChangeCount = editablePorts.filter(group => displayedPort(group) !== originalPort(group)).length
-    const draftPorts = editablePorts.flatMap(group => {
-        const port = displayedPort(group)
-        return port === null ? [] : [`${Number(port)}/${group.protocol}`]
-    })
-    const isValidPort = (port: string) => /^\d{1,5}$/.test(port) && Number(port) >= 1 && Number(port) <= 65535
-    const duplicatePortDraft = new Set(draftPorts).size !== draftPorts.length
-    const savePortDraft = (key: string, value: string) => {
-        if (!isValidPort(value)) return
-        setPortDraft(previous => ({ ...previous, [key]: String(Number(value)) }))
-        setPortEditor(null)
+    const originalPort = (group: typeof serviceGroups[number]) => {
+        const key = portKey(group)
+        return Object.hasOwn(portApplied, key) ? portApplied[key] : serverPort(group)
     }
+    const displayedPort = (group: typeof serviceGroups[number]) => {
+        const key = portKey(group)
+        return Object.hasOwn(portDraft, key) ? portDraft[key] : originalPort(group)
+    }
+    const portChangeCount = editablePorts.filter(group => displayedPort(group) !== originalPort(group)).length
+    const hasPortChanges = portChangeCount > 0
+    const isPortEditing = portEditing || hasPortChanges
+    const portValidationErrors = (() => {
+        const errors: Record<string, string> = {}
+        const claims = new Map<string, string>()
+        editablePorts.forEach(group => {
+            const key = portKey(group)
+            const draft = displayedPort(group)
+            if (draft === null) return
+            const value = draft.trim()
+            if (!isValidPort(value)) {
+                errors[key] = value ? t('appStorePage.install.portCheck.invalid') : t('appStorePage.install.portCheck.required')
+                return
+            }
+            const claim = `${Number(value)}/${group.protocol}`
+            const previous = claims.get(claim)
+            if (previous) {
+                errors[key] = t('appStorePage.install.portCheck.duplicate')
+                if (!errors[previous]) errors[previous] = t('appStorePage.install.portCheck.duplicate')
+                return
+            }
+            claims.set(claim, key)
+            const check = portCheckStates[key]
+            if (check?.status === 'occupied' || check?.status === 'failed') {
+                errors[key] = check.message || t('appStorePage.install.portCheck.failed')
+            }
+        })
+        return errors
+    })()
+    const portHasChecking = editablePorts.some(group => portCheckStates[portKey(group)]?.status === 'checking')
+    const canSavePortChanges = hasPortChanges && !portHasChecking && Object.keys(portValidationErrors).length === 0
+    const clearPortCheck = (key: string) => {
+        window.clearTimeout(portCheckTimers.current[key])
+        portCheckSequences.current[key] = (portCheckSequences.current[key] ?? 0) + 1
+        setPortCheckStates(previous => {
+            if (!Object.hasOwn(previous, key)) return previous
+            const next = { ...previous }
+            delete next[key]
+            return next
+        })
+    }
+    const schedulePortCheck = (key: string, value: string, protocol: string) => {
+        window.clearTimeout(portCheckTimers.current[key])
+        const sequence = (portCheckSequences.current[key] ?? 0) + 1
+        portCheckSequences.current[key] = sequence
+        if (!isValidPort(value)) {
+            setPortCheckStates(previous => ({ ...previous, [key]: { status: 'idle' } }))
+            return
+        }
+        const ownPorts = new Set(editablePorts
+            .map(group => originalPort(group))
+            .filter((port): port is string => port !== null)
+            .map(port => String(Number(port))))
+        if (ownPorts.has(String(Number(value)))) {
+            setPortCheckStates(previous => ({ ...previous, [key]: { status: 'available' } }))
+            return
+        }
+        setPortCheckStates(previous => ({ ...previous, [key]: { status: 'checking' } }))
+        portCheckTimers.current[key] = window.setTimeout(() => {
+            void checkPortAvailability(Number(value), protocol === 'udp' ? 'udp' : 'tcp')
+                .then(result => {
+                    if (portCheckSequences.current[key] !== sequence) return
+                    if (result.available) {
+                        setPortCheckStates(previous => ({ ...previous, [key]: { status: 'available' } }))
+                    } else {
+                        setPortCheckStates(previous => ({
+                            ...previous,
+                            [key]: {
+                                status: 'occupied',
+                                message: t('appStorePage.install.portCheck.occupied', { port: Number(value) }),
+                            },
+                        }))
+                    }
+                })
+                .catch(() => {
+                    if (portCheckSequences.current[key] !== sequence) return
+                    setPortCheckStates(previous => ({
+                        ...previous,
+                        [key]: { status: 'failed', message: t('appStorePage.install.portCheck.failed') },
+                    }))
+                })
+        }, 320)
+    }
+    const changePort = (group: typeof serviceGroups[number], rawValue: string) => {
+        const key = portKey(group)
+        const value = rawValue.replace(/\D/g, '').slice(0, 5)
+        setPortDraft(previous => ({ ...previous, [key]: value }))
+        if (value) schedulePortCheck(key, value, group.protocol)
+        else clearPortCheck(key)
+    }
+    const togglePort = (group: typeof serviceGroups[number]) => {
+        const key = portKey(group)
+        const current = displayedPort(group)
+        if (current !== null) {
+            clearPortCheck(key)
+            setPortDraft(previous => ({ ...previous, [key]: null }))
+            return
+        }
+        window.clearTimeout(portCheckTimers.current[key])
+        const sequence = (portCheckSequences.current[key] ?? 0) + 1
+        portCheckSequences.current[key] = sequence
+        setPortDraft(previous => ({ ...previous, [key]: '' }))
+        setPortCheckStates(previous => ({ ...previous, [key]: { status: 'checking' } }))
+        const exclude = [...new Set(editablePorts.flatMap(item => {
+            const displayed = displayedPort(item)
+            const original = originalPort(item)
+            return [displayed, original]
+                .filter((port): port is string => port !== null && isValidPort(port))
+                .map(port => Number(port))
+        }))]
+        void fetchPortSuggestions([key], {
+            exclude,
+            protocols: [group.protocol === 'udp' ? 'udp' : 'tcp'],
+        }).then(suggestions => {
+            if (portCheckSequences.current[key] !== sequence) return
+            const suggested = suggestions.find(item => item.key === key)?.port ?? null
+            if (suggested === null) {
+                setPortCheckStates(previous => ({ ...previous, [key]: { status: 'idle' } }))
+                return
+            }
+            setPortDraft(previous => ({ ...previous, [key]: String(suggested) }))
+            schedulePortCheck(key, String(suggested), group.protocol)
+        }).catch(() => {
+            if (portCheckSequences.current[key] !== sequence) return
+            setPortCheckStates(previous => ({
+                ...previous,
+                [key]: { status: 'failed', message: t('appStorePage.install.portCheck.failed') },
+            }))
+        })
+    }
+    const resetPortCheckTimers = () => {
+        Object.values(portCheckTimers.current).forEach(timer => window.clearTimeout(timer))
+        portCheckTimers.current = {}
+        portCheckSequences.current = {}
+    }
+    const cancelPortChanges = () => {
+        resetPortCheckTimers()
+        setPortDraft({})
+        setPortCheckStates({})
+        setPortEditing(false)
+    }
+    const applyPortChanges = () => {
+        if (!canSavePortChanges) return
+        setPortApplied(previous => {
+            const next = { ...previous }
+            editablePorts.forEach(group => {
+                const key = portKey(group)
+                if (!Object.hasOwn(portDraft, key)) return
+                const draft = portDraft[key]
+                next[key] = draft === null ? null : String(Number(draft))
+            })
+            return next
+        })
+        resetPortCheckTimers()
+        setPortDraft({})
+        setPortCheckStates({})
+        setPortEditing(false)
+        setFeedback({ severity: 'success', message: t('myAppsDetailPage.accessPanel.portUpdated') })
+    }
+    useEffect(() => () => {
+        Object.values(portCheckTimers.current).forEach(timer => window.clearTimeout(timer))
+    }, [])
+    useEffect(() => {
+        if (!isPortEditing) {
+            setPortFloatingBar(null)
+            return
+        }
+        let frame = 0
+        const update = () => {
+            frame = 0
+            const header = portHeaderRef.current
+            const table = portTableRef.current
+            if (!header || !table) return
+            const headerRect = header.getBoundingClientRect()
+            const tableRect = table.getBoundingClientRect()
+            const left = headerRect.left + headerRect.width / 2
+            const barHeight = 42
+            const floatingTop = window.innerHeight - barHeight - 48
+            const top = Math.min(floatingTop, tableRect.bottom + 8)
+            setPortFloatingBar(previous => {
+                if (previous
+                    && Math.abs(previous.left - left) < 0.5
+                    && Math.abs(previous.top - top) < 0.5) return previous
+                return { left, top }
+            })
+        }
+        const schedule = () => {
+            if (frame) return
+            frame = window.requestAnimationFrame(update)
+        }
+        update()
+        window.addEventListener('scroll', schedule, true)
+        window.addEventListener('resize', schedule)
+        return () => {
+            if (frame) window.cancelAnimationFrame(frame)
+            window.removeEventListener('scroll', schedule, true)
+            window.removeEventListener('resize', schedule)
+        }
+    }, [isPortEditing])
     const entryGroups = serviceGroups.filter(group => databaseOnly || group.roles.length > 0)
     const renderServiceCell = (service: string, rowCount: number) => (
         <td className="myapps-access-service-cell" rowSpan={rowCount}>
@@ -1296,13 +1500,22 @@ ${customCertIntermediate.trim()}`
                                 <span className="myapps-section-label-text">{t('myAppsDetailPage.accessPanel.networkTitle')}</span>
                             </div>
                         </div>
-                        <div className="myapps-access-inner-card">
-                            <table className="myapps-access-table is-network">
+                        <div className={`myapps-access-inner-card${isPortEditing ? ' is-port-editing' : ''}`}>
+                            <table className={`myapps-access-table is-network${isPortEditing ? ' has-port-changes' : ''}`} ref={portTableRef}>
                                 <thead><tr>
                                     <th className="myapps-access-col-service" scope="col">{t('myAppsDetailPage.accessPanel.colService')}</th>
-                                    <th className="myapps-access-col-port" scope="col">{t('myAppsDetailPage.accessPanel.colPortExpose')}</th>
-                                    <th className="myapps-access-col-entry" scope="col">{t('myAppsDetailPage.accessPanel.colPurpose')}</th>
-                                    <th scope="col">{t('myAppsDetailPage.accessPanel.colBoundDomains')}</th>
+                                    <th className="myapps-access-col-port" ref={portHeaderRef} scope="col">
+                                        <div className="myapps-access-port-header">
+                                            <span>{t('myAppsDetailPage.accessPanel.colPortExpose')}</span>
+                                            {!isPortEditing && (
+                                                <button className="myapps-access-port-header-edit" type="button" onClick={() => setPortEditing(true)}
+                                                    title={t('myAppsDetailPage.accessPanel.editHostPort')} aria-label={t('myAppsDetailPage.accessPanel.editHostPort')}>
+                                                    <Pencil size={14} />
+                                                </button>
+                                            )}
+                                        </div>
+                                    </th>
+                                    <th className="myapps-access-col-domain" scope="col">{t('myAppsDetailPage.accessPanel.colBoundDomains')}</th>
                                 </tr></thead>
                                 <tbody>
                                     {serviceGroupRows.flatMap(rows => rows.filter(group => group.container_port !== null).map((group, rowIndex, rows) => ({
@@ -1321,53 +1534,75 @@ ${customCertIntermediate.trim()}`
                                             group.forward_host === currentProfile?.forward_host && group.container_port === currentProfile?.forward_port)
                                         const key = portKey(group)
                                         const draftPort = displayedPort(group)
-                                        const currentPort = originalPort(group)
-                                        const changed = draftPort !== currentPort
-                                        const editor = portEditor?.key === key ? portEditor : null
+                                        const isPortOpen = draftPort !== null
                                         const portLabel = t('myAppsDetailPage.accessPanel.hostPort')
                                         const openLabel = t('myAppsDetailPage.accessPanel.openHostPort')
                                         const closeLabel = t('myAppsDetailPage.accessPanel.closeHostPort')
-                                        const confirmLabel = t('myAppsDetailPage.accessPanel.stageHostPort')
-                                        const cancelLabel = t('myAppsDetailPage.accessPanel.cancelHostPort')
-                                        const undoLabel = t('myAppsDetailPage.accessPanel.undoHostPort')
+                                        const portCheck = portCheckStates[key]
+                                        const portCheckStatus = portCheck?.status ?? 'idle'
+                                        const portError = portCheckStatus === 'checking' ? '' : (portValidationErrors[key] ?? '')
+                                        const portStatusTitle = portCheck?.message
+                                            ?? (portCheckStatus === 'checking' ? t('appStorePage.install.portCheck.checking')
+                                                : portCheckStatus === 'available' ? t('appStorePage.install.portCheck.available')
+                                                    : '')
                                         return (
                                             <tr className={rowIndex === 0 ? 'is-service-group-start' : undefined} key={`${group.service}-${group.container_port}-${group.protocol}`}>
                                                 {rowIndex === 0 && renderServiceCell(group.service, rowCount)}
-                                                <td>{group.container_port === null ? '—' : <div className="myapps-access-port-control">
-                                                    <span>{group.container_port}/{group.protocol.toUpperCase()}</span>
-                                                    <span aria-hidden="true">{'\u2192'}</span>
-                                                    <div className="myapps-access-port-field">
-                                                        {(editor || draftPort !== null) && (
-                                                            <input autoFocus={editor !== null && draftPort === null}
-                                                                aria-label={`${portLabel}: ${key}`} inputMode="numeric" maxLength={5} value={editor?.value ?? draftPort ?? ''}
-                                                                aria-invalid={Boolean(editor?.value && !isValidPort(editor.value))}
-                                                                onChange={event => setPortEditor({ key, value: event.target.value })}
+                                                <td className="myapps-access-port-cell">{group.container_port === null ? '—' : <>
+                                                    <div className="myapps-access-port-control is-editable">
+                                                        <div className="myapps-access-port-service">
+                                                            <span className="myapps-access-port-service-name">{group.container_port}/{group.protocol.toUpperCase()}</span>
+                                                            {usage && <span className="myapps-access-port-service-usage">{usage}</span>}
+                                                        </div>
+                                                        <span aria-hidden="true">{'\u2192'}</span>
+                                                        <div className={`myapps-access-port-entry${isPortOpen ? '' : ' is-closed'}${portError ? ' is-error' : ''}`}>
+                                                            <input
+                                                                aria-label={`${portLabel}: ${key}`}
+                                                                inputMode="numeric"
+                                                                maxLength={5}
+                                                                placeholder={isPortOpen ? t('appStorePage.install.portCheck.required') : t('myAppsDetailPage.accessPanel.portClosed')}
+                                                                readOnly={!isPortOpen}
+                                                                value={draftPort ?? ''}
+                                                                onChange={event => changePort(group, event.target.value)}
                                                                 onKeyDown={event => {
-                                                                    if (!editor || (event.key !== 'Enter' && event.key !== 'Escape')) return
+                                                                    if (event.key !== 'Enter') return
                                                                     event.preventDefault()
                                                                     event.stopPropagation()
-                                                                    if (event.key === 'Enter') savePortDraft(key, editor.value)
-                                                                    else setPortEditor(null)
+                                                                    const value = (draftPort ?? '').trim()
+                                                                    if (isValidPort(value)) {
+                                                                        setPortDraft(previous => ({ ...previous, [key]: String(Number(value)) }))
+                                                                        event.currentTarget.blur()
+                                                                    }
                                                                 }} />
-                                                        )}
-                                                        <div className="myapps-access-port-actions">
-                                                            {editor ? <>
-                                                                <IconButton size="small" title={confirmLabel} aria-label={`${confirmLabel}: ${key}`} disabled={!isValidPort(editor.value)}
-                                                                    onClick={() => savePortDraft(key, editor.value)}><Check size={15} /></IconButton>
-                                                                <IconButton size="small" title={cancelLabel} aria-label={`${cancelLabel}: ${key}`} onClick={() => setPortEditor(null)}><X size={15} /></IconButton>
-                                                            </> : <>
-                                                                {draftPort === null && !changed && <IconButton size="small" title={openLabel} aria-label={`${openLabel}: ${key}`}
-                                                                    onClick={() => setPortEditor({ key, value: '' })}><Plug size={14} /></IconButton>}
-                                                                {draftPort !== null && currentPort !== null && <IconButton className={group.mapped_port != null ? 'is-connected' : undefined} size="small" title={group.mapped_port != null ? closeLabel : t('myAppsDetailPage.accessPanel.publicPortUnconfirmed')} aria-label={`${closeLabel}: ${key}`}
-                                                                    onClick={() => setPortDraft(previous => ({ ...previous, [key]: null }))}><PlugZap size={14} /></IconButton>}
-                                                                {changed && <IconButton size="small" title={undoLabel} aria-label={`${undoLabel}: ${key}`}
-                                                                    onClick={() => setPortDraft(previous => ({ ...previous, [key]: currentPort }))}><Undo2 size={15} /></IconButton>}
-                                                            </>}
+                                                            {isPortOpen && portCheckStatus !== 'idle' && (
+                                                                <span
+                                                                    className={`myapps-access-port-status is-${portCheckStatus}`}
+                                                                    role="status"
+                                                                    title={portStatusTitle}
+                                                                    onClick={() => {
+                                                                        const value = (draftPort ?? '').trim()
+                                                                        if (isValidPort(value)) schedulePortCheck(key, value, group.protocol)
+                                                                    }}>
+                                                                    {portCheckStatus === 'checking'
+                                                                        ? <CircularProgress size={12} />
+                                                                        : portCheckStatus === 'available'
+                                                                            ? <Check size={14} />
+                                                                            : <X size={14} />}
+                                                                </span>
+                                                            )}
+                                                            <button
+                                                                aria-label={`${isPortOpen ? closeLabel : openLabel}: ${key}`}
+                                                                aria-pressed={isPortOpen}
+                                                                className={`myapps-access-port-toggle${isPortOpen ? ' is-on' : ''}`}
+                                                                onClick={() => togglePort(group)}
+                                                                title={isPortOpen ? closeLabel : openLabel}
+                                                                type="button">
+                                                                <Plug size={13} />
+                                                            </button>
                                                         </div>
-                                                        {!editor && draftPort === null && <span className="myapps-access-port-placeholder">{t(`myAppsDetailPage.accessPanel.${changed ? 'pendingHostPortClose' : 'portClosed'}`)}</span>}
                                                     </div>
-                                                </div>}</td>
-                                                <td className="myapps-access-entry-cell">{usage || '—'}</td>
+                                                    {portError && <div className="myapps-access-port-error" role="alert">{portError}</div>}
+                                                </>}</td>
                                                 <td>
                                                     {(() => {
                                                         if (!sortedBindings.length) {
@@ -1432,14 +1667,15 @@ ${customCertIntermediate.trim()}`
                                             </tr>
                                         )
                                     })}
-                                    {editablePorts.length === 0 && <tr><td colSpan={4}>{t('myAppsDetailPage.accessPanel.noManagedPorts')}</td></tr>}
+                                    {editablePorts.length === 0 && <tr><td colSpan={3}>{t('myAppsDetailPage.accessPanel.noManagedPorts')}</td></tr>}
                                 </tbody>
                             </table>
-                            {portChangeCount > 0 && <div className="myapps-access-port-draft">
-                                <span role="status"><strong>{t('myAppsDetailPage.accessPanel.portChangeCount', { count: portChangeCount })}</strong>
-                                    {t(`myAppsDetailPage.accessPanel.${duplicatePortDraft ? 'duplicatePortDraft' : 'portPreviewHint'}`)}</span>
-                                <Button size="small" onClick={() => { setPortDraft({}); setPortEditor(null) }}>{t('myAppsDetailPage.accessPanel.closePortPreview')}</Button>
-                            </div>}
+                            {isPortEditing && portFloatingBar && (
+                                <div className="myapps-access-port-floating" style={{ left: portFloatingBar.left, top: portFloatingBar.top }}>
+                                    <button className="myapps-access-port-header-action" type="button" onClick={cancelPortChanges}>{t('myAppsDetailPage.accessPanel.cancelPort')}</button>
+                                    <button className="myapps-access-port-header-action is-primary" type="button" disabled={!canSavePortChanges} onClick={applyPortChanges}>{t('myAppsDetailPage.accessPanel.savePort')}</button>
+                                </div>
+                            )}
                         </div>
                     </section>
                 </div>

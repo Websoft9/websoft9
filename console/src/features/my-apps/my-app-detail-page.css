@@ -37,7 +37,11 @@
 }
 
 .myapps-access-table.is-network .myapps-access-col-port {
-    width: 218px;
+    width: 300px;
+}
+
+.myapps-access-table.is-network .myapps-access-col-domain {
+    min-width: 220px;
 }
 
 .myapps-access-table.is-network .myapps-access-col-entry {
@@ -493,6 +497,315 @@
 
 .myapps-access-port-field:focus-within {
     border-color: var(--myapps-detail-accent);
+}
+
+.myapps-access-port-control.is-editable {
+    grid-template-columns: 92px max-content minmax(0, 1fr);
+    gap: 6px;
+    font-family: inherit;
+    font-size: 13px;
+}
+
+.myapps-access-port-service {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    flex: 0 0 92px;
+    gap: 2px;
+    width: 92px;
+    min-width: 0;
+    line-height: 1.25;
+    text-align: start;
+}
+
+.myapps-access-port-service-name {
+    color: var(--myapps-detail-text, currentColor);
+    font-size: 13px;
+    font-weight: 400;
+    line-height: 1.3;
+    white-space: nowrap;
+    max-width: 100%;
+}
+
+.myapps-access-port-service-usage {
+    max-width: 100%;
+    color: var(--myapps-detail-muted);
+    font-size: 11px;
+    font-weight: 400;
+    line-height: 1.25;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+.myapps-access-port-entry {
+    display: flex;
+    align-items: center;
+    box-sizing: border-box;
+    width: 100%;
+    height: 28px;
+    padding: 0 2px 0 8px;
+    border: 1px solid var(--myapps-detail-choice-border);
+    border-radius: 3px;
+    background: var(--myapps-detail-surface-soft);
+    transition: border-color .15s, box-shadow .15s;
+}
+
+.myapps-access-port-entry.is-closed {
+    background: var(--myapps-detail-surface-muted);
+}
+
+.myapps-access-port-entry:focus-within {
+    border-color: var(--myapps-detail-accent);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--myapps-detail-accent) 12%, transparent);
+}
+
+.myapps-access-port-entry.is-error {
+    border-color: var(--myapps-detail-danger);
+}
+
+.myapps-access-port-entry input {
+    flex: 1 1 auto;
+    min-width: 0;
+    width: auto;
+    border: 0;
+    outline: none;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+}
+
+.myapps-access-port-entry input[readonly] {
+    cursor: default;
+}
+
+.myapps-access-port-entry input::placeholder {
+    color: var(--myapps-detail-muted);
+}
+
+.myapps-access-port-status {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 20px;
+    width: 20px;
+    height: 22px;
+    color: var(--myapps-detail-muted);
+    cursor: pointer;
+}
+
+.myapps-access-port-status.is-available {
+    color: #15803d;
+}
+
+.myapps-access-port-status.is-occupied,
+.myapps-access-port-status.is-failed {
+    color: var(--myapps-detail-danger);
+}
+
+.myapps-access-port-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 22px;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: 0;
+    border-radius: 2px;
+    background: transparent;
+    color: var(--myapps-detail-subtle);
+    cursor: pointer;
+}
+
+.myapps-access-port-toggle:hover {
+    background: var(--myapps-detail-surface-muted);
+    color: var(--myapps-detail-accent);
+}
+
+.myapps-access-port-toggle.is-on {
+    color: var(--myapps-detail-accent);
+}
+
+.myapps-access-port-status+.myapps-access-port-toggle {
+    flex-basis: 28px;
+    width: 28px;
+    margin-inline-start: 2px;
+    padding-inline-start: 4px;
+    border-inline-start: 1px solid var(--myapps-detail-choice-border);
+}
+
+.myapps-access-port-error {
+    margin-top: 4px;
+    color: var(--myapps-detail-danger);
+    font-size: 11.5px;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+}
+
+.myapps-access-port-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-height: 26px;
+}
+
+.myapps-access-port-header>span {
+    white-space: nowrap;
+}
+
+.myapps-access-port-header-actions {
+    display: inline-flex;
+    align-items: center;
+    flex: 0 0 auto;
+    gap: 6px;
+}
+
+.myapps-access-port-header-edit {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border: 0;
+    border-radius: 3px;
+    background: transparent;
+    color: var(--myapps-detail-muted);
+    cursor: pointer;
+    transition: color .15s, background .15s;
+}
+
+.myapps-access-port-header-edit:hover {
+    color: var(--myapps-detail-accent);
+    background: var(--myapps-detail-surface-muted);
+}
+
+.myapps-access-port-header-action {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 26px;
+    padding: 0 11px;
+    border: 1px solid var(--myapps-detail-border);
+    border-radius: 4px;
+    background: transparent;
+    color: var(--myapps-detail-muted);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: border-color .15s, color .15s, background .15s;
+}
+
+.myapps-access-port-header-action:hover:not(:disabled) {
+    border-color: var(--myapps-detail-accent);
+    color: var(--myapps-detail-accent);
+    background: var(--myapps-detail-accent-soft, var(--myapps-detail-surface-muted));
+}
+
+.myapps-access-port-header-action.is-primary {
+    border-color: var(--myapps-detail-accent);
+    background: var(--myapps-detail-accent);
+    color: #fff;
+}
+
+.myapps-access-port-header-action.is-primary:hover:not(:disabled) {
+    background: var(--myapps-detail-accent);
+    color: #fff;
+    filter: brightness(.94);
+}
+
+.myapps-access-port-header-action.is-primary:disabled {
+    border-color: transparent;
+    background: color-mix(in srgb, var(--myapps-detail-accent) 35%, #fff);
+    color: #fff;
+    cursor: not-allowed;
+}
+
+.myapps-access-port-header-action:disabled {
+    opacity: .65;
+    cursor: not-allowed;
+}
+
+.myapps-access-port-floating {
+    position: fixed;
+    z-index: 1450;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    gap: 6px;
+    width: max-content;
+    max-width: 100%;
+    padding: 6px 7px;
+    border: 1px solid var(--myapps-detail-border);
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--myapps-detail-surface) 94%, transparent);
+    box-shadow: 0 6px 18px rgba(15, 23, 42, .12), 0 1px 2px rgba(15, 23, 42, .06);
+    backdrop-filter: blur(6px);
+    transform: translateX(-50%);
+}
+
+.myapps-access-port-floating .myapps-access-port-header-action {
+    height: 28px;
+    padding: 0 14px;
+    border-color: var(--myapps-detail-border);
+    background: var(--myapps-detail-surface);
+}
+
+.myapps-access-port-floating .myapps-access-port-header-action:hover:not(:disabled) {
+    border-color: var(--myapps-detail-accent);
+    color: var(--myapps-detail-accent);
+    background: var(--myapps-detail-surface-soft);
+}
+
+.myapps-access-port-floating .myapps-access-port-header-action.is-primary {
+    border-color: var(--myapps-detail-accent);
+    background: var(--myapps-detail-accent);
+    color: #fff;
+}
+
+.myapps-access-port-floating .myapps-access-port-header-action.is-primary:hover:not(:disabled) {
+    background: var(--myapps-detail-accent);
+    color: #fff;
+    filter: brightness(.94);
+}
+
+.myapps-access-inner-card.is-port-editing {
+    padding-bottom: 72px;
+}
+
+.myapps-access-table.has-port-changes .myapps-access-port-cell {
+    border-inline: 1px dashed var(--myapps-detail-accent);
+    background: color-mix(in srgb, var(--myapps-detail-accent) 4%, transparent);
+}
+
+.myapps-access-table.has-port-changes thead th.myapps-access-col-port {
+    border-bottom-color: transparent;
+}
+
+.myapps-access-table.has-port-changes tbody tr:first-child .myapps-access-port-cell {
+    position: relative;
+}
+
+.myapps-access-table.has-port-changes tbody tr:first-child .myapps-access-port-cell::before {
+    content: '';
+    position: absolute;
+    top: -1px;
+    right: 0;
+    left: 0;
+    z-index: 2;
+    border-top: 1px dashed var(--myapps-detail-accent);
+    pointer-events: none;
+}
+
+.myapps-access-table.has-port-changes tbody tr:last-child .myapps-access-port-cell {
+    border-bottom: 1px dashed var(--myapps-detail-accent);
 }
 
 .myapps-access-domain-cell {
