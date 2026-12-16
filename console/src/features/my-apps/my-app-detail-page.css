@@ -73,11 +73,20 @@
 }
 
 .myapps-access-credential-note {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
     margin: 6px 0 0;
     color: var(--myapps-detail-muted);
-    font-size: 13px;
-    line-height: 1.5;
+    font-size: 12.5px;
+    line-height: 1.6;
     overflow-wrap: anywhere;
+}
+
+.myapps-access-credential-note svg {
+    flex: 0 0 14px;
+    margin-top: 3px;
+    color: var(--myapps-detail-accent);
 }
 
 .myapps-access-credential-heading {
@@ -87,6 +96,58 @@
 .myapps-access-credential-group {
     padding: 12px;
     border: 1px solid var(--myapps-detail-border-strong, var(--myapps-detail-border));
+}
+
+.myapps-access-credentials-surface {
+    background: var(--myapps-detail-surface);
+}
+
+.myapps-access-credentials-surface .myapps-access-credential-group {
+    padding: 0;
+    border: 1px solid var(--myapps-detail-border-strong, var(--myapps-detail-border));
+    background: var(--myapps-detail-surface-soft);
+    box-shadow: var(--myapps-detail-shadow-card, 0 2px 8px rgba(15, 23, 42, 0.04));
+    overflow: hidden;
+}
+
+.myapps-access-credentials-surface .myapps-access-credential-group .myapps-section-label-bar {
+    padding: 10px 14px;
+    background: var(--myapps-detail-accent-soft);
+    border-bottom: 1px solid var(--myapps-detail-border);
+}
+
+.myapps-access-credentials-surface .myapps-access-credential-group .myapps-section-label-text {
+    color: var(--myapps-detail-text-strong);
+}
+
+.myapps-access-credentials-surface .myapps-access-credential-note {
+    margin: 0;
+    padding: 9px 14px;
+    border-bottom: 1px solid var(--myapps-detail-border);
+    background: var(--myapps-detail-surface);
+    font-size: 12.5px;
+    line-height: 1.65;
+}
+
+.myapps-access-credentials-surface .myapps-access-credential-fields {
+    margin-top: 0;
+    padding: 6px 14px;
+    border: 0;
+    background: var(--myapps-detail-surface);
+}
+
+.myapps-access-credentials-surface .myapps-access-credential-fields>*+* {
+    border-top: 1px solid var(--myapps-detail-border);
+}
+
+.myapps-access-credentials-surface .myapps-creds-label {
+    color: var(--myapps-detail-text);
+    font-weight: 600;
+}
+
+.myapps-access-credentials-surface .myapps-creds-value {
+    border-color: var(--myapps-detail-border);
+    background: var(--myapps-detail-surface-soft);
 }
 
 .myapps-access-credential-help {
@@ -778,6 +839,14 @@
 
 .myapps-access-inner-card.is-port-editing {
     padding-bottom: 72px;
+}
+
+.myapps-access-table.has-port-changes .myapps-access-domain-column a,
+.myapps-access-table.has-port-changes .myapps-access-domain-column button,
+.myapps-access-table.has-port-changes .myapps-access-domain-column .MuiIconButton-root {
+    pointer-events: none;
+    opacity: .45;
+    cursor: not-allowed;
 }
 
 .myapps-access-table.has-port-changes .myapps-access-port-cell {

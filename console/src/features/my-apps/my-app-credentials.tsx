@@ -1,7 +1,6 @@
-import { CircleHelp, Download, KeyRound, RefreshCw, X } from 'lucide-react'
+import { Download, Info, KeyRound, RefreshCw, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Tooltip } from '@mui/material'
 import { IconCopy, IconEye, IconEyeOff } from './my-app-credential-icons'
 
 import { executeMyAppCliCommand, readMyAppCredential, type MyAppCliCommand, type MyAppCliCommandResult, type MyAppCredentialDescriptor, type MyAppCredentialResult } from './use-my-app-access'
@@ -261,16 +260,13 @@ export function MyAppCredentials({ appId, credentials, cliCommands, title, note,
             <div className="myapps-section-label-bar">
                 <span className="myapps-section-label-indicator" aria-hidden="true" />
                 <h3 className="myapps-section-label-text myapps-access-credential-heading">{title}</h3>
-                {note && (
-                    <Tooltip title={note} placement="top" disableInteractive leaveDelay={0}
-                        slotProps={{
-                            popper: { sx: { zIndex: 1520 } },
-                            tooltip: { sx: { borderRadius: 0, fontSize: 13, lineHeight: 1.5, maxWidth: 'min(360px, calc(100vw - 32px))' } },
-                        }}>
-                        <span className="myapps-access-credential-help" tabIndex={0}><CircleHelp size={15} aria-hidden="true" /></span>
-                    </Tooltip>
-                )}
             </div>
+            {note && (
+                <p className="myapps-access-credential-note">
+                    <Info size={14} aria-hidden="true" />
+                    <span>{note}</span>
+                </p>
+            )}
             <div className="myapps-access-credential-fields">{fields}</div>
         </section>
     )
@@ -282,7 +278,12 @@ export function MyAppCredentials({ appId, credentials, cliCommands, title, note,
                     <div className="myapps-access-entry-title-row">
                         <div className="myapps-access-entry-title">{t('myAppsDetailPage.accessPanel.runtimeCredentials.title')}</div>
                     </div>
-                    {note && <p className="myapps-access-credential-note">{note}</p>}
+                    {note && (
+                        <p className="myapps-access-credential-note">
+                            <Info size={14} aria-hidden="true" />
+                            <span>{note}</span>
+                        </p>
+                    )}
                     {fields}
                 </div>
             </div>

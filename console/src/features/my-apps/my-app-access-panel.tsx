@@ -1,5 +1,5 @@
 import { Alert, Box, Button, CircularProgress, IconButton, Menu, MenuItem, Portal, Radio, Switch, Typography } from '@mui/material'
-import { Check, EllipsisVertical, House, Info, KeyRound, Pencil, Plug, ShieldCheck, ShieldOff, X } from 'lucide-react'
+import { Check, EllipsisVertical, House, Info, KeyRound, Pencil, Plug, ShieldCheck, ShieldOff, Unplug, X } from 'lucide-react'
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -37,6 +37,23 @@ type MyAppAccessPanelProps = {
 type AccessFeedback = {
     severity: 'success' | 'error' | 'warning'
     message: string
+}
+
+type PortUpdateItem = {
+    service: string
+    container_port: number
+    protocol: 'tcp' | 'udp'
+    mapped_port: number | null
+}
+
+type PortConfirmSummary = {
+    key: string
+    service: string
+    containerPort: number | null
+    protocol: string
+    usage: string
+    before: string | null
+    after: string | null
 }
 
 type AccountEntry = {
@@ -292,7 +309,7 @@ export function MyAppAccessPanel({ appId, appName, showAccessTables = false, dat
     const proxyHosts = data?.proxy_hosts ?? []
     const serviceGroups = data?.service_groups ?? []
     const rootUrlGroup = (domain: string) => serviceGroups.find(group =>
-        (group.can_set_primary_domain || (group.service === 'wordpress' && group.container_port === 80)) &&
+        group.can_set_primary_domain &&
         group.bindings.some(binding => binding.enabled !== false && binding.domain_names.includes(domain)))
     const pendingRootGroup = pendingRootDomain ? rootUrlGroup(pendingRootDomain) : undefined
     const showRootImpact = !pendingRootGroup?.can_set_primary_domain || pendingRootGroup.domain_updates_environment
@@ -312,13 +329,13 @@ export function MyAppAccessPanel({ appId, appName, showAccessTables = false, dat
     const recommendedBindDomain = bindRecommendation?.key === recommendationKey ? bindRecommendation.host : null
     const bindDialogDomainInput = bindDialogDomainDraft ?? recommendedBindDomain ?? ''
     useEffect(() => {
-        if (!isBindDialogOpen || !recommendationKey) return
+        if (!isBindDialogOpen || !recommendationKey || isBindDialogSubmitting) return
         let cancelled = false
         void firstAvailableDomain(recommendationKey.split(',')).catch(() => null).then(host => {
             if (!cancelled) setBindRecommendation({ key: recommendationKey, host })
         })
         return () => { cancelled = true }
-    }, [isBindDialogOpen, recommendationKey])
+    }, [isBindDialogOpen, isBindDialogSubmitting, recommendationKey])
     const bindDomainHasSuffix = Boolean(bindDomainSuffix) && bindDialogDomainInput.toLowerCase().endsWith(bindDomainSuffix.toLowerCase())
     const bindCheckKey = [...new Set([...bindDialogDomains, bindDialogDomainInput]
         .map(domain => domain.trim().toLowerCase()).filter(isDomainBindingValue))].join(',')
@@ -378,7 +395,6 @@ export function MyAppAccessPanel({ appId, appName, showAccessTables = false, dat
     const deletingGroup = showAccessTables && showDeleteConfirm && selectedDomainName === null
         ? serviceGroups.find(group => group.bindings.some(host => host.proxy_id === currentProxyHost?.proxy_id))
         : undefined
-    const isWordPressWeb = deletingGroup?.service === 'wordpress' && deletingGroup.container_port === 80
     const replacementBinding = deletingGroup?.bindings.find(binding => binding.proxy_id !== currentProxyHost?.proxy_id
         && binding.enabled !== false && binding.domain_names.length > 0)
     const replacementDirectUrl = deletingGroup?.entries.find(entry => entry.direct_url)?.direct_url
@@ -386,10 +402,10 @@ export function MyAppAccessPanel({ appId, appName, showAccessTables = false, dat
         ? `${replacementBinding.certificate_id ? 'https' : 'http'}://${replacementBinding.domain_names[0]}`
         : replacementDirectUrl && new URL(replacementDirectUrl).origin
     const needsDeleteFallback = Boolean(deletingGroup && !replacementUrl && !deletingGroup.mapped_port && !deletingGroup.configured_port)
-    const canPublishDeleteFallback = needsDeleteFallback && Boolean(isWordPressWeb || deletingGroup?.domain_scheme)
+    const canPublishDeleteFallback = needsDeleteFallback && Boolean(deletingGroup?.domain_scheme)
     const deleteFallback = deleteFallbackChoice ?? (canPublishDeleteFallback ? 'publish' : null)
     const deletingRootBinding = Boolean(deletingGroup?.primary_domain
-        && (isWordPressWeb || deletingGroup.can_set_primary_domain || deletingGroup.domain_updates_environment)
+        && (deletingGroup.can_set_primary_domain || deletingGroup.domain_updates_environment)
         && currentProxyHost?.domain_names.includes(deletingGroup.primary_domain))
     const replacementOptions = deletingRootBinding ? (deletingGroup?.bindings ?? []).flatMap(binding =>
         binding.proxy_id === currentProxyHost?.proxy_id || binding.enabled === false ? [] : binding.domain_names.map(domain => ({
@@ -412,8 +428,8 @@ export function MyAppAccessPanel({ appId, appName, showAccessTables = false, dat
         ...(!isDeleting && { '&:hover': { backgroundColor: selected ? palette.accentSoft : palette.panelHover } }),
     })
     const deleteChoiceRadioSx = { p: 0.25, flexShrink: 0, color: palette.subtleText } as const
-    const deleteRebuildHint = deletingRootBinding && !isWordPressWeb && deletingGroup?.domain_updates_environment && replacementOptions.length > 0
-        ? t('myAppsDetailPage.accessPanel.deleteRootUrlManualRebuild')
+    const deleteRebuildHint = deletingRootBinding && deletingGroup?.domain_updates_environment && replacementOptions.length > 0
+        ? t('myAppsDetailPage.accessPanel.rootUrlRedeployHint')
         : null
     const serviceGroupRows = (() => {
         const order: string[] = []
@@ -430,6 +446,10 @@ export function MyAppAccessPanel({ appId, appName, showAccessTables = false, dat
     const [portDraft, setPortDraft] = useState<Record<string, string | null>>({})
     const [portApplied, setPortApplied] = useState<Record<string, string | null>>({})
     const [portEditing, setPortEditing] = useState(false)
+    const [isPortSaving, setIsPortSaving] = useState(false)
+    const [showPortSaveConfirm, setShowPortSaveConfirm] = useState(false)
+    const [portConfirmSummary, setPortConfirmSummary] = useState<PortConfirmSummary[]>([])
+    const [portSaveError, setPortSaveError] = useState<string | null>(null)
     const portHeaderRef = useRef<HTMLTableCellElement | null>(null)
     const portTableRef = useRef<HTMLTableElement | null>(null)
     const [portFloatingBar, setPortFloatingBar] = useState<{ left: number; top: number } | null>(null)
@@ -483,6 +503,24 @@ export function MyAppAccessPanel({ appId, appName, showAccessTables = false, dat
     })()
     const portHasChecking = editablePorts.some(group => portCheckStates[portKey(group)]?.status === 'checking')
     const canSavePortChanges = hasPortChanges && !portHasChecking && Object.keys(portValidationErrors).length === 0
+    const portConfirmSummaries = editablePorts.flatMap((group): PortConfirmSummary[] => {
+        const original = originalPort(group)
+        const current = displayedPort(group)
+        if (original === current) return []
+        const normalize = (value: string | null) => value === null ? null : isValidPort(value) ? String(Number(value)) : value
+        const before = normalize(original)
+        const after = normalize(current)
+        if (before === after) return []
+        return [{
+            key: portKey(group),
+            service: group.service,
+            containerPort: group.container_port,
+            protocol: group.protocol,
+            usage: group.usage?.trim() || group.roles.join(' · '),
+            before,
+            after,
+        }]
+    })
     const clearPortCheck = (key: string) => {
         window.clearTimeout(portCheckTimers.current[key])
         portCheckSequences.current[key] = (portCheckSequences.current[key] ?? 0) + 1
@@ -593,23 +631,90 @@ export function MyAppAccessPanel({ appId, appName, showAccessTables = false, dat
         setPortCheckStates({})
         setPortEditing(false)
     }
-    const applyPortChanges = () => {
-        if (!canSavePortChanges) return
-        setPortApplied(previous => {
-            const next = { ...previous }
-            editablePorts.forEach(group => {
-                const key = portKey(group)
-                if (!Object.hasOwn(portDraft, key)) return
-                const draft = portDraft[key]
-                next[key] = draft === null ? null : String(Number(draft))
-            })
-            return next
+    const applyPortChanges = async () => {
+        if (!canSavePortChanges || isPortSaving) return
+        const pendingPortChanges = editablePorts.flatMap((group): PortUpdateItem[] => {
+            if (group.container_port === null) return []
+            const containerPort = group.container_port
+            const protocol: PortUpdateItem['protocol'] = group.protocol === 'udp' ? 'udp' : 'tcp'
+            const original = originalPort(group)
+            const current = displayedPort(group)
+            if (current === null) {
+                return original === null ? [] : [{
+                    service: group.service,
+                    container_port: containerPort,
+                    protocol,
+                    mapped_port: null,
+                }]
+            }
+            const normalized = String(Number(current))
+            if (normalized === original) return []
+            return [{
+                service: group.service,
+                container_port: containerPort,
+                protocol,
+                mapped_port: Number(normalized),
+            }]
         })
-        resetPortCheckTimers()
-        setPortDraft({})
-        setPortCheckStates({})
-        setPortEditing(false)
-        setFeedback({ severity: 'success', message: t('myAppsDetailPage.accessPanel.portUpdated') })
+        if (!pendingPortChanges.length) {
+            resetPortCheckTimers()
+            setPortDraft({})
+            setPortCheckStates({})
+            setPortEditing(false)
+            setShowPortSaveConfirm(false)
+            setPortSaveError(null)
+            return
+        }
+        setIsPortSaving(true)
+        setPortSaveError(null)
+        setFeedback(null)
+        try {
+            const response = await fetch(`/api/apps/${encodeURIComponent(appId)}/access/ports`, {
+                method: 'PUT',
+                credentials: 'include',
+                headers: {
+                    Accept: 'application/json',
+                    'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({ groups: pendingPortChanges }),
+            })
+            if (!response.ok) {
+                const key = response.status === 409
+                    ? 'myAppsDetailPage.accessPanel.portSaveConflict'
+                    : response.status === 400
+                        ? 'myAppsDetailPage.accessPanel.portSaveInvalid'
+                        : 'myAppsDetailPage.accessPanel.portSaveFailed'
+                setPortSaveError(t(key))
+                return
+            }
+            setPortApplied(previous => {
+                const next = { ...previous }
+                pendingPortChanges.forEach(change => {
+                    const key = `${change.service}:${change.container_port}/${change.protocol}`
+                    next[key] = change.mapped_port === null ? null : String(change.mapped_port)
+                })
+                return next
+            })
+            resetPortCheckTimers()
+            setPortDraft({})
+            setPortCheckStates({})
+            setPortEditing(false)
+            try {
+                await refetch()
+                await onUpdated()
+            } catch {
+                // The port change is already saved; a refresh failure must not turn it into a save error.
+            } finally {
+                setPortApplied({})
+            }
+            setShowPortSaveConfirm(false)
+            setPortSaveError(null)
+            setFeedback({ severity: 'success', message: t('myAppsDetailPage.accessPanel.portUpdated') })
+        } catch {
+            setPortSaveError(t('myAppsDetailPage.accessPanel.portSaveFailed'))
+        } finally {
+            setIsPortSaving(false)
+        }
     }
     useEffect(() => () => {
         Object.values(portCheckTimers.current).forEach(timer => window.clearTimeout(timer))
@@ -1029,7 +1134,6 @@ export function MyAppAccessPanel({ appId, appName, showAccessTables = false, dat
         setIsDeleting(true)
         setFeedback(null)
         setDeleteDialogError(null)
-        let rebuildRequired = false
         try {
             if (deleteDomain && remainingDomains.length > 0) {
                 await ensureDomainBinding(remainingDomains, currentProxyHost.certificate_id ?? null, Boolean(currentProxyHost.ssl_forced && currentProxyHost.certificate_id), currentProxyHost.proxy_id)
@@ -1049,12 +1153,11 @@ export function MyAppAccessPanel({ appId, appName, showAccessTables = false, dat
                 if (!response.ok) {
                     throw new Error(await parseJsonError(response, `Failed to delete access settings: ${response.status}`))
                 }
-                rebuildRequired = response.headers.get('X-Websoft9-Rebuild-Required') === 'true'
             }
 
             setShowDeleteConfirm(false)
             setSelectedDomainName(null)
-            setFeedback({ severity: 'success', message: t(rebuildRequired ? 'myAppsDetailPage.accessPanel.deleteDomainRebuildRequired' : 'myAppsDetailPage.accessPanel.deleteSuccess') })
+            setFeedback({ severity: 'success', message: t('myAppsDetailPage.accessPanel.deleteSuccess') })
             await refetch()
             await onUpdated()
         } catch (deleteError) {
@@ -1217,6 +1320,12 @@ export function MyAppAccessPanel({ appId, appName, showAccessTables = false, dat
 
     function resetBindDialogState() {
         setIsBindDialogOpen(false)
+        setBindDialogProxyId(null)
+        setBindDialogTarget(null)
+        setBindRecommendation(null)
+        setBindWildcardDomain('')
+        setBindDomainChecks(null)
+        setBindCheckRefresh(0)
         setBindDialogDomains([])
         setBindDialogInitialDomainCount(0)
         setBindDialogDomainInput('')
@@ -1315,6 +1424,7 @@ export function MyAppAccessPanel({ appId, appName, showAccessTables = false, dat
             return
         }
 
+        if (!isEditingBinding && rawInput) setBindDialogDomainInput(rawInput)
         setIsBindDialogSubmitting(true)
         setFeedback(null)
         try {
@@ -1342,9 +1452,9 @@ export function MyAppAccessPanel({ appId, appName, showAccessTables = false, dat
                 if (cert.id) {
                     await ensureDomainBinding(domains, cert.id, requireHttps ? true : bindDialogForceHttps, effectiveProxyId)
                 }
+                resetBindDialogState()
                 await refetch()
                 await onUpdated()
-                resetBindDialogState()
                 setFeedback({
                     severity: cert.fallback ? 'warning' : 'success',
                     message: t(cert.fallback ? 'myAppsDetailPage.accessPanel.certificateFallbackIssued' : 'myAppsDetailPage.accessPanel.certificateIssued'),
@@ -1372,18 +1482,18 @@ ${customCertIntermediate.trim()}`
                 if (cert.id) {
                     await ensureDomainBinding(domains, cert.id, requireHttps ? true : bindDialogForceHttps, effectiveProxyId)
                 }
+                resetBindDialogState()
                 await refetch()
                 await onUpdated()
-                resetBindDialogState()
-                setFeedback({ severity: 'success', message: t(bindDialogTarget?.updatesEnvironment ? 'myAppsDetailPage.accessPanel.domainRebuildRequired' : 'myAppsDetailPage.accessPanel.customCertUploaded') })
+                setFeedback({ severity: 'success', message: t('myAppsDetailPage.accessPanel.customCertUploaded') })
             } else {
                 const certificateId = bindDialogSslEnabled ? bindDialogCertId : null
                 const sslForced = requireHttps ? true : (bindDialogSslEnabled && bindDialogCertId !== null && bindDialogForceHttps)
                 await ensureDomainBinding(domains, certificateId, sslForced, bindDialogProxyId)
+                resetBindDialogState()
                 await refetch()
                 await onUpdated()
-                resetBindDialogState()
-                setFeedback({ severity: 'success', message: t(bindDialogTarget?.updatesEnvironment ? 'myAppsDetailPage.accessPanel.domainRebuildRequired' : bindDialogProxyId !== null ? 'myAppsDetailPage.accessPanel.updateSuccess' : 'myAppsDetailPage.accessPanel.createSuccess') })
+                setFeedback({ severity: 'success', message: t(bindDialogProxyId !== null ? 'myAppsDetailPage.accessPanel.updateSuccess' : 'myAppsDetailPage.accessPanel.createSuccess') })
             }
         } catch (err) {
             setFeedback({ severity: 'error', message: err instanceof Error ? err.message : t('myAppsDetailPage.accessPanel.genericError') })
@@ -1508,7 +1618,7 @@ ${customCertIntermediate.trim()}`
                                         <div className="myapps-access-port-header">
                                             <span>{t('myAppsDetailPage.accessPanel.colPortExpose')}</span>
                                             {!isPortEditing && (
-                                                <button className="myapps-access-port-header-edit" type="button" onClick={() => setPortEditing(true)}
+                                                <button className="myapps-access-port-header-edit" type="button" disabled={isPortSaving} onClick={() => setPortEditing(true)}
                                                     title={t('myAppsDetailPage.accessPanel.editHostPort')} aria-label={t('myAppsDetailPage.accessPanel.editHostPort')}>
                                                     <Pencil size={14} />
                                                 </button>
@@ -1523,7 +1633,7 @@ ${customCertIntermediate.trim()}`
                                     }))).map(({ group, rowIndex, rowCount }) => {
                                         const usage = group.usage?.trim() || group.roles.join(' · ')
                                         const showPrimaryDomain = group.bindings.reduce((count, binding) => count + binding.domain_names.length, 0) > 1
-                                            && (group.can_set_primary_domain || (group.service === 'wordpress' && group.container_port === 80))
+                                            && group.can_set_primary_domain
                                         const primaryDomain = group.primary_domain ?? ''
                                         const bindingPriority = (binding: typeof group.bindings[number]) =>
                                             binding.domain_names.includes(primaryDomain) ? 0 : binding.certificate_id ? 1 : 2
@@ -1558,6 +1668,7 @@ ${customCertIntermediate.trim()}`
                                                         <div className={`myapps-access-port-entry${isPortOpen ? '' : ' is-closed'}${portError ? ' is-error' : ''}`}>
                                                             <input
                                                                 aria-label={`${portLabel}: ${key}`}
+                                                                disabled={isPortSaving}
                                                                 inputMode="numeric"
                                                                 maxLength={5}
                                                                 placeholder={isPortOpen ? t('appStorePage.install.portCheck.required') : t('myAppsDetailPage.accessPanel.portClosed')}
@@ -1594,20 +1705,21 @@ ${customCertIntermediate.trim()}`
                                                                 aria-label={`${isPortOpen ? closeLabel : openLabel}: ${key}`}
                                                                 aria-pressed={isPortOpen}
                                                                 className={`myapps-access-port-toggle${isPortOpen ? ' is-on' : ''}`}
+                                                                disabled={isPortSaving}
                                                                 onClick={() => togglePort(group)}
                                                                 title={isPortOpen ? closeLabel : openLabel}
                                                                 type="button">
-                                                                <Plug size={13} />
+                                                                {isPortOpen ? <Plug size={13} /> : <Unplug size={13} />}
                                                             </button>
                                                         </div>
                                                     </div>
                                                     {portError && <div className="myapps-access-port-error" role="alert">{portError}</div>}
                                                 </>}</td>
-                                                <td>
+                                                <td className="myapps-access-domain-column">
                                                     {(() => {
                                                         if (!sortedBindings.length) {
                                                             return canBind
-                                                                ? <button className="myapps-access-domain-add" onClick={() => openBindDialog(null, domainTarget)} type="button"><IconPlus />{t('myAppsDetailPage.accessPanel.addDomain')}</button>
+                                                                ? <button className="myapps-access-domain-add" disabled={isPortEditing} onClick={() => openBindDialog(null, domainTarget)} type="button"><IconPlus />{t('myAppsDetailPage.accessPanel.addDomain')}</button>
                                                                 : <span className="myapps-access-domain-unsupported">{t('myAppsDetailPage.accessPanel.domainUnsupported')}</span>
                                                         }
                                                         const items: ReactNode[] = []
@@ -1635,22 +1747,22 @@ ${customCertIntermediate.trim()}`
                                                                             </span>
                                                                         )}
                                                                         {domain && (
-                                                                            <a className="myapps-access-address-link" href={url} rel="noreferrer" target="_blank" style={{ gridColumn: 2, gridRow: currentRow }} title={url}>{domain}</a>
+                                                                            <a className={`myapps-access-address-link${isPortEditing ? ' is-disabled' : ''}`} href={url} rel="noreferrer" target="_blank" style={{ gridColumn: 2, gridRow: currentRow }} title={url} onClick={event => { if (isPortEditing) event.preventDefault() }}>{domain}</a>
                                                                         )}
                                                                         {showPrimaryDomain && domain && (domain === primaryDomain ? (
                                                                             <span className="myapps-access-chip-star is-on" style={{ gridColumn: 3, gridRow: currentRow }} title={t('myAppsDetailPage.accessPanel.rootUrlBadge')}><House size={14} strokeWidth={2.8} /></span>
                                                                         ) : binding.enabled !== false ? (
-                                                                            <button className="myapps-access-chip-star" type="button" disabled={isRootUrlSubmitting} style={{ gridColumn: 3, gridRow: currentRow }} title={`${t('myAppsDetailPage.accessPanel.setAsRootUrl')}: ${domain}`} aria-label={`${t('myAppsDetailPage.accessPanel.setAsRootUrl')}: ${domain}`} onClick={() => setPendingRootDomain(domain)}><House size={14} /></button>
+                                                                            <button className="myapps-access-chip-star" type="button" disabled={isRootUrlSubmitting || isPortEditing} style={{ gridColumn: 3, gridRow: currentRow }} title={`${t('myAppsDetailPage.accessPanel.setAsRootUrl')}: ${domain}`} aria-label={`${t('myAppsDetailPage.accessPanel.setAsRootUrl')}: ${domain}`} onClick={() => setPendingRootDomain(domain)}><House size={14} /></button>
                                                                         ) : null)}
                                                                         {domainIndex === 0 && (
                                                                             <div className="myapps-access-domain-cell-actions" style={{ gridColumn: showPrimaryDomain ? 4 : 3, gridRow: `${firstRow} / span ${rowSpan}` }}>
                                                                                 {canBind && bindingIndex === sortedBindings.length - 1 && (
-                                                                                    <button className="myapps-access-domain-add" onClick={() => openBindDialog(null, domainTarget)} type="button" title={t('myAppsDetailPage.accessPanel.addDomain')} aria-label={t('myAppsDetailPage.accessPanel.addDomain')}>
+                                                                                    <button className="myapps-access-domain-add" disabled={isPortEditing} onClick={() => openBindDialog(null, domainTarget)} type="button" title={t('myAppsDetailPage.accessPanel.addDomain')} aria-label={t('myAppsDetailPage.accessPanel.addDomain')}>
                                                                                         <IconPlus /><span className="myapps-access-domain-add-label">{t('myAppsDetailPage.accessPanel.addDomain')}</span>
                                                                                     </button>
                                                                                 )}
-                                                                                {canBind && <IconButton onClick={() => openBindDialog(binding.proxy_id, domainTarget)} size="small" title={t('myAppsDetailPage.accessPanel.edit')}><IconEdit /></IconButton>}
-                                                                                {canBind && <IconButton className="is-danger" onClick={() => openDeleteDialog(binding.proxy_id)} size="small" title={t('myAppsDetailPage.accessPanel.deleteDomain')}><IconDelete /></IconButton>}
+                                                                                {canBind && <IconButton disabled={isPortEditing} onClick={() => openBindDialog(binding.proxy_id, domainTarget)} size="small" title={t('myAppsDetailPage.accessPanel.edit')}><IconEdit /></IconButton>}
+                                                                                {canBind && <IconButton className="is-danger" disabled={isPortEditing} onClick={() => openDeleteDialog(binding.proxy_id)} size="small" title={t('myAppsDetailPage.accessPanel.deleteDomain')}><IconDelete /></IconButton>}
                                                                             </div>
                                                                         )}
                                                                     </Fragment>
@@ -1672,8 +1784,8 @@ ${customCertIntermediate.trim()}`
                             </table>
                             {isPortEditing && portFloatingBar && (
                                 <div className="myapps-access-port-floating" style={{ left: portFloatingBar.left, top: portFloatingBar.top }}>
-                                    <button className="myapps-access-port-header-action" type="button" onClick={cancelPortChanges}>{t('myAppsDetailPage.accessPanel.cancelPort')}</button>
-                                    <button className="myapps-access-port-header-action is-primary" type="button" disabled={!canSavePortChanges} onClick={applyPortChanges}>{t('myAppsDetailPage.accessPanel.savePort')}</button>
+                                    <button className="myapps-access-port-header-action" type="button" disabled={isPortSaving} onClick={cancelPortChanges}>{t('myAppsDetailPage.accessPanel.cancelPort')}</button>
+                                    <button className="myapps-access-port-header-action is-primary" type="button" disabled={!canSavePortChanges || isPortSaving} onClick={() => { setPortSaveError(null); setPortConfirmSummary(portConfirmSummaries); setShowPortSaveConfirm(true) }}>{isPortSaving ? t('myAppsDetailPage.accessPanel.processing') : t('myAppsDetailPage.accessPanel.savePort')}</button>
                                 </div>
                             )}
                         </div>
@@ -1779,7 +1891,7 @@ ${customCertIntermediate.trim()}`
                                     ) : (
                                         <button
                                             className="myapps-root-url-action-btn"
-                                            disabled={isRootUrlSubmitting}
+                                            disabled={isRootUrlSubmitting || isPortEditing}
                                             onClick={() => setPendingRootDomain(option.domain)}
                                             title={t('myAppsDetailPage.accessPanel.setAsRootUrl')}
                                             type="button"
@@ -1787,7 +1899,7 @@ ${customCertIntermediate.trim()}`
                                             {isThisSubmitting ? (
                                                 <>
                                                     <CircularProgress size={12} sx={{ color: 'inherit' }} />
-                                                    <span>{t('myAppsDetailPage.accessPanel.setting')}</span>
+                                                    <span>{t('myAppsDetailPage.accessPanel.processing')}</span>
                                                 </>
                                             ) : (
                                                 t('myAppsDetailPage.accessPanel.setAsRootUrl')
@@ -2537,7 +2649,9 @@ ${customCertIntermediate.trim()}`
                         sx={{ minWidth: 112, borderRadius: 0, boxShadow: 'none', '&:hover': { boxShadow: 'none' } }}
                         variant="contained"
                     >
-                        {isBindDialogSubmitting ? <CircularProgress color="inherit" size={16} /> : t('myAppsDetailPage.accessPanel.saveConfig')}
+                        {isBindDialogSubmitting
+                            ? <><CircularProgress color="inherit" size={16} sx={{ mr: 0.75 }} />{t('myAppsDetailPage.accessPanel.processing')}</>
+                            : t('myAppsDetailPage.accessPanel.saveConfig')}
                     </Button>
                 </Box>
             </SurfaceDialog>
@@ -2558,15 +2672,15 @@ ${customCertIntermediate.trim()}`
                 }}
             >
                 <div className={`myapps-access-dialog-surface myapps-access-credentials-surface${isDarkMode ? ' is-dark' : ''}`}>
-                    <Box sx={{ px: { xs: 2, sm: 3 }, py: 1.5, borderBottom: `1px solid ${palette.divider}`, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
-                        <Typography id={`myapps-credentials-title-${appId}`} sx={{ fontSize: 16, fontWeight: 700, color: palette.text }}>
-                            {t('myAppsDetailPage.accessPanel.credentialsColumn')}
+                    <Box sx={{ px: 2.25, py: 1.5, borderBottom: `1px solid ${palette.divider}`, backgroundColor: palette.panelSoft, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
+                        <Typography id={`myapps-credentials-title-${appId}`} component="h2" sx={{ fontSize: 16, fontWeight: 700, color: palette.text }}>
+                            {t('myAppsDetailPage.accessPanel.credentialsViewTitle')}
                         </Typography>
                         <IconButton aria-label={t('myAppsDetailPage.accessPanel.closeCredentials')} onClick={() => setShowCredentialsDialog(false)} size="small">
                             <X size={16} />
                         </IconButton>
                     </Box>
-                    <Box sx={{ px: { xs: 2, sm: 3 }, py: 2.5, display: 'grid', gap: 2.5, maxHeight: '60vh', overflowY: 'auto' }}>
+                    <Box sx={{ px: 2.25, py: 2, backgroundColor: palette.dialogBg, display: 'grid', gap: 2, maxHeight: '60vh', overflowY: 'auto' }}>
                         {[
                             { key: 'initial', title: t('myAppsDetailPage.accessPanel.runtimeCredentials.title'), credentials: initialCredentials, cliCommands: data?.cli_commands ?? [], note: credentialNote(initialCredentials) },
                             { key: 'login', title: t('myAppsDetailPage.accessPanel.loginCredentialsTitle'), credentials: loginCredentials, cliCommands: [], note: credentialNote(loginCredentials) ?? (initialCredentials.length ? t('myAppsDetailPage.accessPanel.loginAfterInitialHint') : null) },
@@ -2577,7 +2691,7 @@ ${customCertIntermediate.trim()}`
                                 onCopyFeedback={success => setFeedback({ severity: success ? 'success' : 'error', message: t(`myAppsDetailPage.accessPanel.copy${success ? 'Success' : 'Failed'}`) })} />
                         ))}
                     </Box>
-                    <Box sx={{ px: { xs: 2, sm: 3 }, py: 1.25, display: 'flex', justifyContent: 'flex-end', borderTop: `1px solid ${palette.divider}` }}>
+                    <Box sx={{ px: 2.25, py: 1.25, display: 'flex', justifyContent: 'flex-end', borderTop: `1px solid ${palette.divider}`, backgroundColor: palette.dialogBg }}>
                         <Button variant="outlined" onClick={() => setShowCredentialsDialog(false)} sx={{ borderRadius: 0 }}>
                             {t('myAppsDetailPage.accessPanel.dismissCredentials')}
                         </Button>
@@ -2623,10 +2737,18 @@ ${customCertIntermediate.trim()}`
                             ? 'myAppsDetailPage.accessPanel.deleteConfirmDescription'
                             : currentDomains.length > 1
                                 ? 'myAppsDetailPage.accessPanel.deleteRootUrlBinding'
-                                : 'myAppsDetailPage.accessPanel.deleteRootUrlCurrent', {
-                            domains: currentDomains.join(', ') || '-',
-                        })}
+                                : 'myAppsDetailPage.accessPanel.deleteRootUrlCurrent')}
                     </Typography>
+                    <Box sx={{ mt: 1, px: 1.25, py: 1, border: `1px solid ${palette.divider}`, backgroundColor: palette.panelSoft, display: 'grid', gap: 0.55 }}>
+                        {(currentDomains.length ? currentDomains : ['-']).map(domain => (
+                            <Box key={domain} sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0 }}>
+                                <Box component="span" aria-hidden="true" sx={{ width: 5, height: 5, borderRadius: '50%', backgroundColor: palette.accent, flexShrink: 0 }} />
+                                <Typography component="span" sx={{ fontSize: 13.5, lineHeight: 1.55, color: palette.text, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', overflowWrap: 'anywhere' }}>
+                                    {domain}
+                                </Typography>
+                            </Box>
+                        ))}
+                    </Box>
                     {deleteImpact && <Typography id="myapps-delete-domain-impact" sx={{ ...accessDialogHintTextSx, mt: 0.75 }}>{deleteImpact}</Typography>}
                     {replacementOptions.length > 1 && <Box component="fieldset" disabled={isDeleting} sx={deleteChoiceGroupSx}>
                         <Typography component="legend" sx={deleteChoiceTitleSx}>
@@ -2684,7 +2806,133 @@ ${customCertIntermediate.trim()}`
                         }}
                         variant="contained"
                     >
-                        {isDeleting ? <CircularProgress color="inherit" size={16} /> : t('myAppsDetailPage.accessPanel.deleteDomain')}
+                        {isDeleting
+                            ? <><CircularProgress color="inherit" size={16} sx={{ mr: 0.75 }} />{t('myAppsDetailPage.accessPanel.processing')}</>
+                            : t('myAppsDetailPage.accessPanel.deleteDomain')}
+                    </Button>
+                </Box>
+            </SurfaceDialog>
+
+            <SurfaceDialog
+                open={showPortSaveConfirm}
+                onClose={() => {
+                    if (isPortSaving) return
+                    setShowPortSaveConfirm(false)
+                    setPortSaveError(null)
+                }}
+                scope="content"
+                scopeRect={scopeRect ?? null}
+                contentStrategy="viewport-fixed"
+                darkMode={isDarkMode}
+                aria-labelledby="myapps-port-save-confirm-title"
+                aria-describedby="myapps-port-save-confirm-description"
+                sx={{
+                    zIndex: 1510,
+                    '& .MuiDialog-container': {
+                        alignItems: 'flex-start',
+                        justifyContent: 'center',
+                        pt: 3,
+                        pb: { xs: 1.5, md: 2.5 },
+                    },
+                }}
+                paperSx={{
+                    maxWidth: '520px',
+                    borderRadius: 0,
+                    backgroundColor: palette.dialogBg,
+                    color: palette.text,
+                    border: `1px solid ${palette.borderStrong}`,
+                    boxShadow: isDarkMode ? '0 24px 64px rgba(2,6,23,0.56)' : '0 16px 40px rgba(15,23,42,0.16)',
+                }}
+            >
+                <Box sx={{ px: 2.25, py: 1.5, borderBottom: `1px solid ${palette.divider}`, backgroundColor: palette.panelSoft }}>
+                    <Typography id="myapps-port-save-confirm-title" component="h2" sx={{ fontSize: 16, fontWeight: 700, color: palette.text }}>
+                        {t('myAppsDetailPage.accessPanel.portSaveConfirmTitle')}
+                    </Typography>
+                </Box>
+                <Box sx={{ px: 2.25, py: 2, display: 'grid', gap: 1.25, borderBottom: `1px solid ${palette.divider}` }}>
+                    <Typography id="myapps-port-save-confirm-description" sx={{ fontSize: 14, lineHeight: 1.65, color: palette.text }}>
+                        {t('myAppsDetailPage.accessPanel.portSaveConfirmDescription')}
+                    </Typography>
+                    {portConfirmSummary.length > 0 && (
+                        <Box sx={{ border: `1px solid ${palette.divider}`, backgroundColor: palette.panelSoft, maxHeight: 300, overflowY: 'auto' }}>
+                            <Box sx={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(58px, auto) 18px minmax(58px, auto)', alignItems: 'center', gap: 1, px: 1.25, py: 0.65, borderBottom: `1px solid ${palette.divider}`, backgroundColor: palette.panelMuted }}>
+                                <Typography component="span" sx={{ fontSize: 12, fontWeight: 600, color: palette.subtleText, whiteSpace: 'nowrap' }}>
+                                    {t('myAppsDetailPage.accessPanel.portSummaryService')}
+                                </Typography>
+                                <Typography component="span" sx={{ fontSize: 12, fontWeight: 600, color: palette.subtleText, textAlign: 'right', whiteSpace: 'nowrap' }}>
+                                    {t('myAppsDetailPage.accessPanel.portSummaryBefore')}
+                                </Typography>
+                                <Box component="span" aria-hidden="true" />
+                                <Typography component="span" sx={{ fontSize: 12, fontWeight: 600, color: palette.subtleText, textAlign: 'right', whiteSpace: 'nowrap' }}>
+                                    {t('myAppsDetailPage.accessPanel.portSummaryAfter')}
+                                </Typography>
+                            </Box>
+                            {portConfirmSummary.map((change, index) => (
+                                <Box
+                                    key={change.key}
+                                    sx={{
+                                        display: 'grid',
+                                        gridTemplateColumns: 'minmax(0, 1fr) minmax(58px, auto) 18px minmax(58px, auto)',
+                                        alignItems: 'center',
+                                        gap: 1,
+                                        px: 1.25,
+                                        py: 0.75,
+                                        minWidth: 0,
+                                        borderTop: index === 0 ? 0 : `1px solid ${palette.divider}`,
+                                    }}
+                                >
+                                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, minWidth: 0, overflow: 'hidden' }}>
+                                        <Box component="span" aria-hidden="true" sx={{ width: 5, height: 5, borderRadius: '50%', backgroundColor: palette.accent, flexShrink: 0 }} />
+                                        <Typography component="span" sx={{ fontSize: 13.5, fontWeight: 600, color: palette.text, whiteSpace: 'nowrap' }}>{change.service}</Typography>
+                                        <Typography component="span" sx={{ fontSize: 12.5, color: palette.subtleText, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                            {change.containerPort}/{change.protocol.toUpperCase()}{change.usage ? ` · ${change.usage}` : ''}
+                                        </Typography>
+                                    </Box>
+                                    <Typography component="span" sx={{ fontSize: 12.5, lineHeight: 1.5, color: change.before === null ? palette.subtleText : palette.text, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                                        {change.before ?? t('myAppsDetailPage.accessPanel.portNotPublished')}
+                                    </Typography>
+                                    <Box component="span" aria-hidden="true" sx={{ fontSize: 12.5, color: palette.subtleText, textAlign: 'center' }}>→</Box>
+                                    <Typography component="span" sx={{ fontSize: 12.5, fontWeight: 600, lineHeight: 1.5, color: change.after === null ? palette.subtleText : palette.accent, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                                        {change.after ?? t('myAppsDetailPage.accessPanel.portNotPublished')}
+                                    </Typography>
+                                </Box>
+                            ))}
+                        </Box>
+                    )}
+                    <Box sx={accessDialogHintSx}>
+                        <Box sx={{ display: 'flex', flexShrink: 0, mt: '2px', color: palette.warning }}><Info size={15} aria-hidden="true" /></Box>
+                        <Typography sx={accessDialogHintTextSx}>{t('myAppsDetailPage.accessPanel.portSaveRedeployHint')}</Typography>
+                    </Box>
+                    {portSaveError && <Alert severity="error" sx={{ borderRadius: 0, overflowWrap: 'anywhere' }}>{portSaveError}</Alert>}
+                </Box>
+                <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 1, px: 2.25, py: 1.25, backgroundColor: palette.dialogBg }}>
+                    <Button
+                        disabled={isPortSaving}
+                        onClick={() => {
+                            setShowPortSaveConfirm(false)
+                            setPortSaveError(null)
+                        }}
+                        sx={{
+                            minWidth: 68, borderRadius: 0, boxShadow: 'none',
+                            border: `1px solid ${palette.borderStrong}`,
+                            backgroundColor: palette.actionBg, color: palette.subtleText,
+                            '&:hover': { backgroundColor: palette.actionHover, color: palette.text, boxShadow: 'none' },
+                        }}
+                    >
+                        {t('myAppsDetailPage.accessPanel.cancel')}
+                    </Button>
+                    <Button
+                        variant="contained"
+                        disabled={!canSavePortChanges || isPortSaving}
+                        onClick={() => {
+                            if (!canSavePortChanges || isPortSaving) return
+                            void applyPortChanges()
+                        }}
+                        sx={{ minWidth: 92, borderRadius: 0, boxShadow: 'none', '&:hover': { boxShadow: 'none' } }}
+                    >
+                        {isPortSaving
+                            ? <><CircularProgress color="inherit" size={16} sx={{ mr: 0.75 }} />{t('myAppsDetailPage.accessPanel.processing')}</>
+                            : t('myAppsDetailPage.accessPanel.confirmPortSave')}
                     </Button>
                 </Box>
             </SurfaceDialog>
@@ -2731,12 +2979,7 @@ ${customCertIntermediate.trim()}`
                     </Typography>
                     {showRootImpact && <Box id="myapps-root-url-impact" sx={accessDialogHintSx}>
                         <Box sx={{ display: 'flex', flexShrink: 0, mt: '2px', color: palette.warning }}><Info size={15} aria-hidden="true" /></Box>
-                        <Typography sx={accessDialogHintTextSx}>{t(pendingRootGroup?.can_set_primary_domain
-                            ? 'myAppsDetailPage.accessPanel.deleteRootUrlManualRebuild' : 'myAppsDetailPage.accessPanel.rootUrlRedeployHint')}</Typography>
-                    </Box>}
-                    {isRootUrlSubmitting && <Box role="status" sx={{ display: 'flex', gap: 1, alignItems: 'center', color: palette.subtleText }}>
-                        <CircularProgress size={14} color="inherit" aria-hidden="true" sx={{ flexShrink: 0 }} />
-                        <Typography sx={{ fontSize: 13, overflowWrap: 'anywhere' }}>{t('myAppsDetailPage.accessPanel.rootUrlSetting', { domain: pendingRootDomain })}</Typography>
+                        <Typography sx={accessDialogHintTextSx}>{t('myAppsDetailPage.accessPanel.rootUrlRedeployHint')}</Typography>
                     </Box>}
                     {rootUrlDialogError && <Alert severity="error" sx={{ borderRadius: 0, overflowWrap: 'anywhere' }}>{rootUrlDialogError}</Alert>}
                 </Box>
@@ -2762,7 +3005,9 @@ ${customCertIntermediate.trim()}`
                             backgroundColor: '#ffbc00', border: '1px solid #ffbc00', color: '#313a46',
                             '&:hover': { backgroundColor: '#e0a700', border: '1px solid #e0a700', boxShadow: 'none' },
                         }}
-                    >{t('myAppsDetailPage.accessPanel.confirmRootUrlAction')}</Button>
+                    >{isRootUrlSubmitting
+                        ? <><CircularProgress color="inherit" size={16} sx={{ mr: 0.75 }} />{t('myAppsDetailPage.accessPanel.processing')}</>
+                        : t('myAppsDetailPage.accessPanel.confirmRootUrlAction')}</Button>
                 </Box>
             </SurfaceDialog>
 

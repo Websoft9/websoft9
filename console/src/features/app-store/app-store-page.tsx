@@ -25,7 +25,7 @@ import {
 import { yaml as yamlLanguage } from '@codemirror/lang-yaml'
 import { useQuery } from '@tanstack/react-query'
 import CodeMirror from '@uiw/react-codemirror'
-import { ChevronDown } from 'lucide-react'
+import { ChevronDown, Plug, Unplug } from 'lucide-react'
 import { Link as RouterLink, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -4553,9 +4553,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
                                                                                         onClick={() => toggleGroupPort(group.id)}
                                                                                         sx={{ p: 0, width: 22, height: 22, color: serviceDomains[group.id]?.open ? palette.accent : palette.placeholderText }}
                                                                                     >
-                                                                                        <SvgIcon sx={{ fontSize: 13, fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round' }} viewBox="0 0 24 24">
-                                                                                            <path d="M12 22v-5" /><path d="M9 8V2" /><path d="M15 8V2" /><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z" />
-                                                                                        </SvgIcon>
+                                                                                        {serviceDomains[group.id]?.open ? <Plug size={13} /> : <Unplug size={13} />}
                                                                                     </IconButton>
                                                                                 </Tooltip>
                                                                             </Box>

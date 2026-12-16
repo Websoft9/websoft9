@@ -14,6 +14,7 @@ from src.schemas.appComposeInstall import (
     ComposeValidationResponse,
 )
 from src.services.app_manager import AppManger
+from src.services.compose_format import format_compose_text
 from src.services.app_status import (
     add_installing_logs,
     modify_app_information,
@@ -238,7 +239,9 @@ def install_compose_application(
 
         FileHelper.write_file(
             os.path.join(workspace_path, "docker-compose.yml"),
-            yaml.dump(compose_document, default_flow_style=False, allow_unicode=True, sort_keys=False),
+            format_compose_text(
+                yaml.dump(compose_document, default_flow_style=False, allow_unicode=True, sort_keys=False)
+            ),
         )
 
         env_content = "".join(format_env_assignment(entry.key, entry.value) for entry in payload.env)

@@ -40,7 +40,7 @@ def test_credential_route_accepts_declared_field_ids(monkeypatch):
         assert client.post(prefix + "unknown").status_code == 422
 
 
-def test_delete_domain_route_reports_environment_change(monkeypatch):
+def test_delete_domain_route_redeploys_instead_of_returning_rebuild_header(monkeypatch):
     from src.api.v1.routers import app as app_router
 
     delete = Mock(side_effect=[True, False])
@@ -50,7 +50,7 @@ def test_delete_domain_route_reports_environment_change(monkeypatch):
     with TestClient(api) as client:
         updated = client.delete("/apps/sample/access/domains/12")
         assert updated.status_code == 204
-        assert updated.headers["X-Websoft9-Rebuild-Required"] == "true"
+        assert "X-Websoft9-Rebuild-Required" not in updated.headers
         unchanged = client.delete("/apps/sample/access/domains/13")
         assert unchanged.status_code == 204
         assert "X-Websoft9-Rebuild-Required" not in unchanged.headers
@@ -108,6 +108,8 @@ def test_bound_web_entry_also_offers_direct_ip(host, port_rules, state, expected
 
 def test_save_declared_domain_uses_selected_web_port(monkeypatch):
     manager = AppAccessManager()
+    redeploy = Mock()
+    monkeypatch.setattr(manager, "_redeploy_after_domain_change", redeploy)
     proxy = Mock()
     proxy.return_value.create_proxy_by_app.return_value = {"id": 12}
     proxy.to_proxy_host_response.side_effect = lambda result: result
@@ -129,6 +131,7 @@ def test_save_declared_domain_uses_selected_web_port(monkeypatch):
     repository.update_env_variables.assert_called_once_with(
         "sample", {"KONG_ADMIN_GUI_API_URL": "https://api.example.test"}, expected_sha="original",
     )
+    redeploy.assert_called_once_with(app_access_manager_module.AppManger(), "sample", None)
     assert proxy.return_value.create_proxy_by_app.call_args.kwargs["forward_port"] == 8001
     assert proxy.return_value.create_proxy_by_app.call_args.kwargs["forward_host"] == "sample-kong"
     repository.update_env_variables.reset_mock()
@@ -138,6 +141,7 @@ def test_save_declared_domain_uses_selected_web_port(monkeypatch):
     group.primary_domain = "api.example.test"
     manager.save_domain_binding("sample", ["alias.example.test"], 5, service="kong", container_port=8001)
     repository.update_env_variables.assert_not_called()
+    assert redeploy.call_count == 1
     with pytest.raises(app_access_manager_module.CustomException) as exc:
         manager.save_domain_binding("sample", ["api.example.test"], None, proxy_id=99, service="kong", container_port=8001)
     assert exc.value.status_code == 404
@@ -224,6 +228,75 @@ def test_delete_primary_domain_persists_selected_alias_without_env_binding(monke
     repo.update_env_variables.assert_not_called()
 
 
+def test_delete_last_declared_domain_falls_back_to_published_port(monkeypatch):
+    from src.schemas.appAccess import AppServiceAccessGroup
+    from src.schemas.proxyHosts import ProxyHost
+
+    manager = AppAccessManager()
+    group = AppServiceAccessGroup(
+        service="wordpress", container_port=80, protocol="tcp", roles=[], entries=[],
+        domain_scheme="http", domain_updates_environment=True, can_set_primary_domain=True,
+        mapped_port=9004, primary_domain="old.example.test",
+        bindings=[ProxyHost(proxy_id=5, domain_names=["old.example.test"], enabled=True)],
+    )
+    app = SimpleNamespace(has_service_access=True, env={})
+    repository = Mock()
+    metadata_content = json.dumps({
+        "app_name": "wordpress",
+        "service_access": {
+            "service": "wordpress", "container_port": 80, "protocol": "tcp",
+            "base_url": "https://old.example.test", "proxied": True,
+        },
+        "service_primary_domains": {"wordpress:80/tcp": {"domain": "old.example.test", "proxy_id": 5}},
+    })
+    env_content = "WP_HOME='https://old.example.test'\nWP_SITEURL='https://old.example.test'\n"
+
+    def read_file(_, path):
+        return {
+            "sha": f"{path}-before",
+            "content": metadata_content if path.endswith("compose-metadata.json") else env_content,
+        }
+
+    repository.read_repo_text_file.side_effect = read_file
+    repository.write_repo_text_file.return_value = {"sha": "after"}
+    repository.update_env_variables.return_value = {"sha": "env-after"}
+    proxy = Mock()
+    monkeypatch.setattr(app_access_manager_module, "GiteaManager", lambda: repository)
+    monkeypatch.setattr(app_access_manager_module, "ProxyManager", lambda: proxy)
+    monkeypatch.setattr(manager, "_resolve_profile", lambda *_: AppAccessProfile(enabled=False))
+    monkeypatch.setattr(manager, "_get_proxy_hosts", lambda *_: [
+        {"id": 5, "forward_host": "wordpress-8iuaj", "forward_port": 80, "domain_names": ["old.example.test"]},
+    ])
+    monkeypatch.setattr(manager, "get_access_overview", lambda *_, **__: SimpleNamespace(service_groups=[group]))
+    monkeypatch.setattr(manager, "_read_template", lambda *_: {"services": {"wordpress": {"scope": "public", "ports": [{
+        "port": 80, "protocol": "tcp",
+        "bindings": [{"name": "WP_HOME", "value": "{url}"}, {"name": "WP_SITEURL", "value": "{url}"}],
+        "endpoints": [{"scheme": "http", "roles": ["web"], "path": "/"}],
+    }]}}})
+    app_manager = Mock()
+    app_manager.get_app_by_id.return_value = app
+    app_manager.redeploy_app = AsyncMock()
+    monkeypatch.setattr(app_access_manager_module, "AppManger", lambda: app_manager)
+
+    manager.delete_domain_binding("wordpress-8iuaj", 5, "47.120.56.232:443")
+
+    repository.update_env_variables.assert_called_once_with(
+        "wordpress-8iuaj",
+        {"WP_HOME": "http://47.120.56.232:9004", "WP_SITEURL": "http://47.120.56.232:9004"},
+        expected_sha=".env-before",
+    )
+    metadata_writes = [call.args for call in repository.write_repo_text_file.call_args_list
+                       if call.args[1] == ".websoft9/compose-metadata.json"]
+    assert metadata_writes
+    metadata = json.loads(metadata_writes[0][2])
+    assert metadata["service_access"]["base_url"] == "http://47.120.56.232:9004"
+    assert metadata["service_access"]["proxied"] is False
+    assert metadata["service_access"]["direct_base_url"] == "http://47.120.56.232:9004"
+    assert "service_primary_domains" not in metadata
+    app_manager.redeploy_app.assert_awaited_once_with("wordpress-8iuaj", False, None)
+    proxy.remove_proxy_host_by_id.assert_called_once_with(5)
+
+
 @pytest.mark.parametrize("remove_id,has_alias,published,fail_proxy,expected", [
     (12, True, False, False, "https://next.example.test"),
     (13, True, False, False, None),
@@ -269,13 +342,14 @@ def test_delete_declared_domain_preserves_an_application_address(monkeypatch, re
     operations.attach_mock(repository.update_env_variables, "write_env")
     proxy = Mock()
     operations.attach_mock(proxy.remove_proxy_host_by_id, "remove_proxy")
+    redeploy = AsyncMock()
+    operations.attach_mock(redeploy, "redeploy")
+    app_manager.return_value.redeploy_app = redeploy
     proxy_factory = Mock(return_value=proxy)
     proxy_factory.to_proxy_host_response = app_access_manager_module.ProxyManager.to_proxy_host_response
     monkeypatch.setattr(app_access_manager_module, "ProxyManager", proxy_factory)
 
     if published == "publish":
-        from unittest.mock import AsyncMock
-
         from src.services import port_allocator
 
         kong = "    image: 'kong:3'\n" if fail_proxy else "    ports:\n      - '9003:8002/tcp'\n"
@@ -285,9 +359,7 @@ def test_delete_declared_domain_preserves_an_application_address(monkeypatch, re
         }
         repository.write_repo_text_file.return_value = {"sha": "after"}
         monkeypatch.setattr(port_allocator, "suggest_ports", lambda *_: [{"port": 19090}])
-        redeploy = AsyncMock(side_effect=[RuntimeError("deploy failure"), None] if fail_proxy else None)
-        operations.attach_mock(redeploy, "redeploy")
-        app_manager.return_value.redeploy_app = redeploy
+        redeploy.side_effect = [RuntimeError("deploy failure"), None] if fail_proxy else None
         if fail_proxy:
             with pytest.raises(RuntimeError, match="deploy failure"):
                 manager.delete_domain_binding("sample", remove_id, "192.0.2.10:9000", fallback="publish")
@@ -314,9 +386,12 @@ def test_delete_declared_domain_preserves_an_application_address(monkeypatch, re
             manager.delete_domain_binding("sample", remove_id, "192.0.2.10:9000")
         repository.write_repo_text_file.assert_called_once_with("sample", ".env", original, sha="after")
     else:
-        assert manager.delete_domain_binding("sample", remove_id, "192.0.2.10:9000") is bool(expected)
+        assert manager.delete_domain_binding("sample", remove_id, "192.0.2.10:9000") is False
         repository.write_repo_text_file.assert_not_called()
-    assert [entry[0] for entry in operations.mock_calls] == (["write_env", "remove_proxy"] if expected else ["remove_proxy"])
+    expected_calls = ["write_env", "redeploy", "remove_proxy"] if expected else ["remove_proxy"]
+    if fail_proxy and expected:
+        expected_calls.append("redeploy")
+    assert [entry[0] for entry in operations.mock_calls] == expected_calls
     if expected:
         repository.update_env_variables.assert_called_once_with(
             "sample", {"KONG_ADMIN_GUI_API_URL": expected}, expected_sha="before",

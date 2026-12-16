@@ -10,6 +10,7 @@ from ipaddress import ip_address
 from typing import Any, Literal, Optional
 from urllib.parse import urlsplit
 
+import yaml
 from dotenv import dotenv_values
 
 from src.core.exception import CustomException
@@ -24,10 +25,12 @@ from src.schemas.appAccess import (
     AppServiceAccessEntry,
     AppServiceAccessGroup,
 )
+from src.services.access_port_update import PortChange, list_published_ports, rewrite_group_ports
 from src.services.app_manager import AppManger
 from src.services.app_database_manager import AppDatabaseManager
 from src.services.service_package import add_compose_port_mapping, public_endpoint_ports, service_purpose
 from src.services.gitea_manager import GiteaManager
+from src.services.port_claims import expand_port_claim
 from src.services.portainer_manager import PortainerManager
 from src.services.proxy_manager import ProxyManager
 
@@ -124,6 +127,29 @@ class AppAccessManager:
                 key = (name, number, port.get("protocol", "tcp"))
                 if service_group and key == (service_group.service, service_group.container_port, service_group.protocol):
                     service_group.roles = list(dict.fromkeys(role for endpoint in endpoints for role in _access_roles(endpoint)))
+                    self._apply_declared_domain_fields(
+                        service_group, port, endpoints, targets[name], app.containers or [],
+                    )
+                    hosts = [host for host in proxy_hosts
+                             if host.get("forward_host") == targets[name]
+                             and host.get("forward_port") == number
+                             and host.get("domain_names")]
+                    hosts.sort(key=lambda host: int(host.get("proxy_id") or host.get("id") or 0))
+                    primary_domain = service_group.primary_domain
+                    primary_host = next((host for host in hosts if host.get("enabled", True)
+                                         and primary_domain in (host.get("domain_names") or [])), None)
+                    if primary_host is None:
+                        primary_domain = None
+                    entries = self._declared_service_entries(
+                        {**port, "port": number}, endpoints,
+                        protocol=service_group.protocol,
+                        direct_port=(service_group.mapped_port if service_group.mapped_port is not None
+                                     else service_group.configured_port),
+                        primary_domain=primary_domain, primary_host=primary_host,
+                        hosts=hosts, public_host=public_host,
+                    )
+                    if entries or primary_domain or public_host:
+                        service_group.entries = entries
                     continue
                 group = self._declared_port_group(name, {**port, "port": number}, endpoints,
                                                   services.get(name), targets[name], app.containers or [],
@@ -201,6 +227,44 @@ class AppAccessManager:
         return services
 
     @classmethod
+    def _declared_domain_capability(
+        cls, declaration: dict, endpoints: list[dict], port: int | None, protocol: str,
+        target: str | None, containers: list[dict[str, Any]],
+    ) -> tuple[bool, Optional[Literal["http", "https"]]]:
+        container = next((item for item in containers if target and cls._get_container_name(item) == target), {})
+        networks = (container.get("NetworkSettings") or {}).get("Networks") or {}
+        web_endpoints = [
+            endpoint for endpoint in endpoints
+            if isinstance(endpoint, dict) and endpoint.get("scheme") in ("http", "https", "ws", "wss")
+        ]
+        can_bind_domain = bool(
+            protocol == "tcp"
+            and web_endpoints
+            and port
+            and "websoft9" in networks
+            and declaration.get("requireDomain") is not False
+            and not declaration.get("requireHttps")
+        )
+        domain_scheme = (
+            "https" if web_endpoints[0].get("scheme") in ("https", "wss") else "http"
+        ) if can_bind_domain else None
+        return can_bind_domain, domain_scheme
+
+    @classmethod
+    def _apply_declared_domain_fields(
+        cls, group: AppServiceAccessGroup, declaration: dict, endpoints: list[dict],
+        target: str | None, containers: list[dict[str, Any]],
+    ) -> None:
+        can_bind_domain, domain_scheme = cls._declared_domain_capability(
+            declaration, endpoints, group.container_port, group.protocol, target, containers,
+        )
+        group.domain_scheme = domain_scheme
+        group.domain_updates_environment = bool(declaration.get("bindings"))
+        group.can_set_primary_domain = can_bind_domain
+        if isinstance(declaration.get("usage"), str):
+            group.usage = declaration["usage"]
+
+    @classmethod
     def _declared_port_group(cls, name: str, declaration: dict, endpoints: list[dict], service: Any,
                              target: str | None, containers: list[dict[str, Any]], *,
                              proxy_hosts: list[dict] | None = None, public_host: str | None = None,
@@ -215,8 +279,9 @@ class AppAccessManager:
         configured_port = cls._configured_service_port(service, port, protocol)
         direct_port = mapped_port if mapped_port is not None else configured_port if not running else None
         web_endpoints = [endpoint for endpoint in endpoints if endpoint.get("scheme") in ("http", "https", "ws", "wss")]
-        can_bind_domain = bool(protocol == "tcp" and web_endpoints and port and "websoft9" in networks
-                       and declaration.get("requireDomain") is not False and not declaration.get("requireHttps"))
+        can_bind_domain, domain_scheme = cls._declared_domain_capability(
+            declaration, endpoints, port, protocol, target, containers,
+        )
         hosts = [host for host in proxy_hosts or [] if host.get("forward_host") == target and host.get("forward_port") == port
                  and host.get("domain_names")] if web_endpoints and protocol == "tcp" and target and port else []
         hosts.sort(key=lambda host: int(host.get("proxy_id") or host.get("id") or 0))
@@ -237,6 +302,39 @@ class AppAccessManager:
                     break
         if primary_domain is None and domain_hosts:
             primary_domain, primary_host = domain_hosts[0]
+        entries = cls._declared_service_entries(
+            declaration, endpoints, protocol=protocol, direct_port=direct_port,
+            primary_domain=primary_domain, primary_host=primary_host,
+            hosts=hosts, public_host=public_host,
+        )
+        return AppServiceAccessGroup(
+            service=name, forward_host=target, container_port=port, protocol=protocol, mapped_port=mapped_port,
+            usage=declaration.get("usage") if isinstance(declaration.get("usage"), str) else None,
+            domain_scheme=domain_scheme,
+            domain_updates_environment=bool(declaration.get("bindings")),
+            can_set_primary_domain=can_bind_domain,
+            configured_port=configured_port,
+            internal_address=(f"{target}:{port}" if port is not None and "websoft9" in networks
+                              and (running or configured_port is None) else None),
+            roles=list(dict.fromkeys(role for endpoint in endpoints for role in _access_roles(endpoint))),
+            entries=entries, bindings=[ProxyManager.to_proxy_host_response(host) for host in hosts],
+            primary_domain=primary_domain,
+        )
+
+    @classmethod
+    def _declared_service_entries(
+        cls,
+        declaration: dict,
+        endpoints: list[dict],
+        *,
+        protocol: str,
+        direct_port: int | None,
+        primary_domain: str | None,
+        primary_host: dict | None,
+        hosts: list[dict],
+        public_host: str | None,
+    ) -> list[AppServiceAccessEntry]:
+        web_endpoints = [endpoint for endpoint in endpoints if endpoint.get("scheme") in ("http", "https", "ws", "wss")]
         direct_ip = None
         if primary_domain and direct_port is not None and not (declaration.get("requireDomain") or declaration.get("requireHttps")):
             try:
@@ -247,7 +345,7 @@ class AppAccessManager:
         for endpoint in web_endpoints:
             scheme = endpoint["scheme"]
             if primary_domain:
-                secure = bool(primary_host.get("certificate_id") or primary_host.get("certificate"))
+                secure = bool((primary_host or {}).get("certificate_id") or (primary_host or {}).get("certificate"))
                 if declaration.get("requireHttps") and not secure:
                     continue
                 public_scheme = ("wss" if secure else "ws") if scheme in ("ws", "wss") else ("https" if secure else "http")
@@ -267,19 +365,7 @@ class AppAccessManager:
                 for entry in endpoint_entries:
                     entry.direct_url = direct_base + endpoint.get("path", "/")
             entries.extend(endpoint_entries)
-        return AppServiceAccessGroup(
-            service=name, forward_host=target, container_port=port, protocol=protocol, mapped_port=mapped_port,
-            usage=declaration.get("usage") if isinstance(declaration.get("usage"), str) else None,
-            domain_scheme=("https" if web_endpoints[0]["scheme"] in ("https", "wss") else "http") if can_bind_domain else None,
-            domain_updates_environment=bool(declaration.get("bindings")),
-            can_set_primary_domain=can_bind_domain,
-            configured_port=configured_port,
-            internal_address=(f"{target}:{port}" if port is not None and "websoft9" in networks
-                              and (running or configured_port is None) else None),
-            roles=list(dict.fromkeys(role for endpoint in endpoints for role in _access_roles(endpoint))),
-            entries=entries, bindings=[ProxyManager.to_proxy_host_response(host) for host in hosts],
-            primary_domain=primary_domain,
-        )
+        return entries
 
     @staticmethod
     def _configured_service_port(service: Any, port: int | None, protocol: str = "tcp") -> int | None:
@@ -388,7 +474,19 @@ class AppAccessManager:
                  and host.get("forward_port") == port]
         domains = [domain for host in hosts for domain in host.get("domain_names", [])]
         installed_host = urlsplit(access.get("base_url", "")).hostname
-        primary_domain = installed_host if installed_host in domains else next(iter(domains), None)
+        selections = metadata.get("service_primary_domains") if isinstance(metadata, dict) else None
+        selection = selections.get(f"{service}:{port}/{protocol}") if isinstance(selections, dict) else None
+        selected_domain = selection.get("domain") if isinstance(selection, dict) else None
+        selected_proxy = (
+            str(selection.get("proxy_id"))
+            if isinstance(selection, dict) and selection.get("proxy_id") is not None else ""
+        )
+        selected_host = next((host for host in hosts if selected_domain in (host.get("domain_names") or [])
+                              and (not selected_proxy or str(host.get("id")) == selected_proxy)), None)
+        if selected_host is not None:
+            primary_domain = selected_domain
+        else:
+            primary_domain = installed_host if installed_host in domains else next(iter(domains), None)
         mapped_port = next((int(mapping.split(":", 1)[0])
                               for candidate in candidates if candidate.forward_host == target
                             and candidate.forward_port == port for mapping in candidate.published_ports
@@ -822,20 +920,51 @@ class AppAccessManager:
                             forward_scheme=group.domain_scheme, certificate_id=certificate_id, ssl_forced=ssl_forced)
             result = (proxy_manager.create_proxy_by_app(**settings) if proxy_id is None else
                       proxy_manager.update_proxy_host_settings(proxy_id=proxy_id, **settings))
-            if group.domain_updates_environment:
-                try:
-                    if not group.primary_domain or (previous and group.primary_domain in previous.domain_names):
-                        primary = group.primary_domain if group.primary_domain in domains else domains[0]
-                        self._write_declared_domain_environment(app_id, app, group, primary, certificate_id)
-                except Exception:
-                    if previous is None:
-                        proxy_manager.remove_proxy_host_by_id(result["id"])
-                    else:
-                        proxy_manager.update_proxy_host_settings(proxy_id=proxy_id, **{
-                            **settings, "domain_names": previous.domain_names, "certificate_id": previous.certificate_id,
-                            "ssl_forced": previous.ssl_forced,
-                        })
-                    raise
+            primary_changed = not group.primary_domain or bool(
+                previous and group.primary_domain in previous.domain_names
+            )
+            primary = group.primary_domain if group.primary_domain in domains else domains[0]
+            env_write = None
+            metadata_write = None
+            try:
+                if group.domain_updates_environment and primary_changed:
+                    env_write = self._write_declared_domain_environment(
+                        app_id, app, group, primary, certificate_id,
+                    )
+                if primary_changed:
+                    metadata_write = self._write_service_access_metadata(
+                        app_id, group,
+                        base_url=f"{'https' if certificate_id else 'http'}://{primary}",
+                        proxied=True,
+                    )
+                if env_write is not None:
+                    self._redeploy_after_domain_change(app_manager, app_id, endpoint_id)
+            except Exception:
+                repository = GiteaManager()
+                if metadata_write is not None:
+                    path, original, update = metadata_write
+                    try:
+                        repository.write_repo_text_file(
+                            app_id, path, original["content"], sha=update["sha"],
+                        )
+                    except Exception:
+                        logger.error(f"Could not restore {path} after domain update for {app_id}")
+                if env_write is not None:
+                    before, after = env_write
+                    try:
+                        repository.write_repo_text_file(
+                            app_id, ".env", before["content"], sha=after["sha"],
+                        )
+                    except Exception:
+                        logger.error(f"Could not restore .env after domain update for {app_id}")
+                if previous is None:
+                    proxy_manager.remove_proxy_host_by_id(result["id"])
+                else:
+                    proxy_manager.update_proxy_host_settings(proxy_id=proxy_id, **{
+                        **settings, "domain_names": previous.domain_names, "certificate_id": previous.certificate_id,
+                        "ssl_forced": previous.ssl_forced,
+                    })
+                raise
             return ProxyManager.to_proxy_host_response(result)
         if not profile.enabled or not profile.forward_host or not profile.forward_port:
             raise CustomException(400, "Invalid Request", "Define the app access target before binding domains")
@@ -933,6 +1062,502 @@ class AppAccessManager:
         created_host: dict[str, Any] = ProxyManager.to_proxy_host_response(created)
         return created_host
 
+    def update_group_ports(
+        self,
+        app_id: str,
+        changes: list[dict[str, Any]],
+        endpoint_id: int | None = None,
+        *,
+        client_host: str = "",
+    ) -> dict[str, Any]:
+        """Open, move, or close the host ports of installed service groups.
+
+        The installed package owns ``variables.json`` while the instance owns
+        ``docker-compose.yml``. Editing only the compose ports keeps the rest of
+        the rendered stack and the repository history intact. All supplied
+        changes are validated as one batch, so swapping two ports in a single
+        save works and a conflict against another application blocks the whole
+        write.
+        """
+        manager = AppManger()
+        app = manager.get_app_by_id(app_id, endpoint_id, include_volumes=False)
+        repository = GiteaManager()
+        template = self._read_template(app_id)
+        declarations = template.get("services")
+        if not isinstance(declarations, dict) or not declarations:
+            raise CustomException(
+                400, "Invalid Request", "This app does not declare editable service ports"
+            )
+
+        env_file = None
+        try:
+            env_file = repository.read_repo_text_file(app_id, ".env")
+        except CustomException as exc:
+            if exc.status_code != 404:
+                raise
+        env_values = (
+            {
+                key: "" if value is None else str(value)
+                for key, value in dotenv_values(
+                    stream=io.StringIO(env_file["content"]), interpolate=False
+                ).items()
+            }
+            if env_file is not None
+            else {key: str(value) for key, value in (getattr(app, "env", None) or {}).items()}
+        )
+        declared = self._editable_port_declarations(template, env_values)
+        normalized: list[dict[str, Any]] = []
+        seen: set[tuple[str, int, str]] = set()
+        for item in changes:
+            service = str(item.get("service") or "").strip()
+            container_port = item.get("container_port")
+            protocol = str(item.get("protocol") or "tcp").strip().lower()
+            mapped_port = item.get("mapped_port")
+            if (
+                not service
+                or type(container_port) is not int
+                or not 1 <= container_port <= 65535
+                or protocol not in ("tcp", "udp")
+            ):
+                raise CustomException(400, "Invalid Request", "Invalid service port group")
+            if mapped_port is not None and (
+                type(mapped_port) is not int or not 1 <= mapped_port <= 65535
+            ):
+                raise CustomException(400, "Invalid Request", "Invalid host port")
+            identity = (service, container_port, protocol)
+            if identity in seen:
+                raise CustomException(400, "Invalid Request", "Duplicate service port group in request")
+            seen.add(identity)
+            declaration = declared.get(identity)
+            if declaration is None:
+                raise CustomException(
+                    400, "Invalid Request",
+                    f"Service port {service}:{container_port}/{protocol} is not declared by this app",
+                )
+            if mapped_port is not None and declaration.get("requireDomain") is True:
+                raise CustomException(
+                    400, "Invalid Request", "This service port does not allow direct publication"
+                )
+            normalized.append({
+                "service": service,
+                "container_port": container_port,
+                "protocol": protocol,
+                "mapped_port": mapped_port,
+            })
+
+        compose_path = "docker-compose.yml"
+        compose_file = repository.read_repo_text_file(app_id, compose_path)
+        try:
+            parsed_compose = yaml.safe_load(compose_file["content"]) or {}
+        except yaml.YAMLError:
+            parsed_compose = {}
+        services = parsed_compose.get("services") if isinstance(parsed_compose, dict) else {}
+        if not isinstance(services, dict):
+            services = {}
+
+        effective: list[dict[str, Any]] = []
+        for change in normalized:
+            current = self._configured_service_port(
+                services.get(change["service"]), change["container_port"], change["protocol"]
+            )
+            if current == change["mapped_port"]:
+                continue
+            effective.append(change)
+        if not effective:
+            return {"status": "unchanged", "updated": [], "redeployed": False}
+
+        from src.services.port_allocator import collect_port_binding_sources, read_port_range
+
+        minimum, maximum = read_port_range()
+        for change in effective:
+            mapped_port = change["mapped_port"]
+            if mapped_port is not None and not minimum <= mapped_port <= maximum:
+                raise CustomException(
+                    400, "Invalid Request",
+                    f"Port {mapped_port} is outside the allowed range {minimum}-{maximum}",
+                )
+
+        try:
+            updated_compose = rewrite_group_ports(
+                compose_file["content"],
+                [PortChange(**change) for change in effective],
+            )
+        except ValueError as exc:
+            raise CustomException(400, "Invalid Request", str(exc)) from exc
+
+        published_claims: dict[tuple[int, str], tuple[str, int, str]] = {}
+        for mapping in list_published_ports(updated_compose):
+            claim = (mapping["host_port"], mapping["protocol"])
+            if claim in published_claims:
+                raise CustomException(
+                    409, "Port Conflict",
+                    f"Port {claim[0]}/{claim[1]} is published more than once in this app",
+                )
+            published_claims[claim] = (
+                mapping["service"], mapping["container_port"], mapping["protocol"]
+            )
+
+        own_claims = set()
+        for container in getattr(app, "containers", None) or []:
+            for entry in container.get("Ports") or []:
+                if not isinstance(entry, dict):
+                    continue
+                public_port = entry.get("PublicPort")
+                if isinstance(public_port, int):
+                    protocol = entry.get("Type") or entry.get("Protocol") or "tcp"
+                    own_claims.update(expand_port_claim(f"{public_port}/{protocol}"))
+        for mapping in list_published_ports(compose_file["content"]):
+            own_claims.update(
+                expand_port_claim(f"{mapping['host_port']}/{mapping['protocol']}")
+            )
+        sources = collect_port_binding_sources()
+        for change in effective:
+            mapped_port = change["mapped_port"]
+            if mapped_port is None:
+                continue
+            for claim in expand_port_claim(f"{mapped_port}/{change['protocol']}"):
+                source = sources.get(claim)
+                if source and claim not in own_claims:
+                    raise CustomException(
+                        409, "Port In Use",
+                        f"Port {mapped_port}/{change['protocol']} is already used by another app",
+                    )
+
+        public_host = urlsplit(f"//{client_host}").hostname if client_host else None
+        overview = self.get_access_overview(app_id, endpoint_id, public_host=public_host)
+        groups_by_identity = {
+            (group.service, group.container_port, group.protocol): group
+            for group in overview.service_groups
+        }
+
+        env_updates: dict[str, str] = {}
+        if env_file is not None:
+            for change in effective:
+                identity = (
+                    change["service"], change["container_port"], change["protocol"]
+                )
+                declaration = declared.get(identity, {})
+                group = groups_by_identity.get(identity)
+                updates = self._declared_port_binding_updates(
+                    declaration,
+                    change["mapped_port"],
+                    group=group,
+                    env=env_values,
+                    public_host=public_host,
+                )
+                for name, value in updates.items():
+                    if name in env_updates and env_updates[name] != value:
+                        raise CustomException(
+                            409, "Conflict", f"Conflicting environment binding {name}"
+                        )
+                    env_updates[name] = value
+        changed_env = {
+            name: value for name, value in env_updates.items()
+            if env_values.get(name) != value
+        }
+
+        metadata_path = ".websoft9/compose-metadata.json"
+        metadata_file = None
+        metadata_new = None
+        try:
+            metadata_file = repository.read_repo_text_file(app_id, metadata_path)
+        except CustomException as exc:
+            if exc.status_code != 404:
+                raise
+        if metadata_file is not None:
+            try:
+                metadata = json.loads(metadata_file["content"])
+            except json.JSONDecodeError:
+                metadata = None
+            if isinstance(metadata, dict):
+                updated_metadata = self._update_metadata_for_port_changes(
+                    metadata,
+                    effective,
+                    groups_by_identity,
+                    declared,
+                    env_values,
+                    public_host,
+                )
+                if updated_metadata is not None:
+                    candidate = json.dumps(updated_metadata, indent=2) + "\n"
+                    if candidate != metadata_file["content"]:
+                        metadata_new = candidate
+
+        compose_update = None
+        env_update = None
+        metadata_update = None
+        redeploy_attempted = False
+        try:
+            compose_update = repository.write_repo_text_file(
+                app_id, compose_path, updated_compose, sha=compose_file["sha"]
+            )
+            if changed_env:
+                env_update = repository.update_env_variables(
+                    app_id, changed_env, expected_sha=env_file["sha"]
+                )
+            if metadata_new is not None:
+                metadata_update = repository.write_repo_text_file(
+                    app_id, metadata_path, metadata_new, sha=metadata_file["sha"]
+                )
+            redeploy_attempted = True
+            self._redeploy_group_ports(manager, app_id, endpoint_id)
+        except Exception:
+            for file_path, original, update in (
+                (metadata_path, metadata_file, metadata_update),
+                (".env", env_file, env_update),
+                (compose_path, compose_file, compose_update),
+            ):
+                if not update or not update.get("sha"):
+                    continue
+                try:
+                    repository.write_repo_text_file(
+                        app_id, file_path, original["content"], sha=update["sha"]
+                    )
+                except Exception:
+                    logger.error(f"Could not restore {file_path} after port update for {app_id}")
+            if redeploy_attempted and compose_update:
+                try:
+                    self._redeploy_group_ports(manager, app_id, endpoint_id)
+                except Exception:
+                    logger.error(f"Could not redeploy the original port configuration for {app_id}")
+            raise
+
+        return {
+            "status": "redeployed",
+            "updated": [
+                {
+                    "service": change["service"],
+                    "container_port": change["container_port"],
+                    "protocol": change["protocol"],
+                    "mapped_port": change["mapped_port"],
+                }
+                for change in effective
+            ],
+            "redeployed": True,
+        }
+
+    @classmethod
+    def _editable_port_declarations(
+        cls, template: dict, env: dict
+    ) -> dict[tuple[str, int, str], dict]:
+        declarations = template.get("services")
+        if not isinstance(declarations, dict):
+            return {}
+        result: dict[tuple[str, int, str], dict] = {}
+        for service, declaration in declarations.items():
+            if not isinstance(declaration, dict):
+                continue
+            found = False
+            ports = declaration.get("ports")
+            if isinstance(ports, list):
+                for port in ports:
+                    if not isinstance(port, dict):
+                        continue
+                    number = cls._resolve_declared_port(port.get("port"), env)
+                    protocol = port.get("protocol", "tcp")
+                    if not isinstance(number, int) or protocol not in ("tcp", "udp"):
+                        continue
+                    result[(service, number, protocol)] = port
+                    found = True
+            if found:
+                continue
+            number, protocol = cls._supplementary_port(declaration)
+            if (
+                isinstance(number, int)
+                and protocol in ("tcp", "udp")
+                and cls._internal_database_driver(declaration)
+            ):
+                result[(service, number, protocol)] = {}
+        return result
+
+    @staticmethod
+    def _existing_binding_url(port: dict, env: dict) -> str:
+        for binding in port.get("bindings") or []:
+            if not isinstance(binding, dict):
+                continue
+            name, expression = binding.get("name"), binding.get("value")
+            if (
+                isinstance(name, str)
+                and isinstance(expression, str)
+                and "{url}" in expression
+            ):
+                value = env.get(name)
+                if isinstance(value, str) and value.strip():
+                    parsed = urlsplit(value.strip())
+                    if parsed.scheme in ("http", "https", "ws", "wss") and parsed.hostname:
+                        return value.strip()
+        return ""
+
+    def _port_access_url(
+        self,
+        declaration: dict,
+        mapped_port: int | None,
+        *,
+        group: Any,
+        env: dict,
+        public_host: str | None,
+        fallback_url: str = "",
+    ) -> str:
+        proxied = bool(
+            group is not None
+            and getattr(group, "primary_domain", None)
+            and getattr(group, "bindings", None)
+        )
+        if proxied:
+            primary = next(
+                (
+                    binding for binding in group.bindings
+                    if group.primary_domain in (binding.domain_names or [])
+                ),
+                group.bindings[0],
+            )
+            scheme = "https" if getattr(primary, "certificate_id", None) else "http"
+            return f"{scheme}://{group.primary_domain}"
+        if mapped_port is None:
+            return ""
+        scheme = "http"
+        endpoints = declaration.get("endpoints") if isinstance(declaration, dict) else None
+        for endpoint in endpoints or []:
+            if isinstance(endpoint, dict) and endpoint.get("scheme") in ("http", "https"):
+                scheme = endpoint["scheme"]
+                break
+        host = public_host
+        existing = fallback_url or self._existing_binding_url(declaration, env)
+        if existing:
+            parsed = urlsplit(existing)
+            if parsed.hostname:
+                host = parsed.hostname
+                if parsed.scheme in ("http", "https", "ws", "wss"):
+                    scheme = parsed.scheme
+        if not host:
+            return ""
+        host_text = f"[{host}]" if ":" in host and not host.startswith("[") else host
+        return f"{scheme}://{host_text}:{mapped_port}"
+
+    def _declared_port_binding_updates(
+        self,
+        declaration: dict,
+        mapped_port: int | None,
+        *,
+        group: Any,
+        env: dict,
+        public_host: str | None,
+    ) -> dict[str, str]:
+        bindings = declaration.get("bindings") if isinstance(declaration, dict) else None
+        if not isinstance(bindings, list) or not bindings:
+            return {}
+        proxied = bool(
+            group is not None
+            and getattr(group, "primary_domain", None)
+            and getattr(group, "bindings", None)
+        )
+        endpoints = declaration.get("endpoints") if isinstance(declaration, dict) else None
+        web_port = any(
+            isinstance(endpoint, dict)
+            and endpoint.get("scheme") in ("http", "https", "ws", "wss")
+            for endpoint in (endpoints or [])
+        )
+        url = self._port_access_url(
+            declaration, mapped_port, group=group, env=env, public_host=public_host
+        )
+        address = urlsplit(url) if url else None
+        host_value = address.hostname if address and address.hostname else ""
+        values = {
+            "url": url if web_port else "",
+            "host": host_value,
+            "port": str(mapped_port) if mapped_port is not None else "",
+        }
+        updates: dict[str, str] = {}
+        for binding in bindings:
+            if not isinstance(binding, dict):
+                raise CustomException(409, "Invalid Request", "Invalid installed port binding")
+            name, expression = binding.get("name"), binding.get("value")
+            if (
+                not isinstance(name, str)
+                or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name)
+                or not isinstance(expression, str)
+            ):
+                raise CustomException(409, "Invalid Request", "Invalid installed port binding")
+            tokens = list(re.finditer(r"\$+\{[^{}]*\}|\{([^{}]*)\}|[{}]", expression))
+            required = [
+                token[1] for token in tokens
+                if not token[0].startswith("$") and token[1] is not None
+            ]
+            if any(token not in values for token in required):
+                raise CustomException(
+                    409, "Invalid Request", "Unknown installed port binding placeholder"
+                )
+            if mapped_port is None:
+                if not proxied:
+                    if any(token in {"url", "host", "port"} for token in required):
+                        updates[name] = ""
+                    continue
+                if "port" in required:
+                    if all(values[token] for token in required if token != "port"):
+                        updates[name] = re.sub(
+                            r"\$+\{[^{}]*\}|\{([^{}]*)\}",
+                            lambda token: values[token[1]] if token[1] is not None else token[0],
+                            expression,
+                        )
+                    continue
+            if all(values[token] for token in required):
+                updates[name] = re.sub(
+                    r"\$+\{[^{}]*\}|\{([^{}]*)\}",
+                    lambda token: values[token[1]] if token[1] is not None else token[0],
+                    expression,
+                )
+        return updates
+
+    def _update_metadata_for_port_changes(
+        self,
+        metadata: dict,
+        changes: list[dict[str, Any]],
+        groups_by_identity: dict,
+        declared: dict,
+        env: dict,
+        public_host: str | None,
+    ) -> dict | None:
+        access = metadata.get("service_access")
+        if not isinstance(access, dict):
+            return None
+        updated = False
+        for change in changes:
+            identity = (
+                change["service"], change["container_port"], change["protocol"]
+            )
+            if (
+                access.get("service"),
+                access.get("container_port"),
+                str(access.get("protocol") or "tcp"),
+            ) != identity:
+                continue
+            group = groups_by_identity.get(identity)
+            declaration = declared.get(identity, {})
+            existing_url = ""
+            if (
+                isinstance(access.get("base_url"), str)
+                and not access.get("proxied")
+            ):
+                existing_url = access["base_url"]
+            url = self._port_access_url(
+                declaration,
+                change["mapped_port"],
+                group=group,
+                env=env,
+                public_host=public_host,
+                fallback_url=existing_url,
+            )
+            if access.get("base_url", "") != url:
+                access["base_url"] = url
+                updated = True
+        return metadata if updated else None
+
+    def _redeploy_group_ports(self, manager: AppManger, app_id: str, endpoint_id: int | None) -> None:
+        asyncio.run(manager.redeploy_app(app_id, False, endpoint_id))
+
+    def _redeploy_after_domain_change(self, manager: AppManger, app_id: str, endpoint_id: int | None) -> None:
+        asyncio.run(manager.redeploy_app(app_id, False, endpoint_id))
+
     def _write_declared_domain_environment(self, app_id, app, group, domain, certificate_id, *, direct_url=None, clear=False):
         port = next((port for name, port, _ in public_endpoint_ports(self._read_template(app_id))
                      if name == group.service and port.get("protocol", "tcp") == group.protocol
@@ -988,27 +1613,108 @@ class AppAccessManager:
             return {"root_url": domain_name, "updated": False}
 
         env_write = None
-        if group.domain_updates_environment:
-            app = manager.get_app_by_id(app_id, endpoint_id)
-            env_write = self._write_declared_domain_environment(app_id, app, group, domain_name, binding.certificate_id)
+        metadata_write = None
         try:
-            self._write_primary_domain(app_id, group, domain_name, binding.proxy_id)
+            if group.domain_updates_environment:
+                app = manager.get_app_by_id(app_id, endpoint_id)
+                env_write = self._write_declared_domain_environment(app_id, app, group, domain_name, binding.certificate_id)
+            metadata_write = self._write_primary_domain(app_id, group, domain_name, binding.proxy_id, binding.certificate_id)
+            if env_write is not None:
+                self._redeploy_after_domain_change(manager, app_id, endpoint_id)
         except Exception:
+            repository = GiteaManager()
+            if metadata_write is not None:
+                path, original, update = metadata_write
+                try:
+                    repository.write_repo_text_file(app_id, path, original["content"], sha=update["sha"])
+                except Exception:
+                    logger.error(f"Could not restore {path} after Root URL update for {app_id}")
             if env_write is not None:
                 before, after = env_write
-                GiteaManager().write_repo_text_file(app_id, ".env", before["content"], sha=after["sha"])
+                try:
+                    repository.write_repo_text_file(app_id, ".env", before["content"], sha=after["sha"])
+                except Exception:
+                    logger.error(f"Could not restore .env after Root URL update for {app_id}")
             raise
         return {"root_url": domain_name, "updated": True}
 
     @staticmethod
-    def _write_primary_domain(app_id, group, domain, proxy_id):
+    def _write_primary_domain(app_id, group, domain, proxy_id, certificate_id=None):
         repository = GiteaManager()
         path = ".websoft9/compose-metadata.json"
         original = repository.read_repo_text_file(app_id, path)
         metadata = json.loads(original["content"])
         key = f"{group.service}:{group.container_port}/{group.protocol}"
         metadata.setdefault("service_primary_domains", {})[key] = {"domain": domain, "proxy_id": proxy_id}
+        access = metadata.get("service_access")
+        if (
+            isinstance(access, dict)
+            and (access.get("service"), access.get("container_port"), str(access.get("protocol") or "tcp"))
+            == (group.service, group.container_port, str(group.protocol or "tcp"))
+        ):
+            access["base_url"] = f"{'https' if certificate_id else 'http'}://{domain}"
+            access["proxied"] = True
         updated = repository.write_repo_text_file(app_id, path, json.dumps(metadata, indent=2) + "\n", sha=original["sha"])
+        return path, original, updated
+
+    def _write_service_access_metadata(
+        self,
+        app_id: str,
+        group: AppServiceAccessGroup,
+        *,
+        base_url: str | None = None,
+        proxied: bool | None = None,
+        direct_base_url: str | None = None,
+        clear_primary_domain: bool = False,
+    ):
+        repository = GiteaManager()
+        path = ".websoft9/compose-metadata.json"
+        try:
+            original = repository.read_repo_text_file(app_id, path)
+        except CustomException as exc:
+            if exc.status_code == 404:
+                return None
+            raise
+        try:
+            metadata = json.loads(original["content"])
+        except (json.JSONDecodeError, TypeError):
+            return None
+        access = metadata.get("service_access") if isinstance(metadata, dict) else None
+        if not isinstance(access, dict):
+            return None
+        identity = (group.service, group.container_port, str(group.protocol or "tcp"))
+        if (
+            access.get("service"),
+            access.get("container_port"),
+            str(access.get("protocol") or "tcp"),
+        ) != identity:
+            return None
+        changed = False
+        previous_url = access.get("base_url", "")
+        if base_url is not None and previous_url != base_url:
+            access["base_url"] = base_url
+            changed = True
+        if proxied is not None and bool(access.get("proxied")) != proxied:
+            if proxied and not access.get("proxied") and previous_url:
+                access["direct_base_url"] = previous_url
+            access["proxied"] = proxied
+            changed = True
+        if direct_base_url is not None and access.get("direct_base_url", "") != direct_base_url:
+            access["direct_base_url"] = direct_base_url
+            changed = True
+        if clear_primary_domain:
+            selections = metadata.get("service_primary_domains")
+            key = f"{group.service}:{group.container_port}/{group.protocol or 'tcp'}"
+            if isinstance(selections, dict) and key in selections:
+                selections.pop(key)
+                if not selections:
+                    metadata.pop("service_primary_domains", None)
+                changed = True
+        if not changed:
+            return None
+        updated = repository.write_repo_text_file(
+            app_id, path, json.dumps(metadata, indent=2) + "\n", sha=original["sha"],
+        )
         return path, original, updated
 
     def delete_domain_binding(self, app_id: str, proxy_id: int, client_host: str, endpoint_id: int | None = None,
@@ -1021,21 +1727,25 @@ class AppAccessManager:
         proxy_hosts = self._get_proxy_hosts(app_id, profile)
         current_host = next((host for host in proxy_hosts if host.get("id") == proxy_id), None)
         configured_port = None
+        public_host = urlsplit(f"//{client_host}").hostname if client_host else None
         if current_host is None or getattr(app, "has_service_access", False) or fallback == "publish" or replacement_domain:
-            overview = self.get_access_overview(app_id, endpoint_id, public_host=urlsplit(f"//{client_host}").hostname)
+            overview = self.get_access_overview(app_id, endpoint_id, public_host=public_host)
             bound_group = next((group for group in overview.service_groups
                                 if any(binding.proxy_id == proxy_id for binding in group.bindings)), None)
             configured_port = bound_group.configured_port if bound_group else None
             group = next((group for group in overview.service_groups
-                          if (group.can_set_primary_domain or group.domain_updates_environment or ((current_host is None or fallback == "publish") and group.domain_scheme
-                                                                   and group.service != "wordpress"))
+                          if (group.can_set_primary_domain or group.domain_updates_environment
+                              or ((current_host is None or fallback == "publish") and group.domain_scheme))
                           and any(binding.proxy_id == proxy_id for binding in group.bindings)), None)
             if group is not None:
                 if fallback == "publish":
                     self._publish_declared_fallback(app_manager, app_id, app, group, proxy_id, endpoint_id, client_host)
                     return False
-                return self._delete_declared_domain_binding(app_id, app, group, proxy_id,
-                                                            allow_internal=fallback == "internal", replacement_domain=replacement_domain)
+                return self._delete_declared_domain_binding(
+                    app_id, app, group, proxy_id,
+                    allow_internal=fallback == "internal", replacement_domain=replacement_domain,
+                    manager=app_manager, endpoint_id=endpoint_id, public_host=public_host,
+                )
         if current_host is None:
             raise CustomException(404, "Invalid Request", f"Proxy ID:{proxy_id} Not Found")
 
@@ -1096,17 +1806,28 @@ class AppAccessManager:
         if updated_compose is None:
             raise CustomException(409, "Conflict", "The installed port configuration has changed.")
         update = repository.write_repo_text_file(app_id, path, updated_compose, sha=original["sha"])
+        address = f"[{hostname}]" if ":" in hostname else hostname
+        direct_url = f"{group.domain_scheme}://{address}:{port}"
         env_write = None
+        metadata_write = None
         try:
             if group.domain_updates_environment:
-                address = f"[{hostname}]" if ":" in hostname else hostname
                 env_write = self._write_declared_domain_environment(
-                    app_id, app, group, None, None, direct_url=f"{group.domain_scheme}://{address}:{port}",
+                    app_id, app, group, None, None, direct_url=direct_url,
                 )
+            metadata_write = self._write_service_access_metadata(
+                app_id, group, base_url=direct_url, proxied=False, direct_base_url=direct_url,
+                clear_primary_domain=True,
+            )
             asyncio.run(manager.redeploy_app(app_id, False, endpoint_id))
             ProxyManager().remove_proxy_host_by_id(proxy_id)
         except Exception:
             try:
+                if metadata_write:
+                    metadata_path, metadata_original, metadata_update = metadata_write
+                    repository.write_repo_text_file(
+                        app_id, metadata_path, metadata_original["content"], sha=metadata_update["sha"],
+                    )
                 repository.write_repo_text_file(app_id, path, original["content"], sha=update["sha"])
                 if env_write:
                     env_original, env_update = env_write
@@ -1140,8 +1861,23 @@ class AppAccessManager:
             after_deploy=lambda: ProxyManager().remove_proxy_host_by_id(current_host["id"]),
         )
 
-    def _delete_declared_domain_binding(self, app_id, app, group, proxy_id, *, allow_internal=False, replacement_domain=None) -> bool:
+    @staticmethod
+    def _direct_access_url(group, public_host: str | None) -> str | None:
+        port = group.configured_port or group.mapped_port
+        if not port or not public_host:
+            return None
+        if any(public_host in (binding.domain_names or []) for binding in group.bindings):
+            return None
+        scheme = group.domain_scheme or "http"
+        if scheme not in ("http", "https"):
+            scheme = "http"
+        host = f"[{public_host}]" if ":" in public_host and not public_host.startswith("[") else public_host
+        return f"{scheme}://{host}:{port}"
+
+    def _delete_declared_domain_binding(self, app_id, app, group, proxy_id, *, allow_internal=False, replacement_domain=None,
+                                        manager=None, endpoint_id=None, public_host: str | None = None) -> bool:
         write = None
+        service_metadata_write = None
         deleting_primary = (group.can_set_primary_domain or group.domain_updates_environment) and any(
             binding.proxy_id == proxy_id and group.primary_domain in binding.domain_names for binding in group.bindings
         )
@@ -1151,29 +1887,62 @@ class AppAccessManager:
                           and binding.domain_names and (not replacement_domain or replacement_domain in binding.domain_names)), None)
         if replacement_domain and remaining is None:
             raise CustomException(409, "Conflict", "The replacement domain is no longer available.")
-        if deleting_primary and group.domain_updates_environment:
+        if deleting_primary:
             if remaining is not None:
-                write = self._write_declared_domain_environment(
-                    app_id, app, group, replacement_domain or remaining.domain_names[0], remaining.certificate_id,
+                primary_domain = replacement_domain or remaining.domain_names[0]
+                if group.domain_updates_environment:
+                    write = self._write_declared_domain_environment(
+                        app_id, app, group, primary_domain, remaining.certificate_id,
+                    )
+                service_metadata_write = self._write_service_access_metadata(
+                    app_id, group,
+                    base_url=f"{'https' if remaining.certificate_id else 'http'}://{primary_domain}",
+                    proxied=True,
                 )
             else:
-                direct_url = next((entry.direct_url for entry in group.entries if entry.direct_url), None)
+                direct_url = (next((entry.direct_url for entry in group.entries if entry.direct_url), None)
+                              or self._direct_access_url(group, public_host))
                 if direct_url is None and not (allow_internal or group.configured_port or group.mapped_port):
                     raise CustomException(409, "Conflict", "Set up a replacement domain or a reachable published port before deleting this binding.")
-                write = self._write_declared_domain_environment(app_id, app, group, None, None, direct_url=direct_url, clear=direct_url is None)
+                if group.domain_updates_environment:
+                    write = self._write_declared_domain_environment(
+                        app_id, app, group, None, None, direct_url=direct_url, clear=direct_url is None,
+                    )
+                if direct_url:
+                    service_metadata_write = self._write_service_access_metadata(
+                        app_id, group, base_url=direct_url, proxied=False, direct_base_url=direct_url,
+                        clear_primary_domain=True,
+                    )
+                else:
+                    service_metadata_write = self._write_service_access_metadata(
+                        app_id, group, base_url="", proxied=False, direct_base_url="",
+                        clear_primary_domain=True,
+                    )
         metadata_write = None
+        redeploy_attempted = False
         try:
             if replacement_domain and group.can_set_primary_domain:
-                metadata_write = self._write_primary_domain(app_id, group, replacement_domain, remaining.proxy_id)
+                metadata_write = self._write_primary_domain(
+                    app_id, group, replacement_domain, remaining.proxy_id, remaining.certificate_id,
+                )
+            if write is not None and manager is not None:
+                redeploy_attempted = True
+                self._redeploy_after_domain_change(manager, app_id, endpoint_id)
             ProxyManager().remove_proxy_host_by_id(proxy_id)
         except Exception:
             env_write = (".env", *write) if write is not None else None
-            for path, original, result in filter(None, (metadata_write, env_write)):
+            for path, original, result in filter(None, (metadata_write, service_metadata_write, env_write)):
                 try:
                     GiteaManager().write_repo_text_file(app_id, path, original["content"], sha=result["sha"])
                 except Exception:
                     logger.error(f"Could not restore {path} after domain deletion failed for {app_id}")
+            if redeploy_attempted:
+                try:
+                    self._redeploy_after_domain_change(manager, app_id, endpoint_id)
+                except Exception:
+                    logger.error(f"Could not redeploy the original domain configuration for {app_id}")
             raise
+        return False
         return write is not None
 
     @staticmethod

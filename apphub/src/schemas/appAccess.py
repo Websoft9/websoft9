@@ -139,6 +139,31 @@ class AppAccessDomainBindingRequest(BaseModel):
         return normalized
 
 
+class AppAccessPortUpdate(BaseModel):
+    service: str = Field(..., min_length=1, max_length=128, description="Compose service key")
+    container_port: int = Field(..., ge=1, le=65535, description="Port inside the container")
+    protocol: Literal["tcp", "udp"] = Field(default="tcp", description="Port protocol")
+    mapped_port: Optional[int] = Field(
+        ..., ge=1, le=65535,
+        description="Host port to publish, or null to stop publishing the group",
+    )
+
+    @field_validator("service")
+    @classmethod
+    def validate_service(cls, value: str):
+        normalized = value.strip()
+        if not normalized:
+            raise CustomException(400, "Invalid Request", "service cannot be empty")
+        return normalized
+
+
+class AppAccessPortsUpdateRequest(BaseModel):
+    groups: list[AppAccessPortUpdate] = Field(
+        ..., min_length=1, max_length=64,
+        description="Host port changes to apply in one batch",
+    )
+
+
 class AppAccessRootUrlRequest(BaseModel):
     domain_name: str = Field(..., description="Domain name to persist as the app root URL")
     service: str | None = None

@@ -19,6 +19,7 @@ from src.schemas.appAccess import (
     AppAccessCustomCertificateRequest,
     AppAccessDomainBindingRequest,
     AppAccessOverviewResponse,
+    AppAccessPortsUpdateRequest,
     AppAccessProfile,
     AppAccessProfileUpdateRequest,
     AppAccessRootUrlRequest,
@@ -408,6 +409,32 @@ def save_app_access_domains(
 
 
 @router.put(
+    "/apps/{app_id}/access/ports",
+    summary="Update App Access Ports",
+    description="Open, move, or close host ports of installed service groups and redeploy the app",
+    responses={
+        200: {"model": dict},
+        400: {"model": ErrorResponse},
+        409: {"model": ErrorResponse},
+        500: {"model": ErrorResponse},
+    },
+)
+def update_app_access_ports(
+    request: Request,
+    payload: AppAccessPortsUpdateRequest = Body(...),
+    app_id: str = Path(..., description="App ID to update access ports for"),
+    endpointId: int = Query(None, description="Endpoint ID to inspect app details from. If not set, use the local endpoint"),
+):
+    client_host = request.headers.get("Host", "")
+    return AppAccessManager().update_group_ports(
+        app_id,
+        [group.model_dump() for group in payload.groups],
+        endpointId,
+        client_host=client_host,
+    )
+
+
+@router.put(
     "/apps/{app_id}/access/root-url",
     summary="Update App Root URL",
     description="Persist the selected bound domain as the application root URL",
@@ -453,9 +480,7 @@ def delete_app_access_domain(
         options["fallback"] = fallback
     if replacement_domain is not None:
         options["replacement_domain"] = replacement_domain
-    rebuild = manager.delete_domain_binding(*arguments, **options)
-    if rebuild:
-        response.headers["X-Websoft9-Rebuild-Required"] = "true"
+    manager.delete_domain_binding(*arguments, **options)
 
 
 @router.post(

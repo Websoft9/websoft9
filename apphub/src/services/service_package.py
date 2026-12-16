@@ -9,16 +9,16 @@ import shutil
 import string
 from collections.abc import Callable
 from graphlib import CycleError, TopologicalSorter
-from io import StringIO
 from pathlib import Path
 from urllib.parse import quote, urlsplit, urlunsplit
 
 import yaml
 from dotenv import dotenv_values
-from ruamel.yaml import YAML
+from ruamel.yaml.scalarstring import DoubleQuotedScalarString
 
 from src.core.exception import CustomException
 from src.schemas.appInstall import InstallPortGroup, appInstall
+from src.services.compose_format import format_compose_document, format_compose_text, load_compose_document
 from src.services.external_database import EXTERNAL_DATABASE_CONNECTION_SETTING_KEYS, EXTERNAL_DATABASE_PROFILE
 from src.services.install_profile import external_database_datasource_values, get_external_database_type
 from src.services.secret_rules import _sign_jwt, load_service_secret_rules
@@ -188,38 +188,22 @@ def format_service_compose(compose: dict) -> str:
         compose = {**compose, "volumes": {name: _EMPTY_VOLUME if value is None else value
                                           for name, value in compose["volumes"].items()}}
     text = yaml.dump(compose, Dumper=_ServiceComposeDumper, sort_keys=False, width=4096)
-    document = yaml.compose(text, Loader=yaml.SafeLoader)
-    separators = {key.start_mark.line for key, _ in document.value[1:]}
-    for key, value in document.value:
-        if key.value == "services":
-            separators.update(service.start_mark.line for service, _ in value.value[1:])
-    lines = text.split("\n")
-    for index in sorted(separators, reverse=True):
-        lines.insert(index, "")
-    return "\n".join(lines)
+    return format_compose_text(text)
 
 
 def add_compose_port_mapping(content: str, service_name: str, mapping: str,
                              port_conflicts: Callable[[dict], bool]) -> str | None:
-    codec = YAML()
-    codec.preserve_quotes = True
-    codec.width = 4096
-    codec.indent(mapping=2, sequence=4, offset=2)
-    compose = codec.load(content)
+    compose = load_compose_document(content)
     services = compose.get("services") if isinstance(compose, dict) else None
     service = services.get(service_name) if isinstance(services, dict) else None
     if not isinstance(service, dict) or port_conflicts(service):
         return None
-    if "ports" not in service:
-        service.insert(0, "ports", [mapping])
-    elif service["ports"] is None:
-        service["ports"] = [mapping]
+    entry = DoubleQuotedScalarString(mapping)
+    if service.get("ports") is None:
+        service["ports"] = [entry]
     else:
-        ports = service["ports"]
-        ports.insert(max(0, len(ports) - 1), mapping)
-    output = StringIO()
-    codec.dump(compose, output)
-    return output.getvalue()
+        service["ports"].append(entry)
+    return format_compose_document(compose)
 
 
 def render_service_topology(compose: dict, topology: dict, published_ports: dict) -> dict:
