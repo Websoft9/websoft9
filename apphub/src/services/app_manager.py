@@ -1719,7 +1719,17 @@ class AppManger:
         try:
             add_installing_logs(app_uuid, "Pulling docker image", "")
             set_install_phase(app_uuid, "pulling")
-            self.pull_images_from_yml(app_tmp_dir_path, app_uuid)
+            registry_auth = (
+                appInstall.registry_auth.model_dump()
+                if getattr(appInstall, "registry_auth", None)
+                else None
+            )
+            if registry_auth and declared_runtime.get("image_auth_registry"):
+                registry_auth["serveraddress"] = declared_runtime["image_auth_registry"]
+            if registry_auth:
+                self.pull_images_from_yml(app_tmp_dir_path, app_uuid, registry_auth=registry_auth)
+            else:
+                self.pull_images_from_yml(app_tmp_dir_path, app_uuid)
             if not begin_install_deploy(app_uuid):
                 add_installing_logs(app_uuid, "Installation cancelled", "Image pull cancellation completed")
                 mark_install_cancelled(app_uuid)
@@ -2928,7 +2938,7 @@ class AppManger:
             text = text.replace(f"${key}", value)
         return text
 
-    def pull_images_from_yml(self, app_tmp_dir_path, app_uuid):
+    def pull_images_from_yml(self, app_tmp_dir_path, app_uuid, *, registry_auth=None):
         env_file_path = os.path.join(app_tmp_dir_path, '.env')
         env_helper = EnvHelper(env_file_path)
         # yml_files = [os.path.join(app_tmp_dir_path, f) for f in os.listdir(app_tmp_dir_path) if f.endswith('.yml')]
@@ -2976,9 +2986,21 @@ class AppManger:
                 logger.access(f"Pulling image: {image}")
                 try:
                     report({"event": "image-pull-started", "status": "Pulling image"})
-                    pull_with_fallback(
-                        docker_client, image, on_progress=report, is_cancelled=lambda: install_cancel_requested(app_uuid)
-                    )
+                    if registry_auth:
+                        pull_with_fallback(
+                            docker_client,
+                            image,
+                            registry_auth=registry_auth,
+                            on_progress=report,
+                            is_cancelled=lambda: install_cancel_requested(app_uuid),
+                        )
+                    else:
+                        pull_with_fallback(
+                            docker_client,
+                            image,
+                            on_progress=report,
+                            is_cancelled=lambda: install_cancel_requested(app_uuid),
+                        )
                     report({"event": "image-pull-completed", "status": "Image ready"})
                 except InstallCancelled:
                     raise

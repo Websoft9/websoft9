@@ -844,6 +844,16 @@ const rawShellResources = {
                 },
                 install: {
                     steps: { basic: 'Basic info', access: 'Access settings', next: 'Next', previous: 'Previous' },
+                    serviceInstallError: {
+                        unsupported_package: 'This version cannot be installed through the wizard because its package declaration is not supported yet.',
+                    },
+                    registryAuth: {
+                        title: 'Registry credentials',
+                        description: 'This image must be pulled from {{registry}}. Enter the registry account and password before installation.',
+                        username: 'Account',
+                        password: 'Password',
+                        required: 'Enter the registry account and password before continuing.',
+                    },
                     showOtherServices: 'Show more services',
                     hideOtherServices: 'Hide more services',
                     moreServices: 'More services',
@@ -927,6 +937,8 @@ const rawShellResources = {
                     feedback: {
                         success: 'The application has started installing. You can continue tracking it in My Apps.',
                         error: 'Installation failed. Please retry after checking the current configuration.',
+                        packageUnsupported: 'This application package or installation settings are not supported.',
+                        domainRequired: 'This service port requires a domain. Add a domain before installing.',
                         portConflict: 'Port {{port}} is already in use. Please choose a different port.',
                     },
                 },
@@ -3783,6 +3795,16 @@ const rawShellResources = {
                 },
                 install: {
                     steps: { basic: '基本信息', access: '访问设置', next: '下一步', previous: '上一步' },
+                    serviceInstallError: {
+                        unsupported_package: '该版本的安装包声明暂不支持，暂时无法通过此向导安装。',
+                    },
+                    registryAuth: {
+                        title: '镜像仓库凭据',
+                        description: '该镜像需要从 {{registry}} 拉取，请填写仓库账号和密码后再安装。',
+                        username: '账号',
+                        password: '密码',
+                        required: '请先填写镜像仓库账号和密码。',
+                    },
                     showOtherServices: '展开更多服务',
                     hideOtherServices: '收起更多服务',
                     moreServices: '更多服务',
@@ -3866,6 +3888,8 @@ const rawShellResources = {
                     feedback: {
                         success: '应用已经开始安装, 你可以到我的应用中继续跟踪。',
                         error: '安装失败, 请检查当前配置后重试。',
+                        packageUnsupported: '该应用的安装包或安装配置暂不支持安装。',
+                        domainRequired: '该服务端口必须绑定域名，请先添加域名后再安装。',
                         portConflict: '端口 {{port}} 已被占用，请选择一个不同的端口。',
                     },
                 },

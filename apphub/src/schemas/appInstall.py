@@ -32,6 +32,11 @@ class InstallPortGroup(BaseModel):
     primary_domain: str | None = None
 
 
+class RegistryAuth(BaseModel):
+    username: str = Field(..., min_length=1, max_length=256)
+    password: str = Field(..., min_length=1, max_length=1024)
+
+
 class appInstall(BaseModel):
     app_name: str = Field(..., description="The name of the app", examples=["wordpress", "mysql"])
     edition: Edition = Field(
@@ -63,6 +68,7 @@ class appInstall(BaseModel):
     port_groups: list[InstallPortGroup] | None = None
     direct_host: str | None = Field(None, max_length=253)
     package_revision: str | None = Field(None, pattern=r"^[0-9a-f]{64}$")
+    registry_auth: RegistryAuth | None = None
 
     @field_validator('app_name')
     @classmethod

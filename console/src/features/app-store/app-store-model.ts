@@ -131,7 +131,9 @@ type AppStoreAccessPort = {
 
 export type AppStoreServiceInstall = {
     declared?: boolean
-    internal_only?: boolean
+    default_scheme?: 'http' | 'https'
+    requires_image_auth?: boolean
+    image_auth_registry?: string
     ports?: (AppStoreAccessPort & { scope: NonNullable<AppStoreAccessPort['scope']>; setting: string; public: boolean; requireDomain?: boolean; requireHttps?: boolean })[]
     inventory?: (Omit<AppStoreAccessPort, 'container_port'> & { container_port: number | string | null })[]
 }
@@ -140,7 +142,6 @@ export type AppStoreInstallPort = AppStoreAccessPort & { id: string; public: boo
 
 export function getServiceInstallPorts(install: AppStoreServiceInstall | null | undefined): AppStoreInstallPort[] | undefined {
     if (!install) return undefined
-    if (install.internal_only) return []
     return (install.ports ?? []).map((port) => ({
         ...port,
         id: `${port.service}:${port.container_port}/${port.protocol}`,
@@ -153,6 +154,7 @@ export function getServiceInstallPorts(install: AppStoreServiceInstall | null | 
 export type AppStoreApp = {
     service_install?: AppStoreServiceInstall | null
     service_install_versions?: Record<string, Record<string, AppStoreServiceInstall | null>>
+    service_install_errors?: Record<string, Record<string, string>>
     package_revision?: string
     unmanaged_ports?: (AppStoreAccessPort & { mapped_port: number })[] | null
     key?: string

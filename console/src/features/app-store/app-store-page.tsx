@@ -57,7 +57,7 @@ import {
     type AppStoreApp,
     type AppStoreServiceInstall,
 } from './app-store-model'
-import { checkPortAvailability, fetchPortSuggestions, isPortSettingKey, type PortCheckStatus, type PortProtocol, type PortSuggestion } from './app-store-ports'
+import { checkPortAvailability, fetchPortSuggestions, isPortSettingKey, recommendPortForGroup, type PortCheckStatus, type PortProtocol, type PortSuggestion } from './app-store-ports'
 import { checkDomains, domainRecommendationBase, domainRecommendationCandidates, firstAvailableDomain, type DomainCheckResult } from './domain-check'
 import { DomainCheckIndicator } from './domain-check-indicator'
 import { readAppStoreSessionState, writeAppStoreSessionState, type AppStoreSessionState } from './app-store-session-state'
@@ -231,11 +231,13 @@ type InstallFeedback = {
 type InstallFieldErrors = {
     appId?: string
     customDomain?: string
+    registryAuth?: string
     settings?: Record<string, string | undefined>
 }
 
 type InstallError = Error & {
     statusCode?: number
+    code?: string
 }
 
 type InstallTaskAcceptedResponse = {
@@ -410,6 +412,7 @@ async function installApp(
     proxyEnabled: boolean,
     profile: string | null,
     portGroups: InstallPortGroup[] | null,
+    registryAuth: { username: string; password: string } | null = null,
 ) {
     const installPorts = getServiceInstallPorts(serviceInstall)
     const requestSettings = serviceInstall
@@ -441,21 +444,25 @@ async function installApp(
             settings: requestSettings,
             ...(serviceInstall?.declared ? { port_groups: portGroups, direct_host: window.location.hostname, package_revision: app.package_revision } : {}),
             ...(profile ? { profile } : {}),
+            ...(registryAuth ? { registry_auth: registryAuth } : {}),
         }),
     })
 
     if (!response.ok) {
         let detail = `Failed to install app: ${response.status}`
 
+        let code: string | undefined
         try {
-            const body = (await response.json()) as { details?: string; message?: string }
+            const body = (await response.json()) as { details?: string; message?: string; code?: string }
             detail = body.details || body.message || detail
+            code = body.code
         } catch {
             // Ignore response parsing failures and fall back to status text.
         }
 
         const error = new Error(detail) as InstallError
         error.statusCode = response.status
+        error.code = code
         throw error
     }
 
@@ -966,6 +973,17 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
         ? selectedApp.service_install_versions[selectedDist]?.[selectedVersion]
         : selectedApp?.service_install
     const selectedPorts = useMemo(() => getServiceInstallPorts(selectedServiceInstall), [selectedServiceInstall])
+    const requiresImageAuth = Boolean(selectedServiceInstall?.requires_image_auth)
+    const imageAuthRegistry = selectedServiceInstall?.image_auth_registry ?? ''
+    const serviceInstallErrorCode = selectedApp?.service_install_versions
+        ? selectedApp.service_install_errors?.[selectedDist]?.[selectedVersion]
+        ?? (selectedServiceInstall ? null : 'unsupported_package')
+        : null
+    const serviceInstallErrorMessage = serviceInstallErrorCode
+        ? t('appStorePage.install.serviceInstallError.unsupported_package')
+        : null
+    const [registryUsername, setRegistryUsername] = useState('')
+    const [registryPassword, setRegistryPassword] = useState('')
     const [installSettings, setInstallSettings] = useState<Record<string, string>>(() => appStoreSessionRef.current?.installSettings ?? {})
     const [portCheckStates, setPortCheckStates] = useState<Record<string, PortCheckStatus>>({})
     const portInputRefs = useRef<Record<string, HTMLInputElement | null>>({})
@@ -1174,6 +1192,8 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
         ? selectedAppProfiles[selectedInstallProfile]?.replaced_services ?? []
         : []
     const activeAccess = selectedPorts?.filter((group) => !replacedServices.includes(group.service))
+    const hasAccessStep = selectedServiceInstall ? (activeAccess?.length ?? 0) > 0 : true
+    const hasBindableAccess = selectedServiceInstall ? Boolean(activeAccess?.some((group) => group.can_bind_domain)) : true
     const externalDatabaseSettingKeys = [
         'W9_DB_HOST_SET',
         'W9_DB_PORT_SET',
@@ -1335,10 +1355,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
      */
     const suggestAccessPort = async (groupId: string) => {
         const groups = selectedPorts ?? []
-        const targetGroup = groups.find((group) => group.id === groupId)
-        const protocol = targetGroup?.protocol === 'udp' ? 'udp' : 'tcp'
-        const sibling = targetGroup && groups.find((group) => group.service === targetGroup.service
-            && group.container_port === targetGroup.container_port && group.protocol !== protocol)
+        const protocol: PortProtocol = groups.find((group) => group.id === groupId)?.protocol === 'udp' ? 'udp' : 'tcp'
         const usedPorts = (table = serviceDomainsRef.current, forProtocol: PortProtocol = protocol) => new Set(groups
             .filter((group) => group.id !== groupId && group.protocol === forProtocol && table[group.id]?.open)
             .map((group) => Number(table[group.id]?.port))
@@ -1358,69 +1375,22 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
                 return { ...current, [groupId]: { ...entryToFill, port: String(port) } }
             })
         }
-        const isUsable = async (port: number, allowUnchecked = true) => {
-            if (usedPorts().has(port)) return false
-            try {
-                const result = await checkPortAvailability(port, protocol)
-                return result.available
-            } catch {
-                // An unreachable check must not block the suggestion.
-                return allowUnchecked
-            }
-        }
 
-        const rejected = new Set<number>()
         const entry = serviceDomainsRef.current[groupId]
         if (!entry?.open || entry.port) return
-        if (sibling) {
-            const siblingEntry = serviceDomainsRef.current[sibling.id]
-            const siblingPort = siblingEntry?.open ? Number(siblingEntry.port) : 0
-            if (Number.isInteger(siblingPort) && siblingPort > 0 && siblingPort <= 65535) {
-                if (await isUsable(siblingPort, false)) {
-                    assignPort(siblingPort)
-                    return
-                }
-                rejected.add(siblingPort)
-            } else {
-                const exclude = [...new Set([...usedPorts(), ...usedPorts(serviceDomainsRef.current, sibling.protocol)])]
-                const shared = await fetchPortSuggestions([groupId], { exclude, protocols: [protocol, sibling.protocol] })
-                    .catch(() => [])
-                const port = shared.find((item) => item.key === groupId)?.port
-                if (port && await isUsable(port, false)) {
-                    assignPort(port)
-                    return
-                }
-                if (port) rejected.add(port)
-            }
-        }
-        for (let attempt = 0; attempt < 4; attempt += 1) {
-            const table = serviceDomainsRef.current
-            const entry = table[groupId]
-            if (!entry?.open || entry.port) return
-            const exclude = [...new Set([
-                ...usedPorts(table),
-                ...rejected,
-            ])]
-
-            let candidate: number | null = null
-            try {
-                const suggestions = await fetchPortSuggestions([groupId], { exclude, protocols: [protocol] })
-                candidate = suggestions.find((item) => item.key === groupId)?.port ?? null
-            } catch {
-                return
-            }
-            if (!candidate) break
-            rejected.add(candidate)
-            if (!(await isUsable(candidate))) continue
-            assignPort(candidate)
-            return
-        }
-
-        // The platform range had nothing left, so fall back to the port the app itself publishes.
-        const containerPort = targetGroup?.container_port ?? 0
-        if (containerPort > 0 && !rejected.has(containerPort) && await isUsable(containerPort)) {
-            assignPort(containerPort)
-        }
+        const suggested = await recommendPortForGroup({
+            targetId: groupId,
+            groups,
+            state: {
+                isOpen: (id) => Boolean(serviceDomainsRef.current[id]?.open),
+                getPort: (id) => serviceDomainsRef.current[id]?.port ?? null,
+            },
+            isCancelled: () => {
+                const current = serviceDomainsRef.current[groupId]
+                return !current?.open || Boolean(current.port)
+            },
+        })
+        if (suggested !== null) assignPort(suggested)
     }
 
     const markAccessPortPending = (groupIds: string[], pending: boolean) => {
@@ -1655,6 +1625,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
     const availableVersions = installDistributions.find(({ dist }) => dist === selectedDist)?.versions ?? []
     const installSelectionValid = availableVersions.includes(selectedVersion)
         && (!selectedApp?.service_install_versions || Boolean(selectedServiceInstall))
+    const registryAuthValid = !requiresImageAuth || (Boolean(registryUsername.trim()) && Boolean(registryPassword))
     // Readiness must come from the local image check alone: a historical `success` on the task can
     // outlive the images themselves (pruned or removed), which would advertise an app as ready when
     // the install would still have to pull.
@@ -1699,7 +1670,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
         }
         requestImagePrewarm()
     }
-    const prewarmStatusNode = prewarmStatus ? (
+    const prewarmStatusNode = prewarmStatus && !requiresImageAuth ? (
         <PrewarmStatusChip
             fontSize={12}
             height={22}
@@ -1924,6 +1895,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
             return
         }
         setInstallSeedAppKey(selectedApp.key ?? '')
+        setInstallStep(0)
 
         // Restoring a remembered install form must not be re-seeded from the app template; that would
         // discard every value the operator had already typed.
@@ -1948,6 +1920,8 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
         setInstallName(normalizeInstallName(selectedApp.trademark ?? selectedApp.key ?? ''))
         setSelectedDist(distribution.dist)
         setSelectedVersion(getDefaultAppStoreInstallVersion(distribution.versions))
+        setRegistryUsername('')
+        setRegistryPassword('')
         setInstallSettings({ ...templateSettings, ...blankPortSettings })
         setSelectedInstallProfile(null)
         setProfileInstallSettings(
@@ -2484,6 +2458,11 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
         if (!selectedApp) {
             return
         }
+        if (!registryAuthValid) {
+            setInstallError(t('appStorePage.install.registryAuth.required'))
+            setInstallStep(0)
+            return
+        }
         if (selectedApp.app_origin !== 'local' && areAppStoreAssetsUnavailable) {
             setInstallError(t('appStorePage.feedback.assetsUnavailable'))
             return
@@ -2493,7 +2472,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
         setInstallSubmitAttempted(true)
 
         // Every access group must end up reachable: a valid published port or a usable domain.
-        const accessGroups = selectedServiceInstall?.internal_only ? [] : activeAccess
+        const accessGroups = activeAccess
             ? activeAccess
             : [{ id: selectedApp.key ?? 'app', service: selectedApp.key ?? 'app', container_port: 0, protocol: 'tcp' as const, public: true }]
         const activeDomainEntries = Object.entries(serviceDomains).filter(([id]) => accessGroups.some((group) => group.id === id))
@@ -2526,6 +2505,10 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
                     setInstallError(t('appStorePage.install.portCheck.occupied', { port }))
                     return
                 }
+            }
+            if (group.requireDomain && hosts.length === 0) {
+                setInstallError(t('appStorePage.install.feedback.domainRequired'))
+                return
             }
             // An unpublished port without a domain is a valid choice: the app is then only
             // reachable from the container network, and the operator can publish or bind later.
@@ -2697,8 +2680,8 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
                     }
                 }
             }
-            const proxyEnabled = Boolean(selectedServiceInstall || selectedApp.is_web_app) && domainNames.length > 0
-            if (domainNames.length === 0 && !selectedServiceInstall?.internal_only) {
+            const proxyEnabled = Boolean(selectedServiceInstall || selectedApp.is_web_app) && hasBindableAccess && domainNames.length > 0
+            if (domainNames.length === 0 && selectedApp.is_web_app && hasBindableAccess) {
                 domainNames.push(currentHostname)
             }
 
@@ -2737,6 +2720,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
                 proxyEnabled,
                 selectedInstallProfile ?? null,
                 installPortGroups,
+                requiresImageAuth ? { username: registryUsername.trim(), password: registryPassword } : null,
             )
             setSelectedApp(null)
             setIsInstallMode(false)
@@ -2750,22 +2734,50 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
             navigate(nextSearchParams.size > 0 ? `/myapps?${nextSearchParams.toString()}` : '/myapps', { replace: true })
         } catch (submitError) {
             let message = submitError instanceof Error ? submitError.message : t('appStorePage.install.feedback.error')
+            const errorCode = submitError instanceof Error ? (submitError as InstallError).code : undefined
+            let localized = false
+            if (errorCode === 'DOMAIN_REQUIRED'
+                || /A domain is required for this service port/i.test(message)) {
+                message = t('appStorePage.install.feedback.domainRequired')
+                setInstallStep(1)
+                localized = true
+            }
+            if (errorCode === 'PACKAGE_UNSUPPORTED' || /Unsupported services package or installation settings\.?/i.test(message)) {
+                message = t('appStorePage.install.feedback.packageUnsupported')
+                localized = true
+            }
             if (isExternalDatabaseProfile && /Unable to connect to the specified database\.?/i.test(message)) {
                 message = t('appStorePage.install.databaseConnection.failed')
+                localized = true
             }
             if (isExternalDatabaseProfile && /The connected database version is not supported by this application version\.?/i.test(message)) {
                 message = t('appStorePage.install.databaseConnection.versionUnsupported')
+                localized = true
+            }
+            if (errorCode === 'REGISTRY_CREDENTIALS_REQUIRED' || /Registry Credentials Required|requires a registry username and password/i.test(message)) {
+                message = t('appStorePage.install.registryAuth.required')
+                setInstallFieldErrors({ registryAuth: message })
+                setInstallStep(0)
+                localized = true
             }
             // Detect port conflict error from backend and show i18n-friendly message
             const portMatch = message.match(/Port\s+(\d+)\s+is already in use/i)
             if (portMatch) {
                 const conflictedPort = portMatch[1]
                 message = t('appStorePage.install.feedback.portConflict', { port: conflictedPort })
+                localized = true
                 const matchedSettingKey = Object.entries(effectiveInstallSettings).find(([, value]) => value.trim() === conflictedPort)?.[0]
                 if (matchedSettingKey) {
                     setInstallFieldErrors({ settings: { [matchedSettingKey]: message } })
                     installSettingInputRefs.current[matchedSettingKey]?.focus()
                 }
+            }
+            if (!localized && /[A-Za-z]{3}/.test(message) && [...message].every((char) => {
+                const code = char.charCodeAt(0)
+                return code === 9 || code === 10 || code === 13 || (code >= 32 && code <= 126)
+            })) {
+                console.warn('Install failed:', message)
+                message = t('appStorePage.install.feedback.error')
             }
             setInstallToastRevision((currentValue) => currentValue + 1)
             setInstallError(message)
@@ -2775,7 +2787,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
     }
 
     async function handleImagePrewarm() {
-        if (!selectedApp || !selectedApp.key || !selectedVersion || isSubmittingPrewarm || isPrewarmActive || installPreparationPending || imageCheckFailed) return
+        if (!selectedApp || !selectedApp.key || !selectedVersion || requiresImageAuth || isSubmittingPrewarm || isPrewarmActive || installPreparationPending || imageCheckFailed) return
         setIsSubmittingPrewarm(true)
         try {
             const task = await requestJson<ImagePrewarmTask>('/api/apps/images/prewarm', {
@@ -2791,7 +2803,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
     }
 
     function requestImagePrewarm() {
-        if (!prewarmStatus || isSubmittingPrewarm || isPrewarmActive || installPreparationPending || imageCheckFailed) return
+        if (!prewarmStatus || requiresImageAuth || isSubmittingPrewarm || isPrewarmActive || installPreparationPending || imageCheckFailed) return
         if (prewarmQueueState === 'cancelled' && !isPrewarmReady) {
             setPrewarmResumeOpen(true)
         } else {
@@ -4385,7 +4397,10 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
                                     ) : (
                                         <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.25, px: { xs: 2, md: 2.5 }, py: 2 }}>
                                             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                                                {[t('appStorePage.install.steps.basic'), t('appStorePage.install.steps.access')].map((label, index) => (
+                                                {(hasAccessStep
+                                                    ? [t('appStorePage.install.steps.basic'), t('appStorePage.install.steps.access')]
+                                                    : [t('appStorePage.install.steps.basic')]
+                                                ).map((label, index) => (
                                                     <Box key={label} sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
                                                         {index > 0 ? <Box sx={{ width: 32, height: '1px', backgroundColor: palette.borderStrong }} /> : null}
                                                         <Box
@@ -4438,7 +4453,6 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
                                                 </Box>) : null}
 
                                                 {installStep === 1 ? (() => {
-                                                    if (selectedServiceInstall?.internal_only) return null
                                                     const groups = activeAccess
                                                         ?? [{ id: selectedApp.key ?? 'app', service: selectedApp.key ?? 'app', container_port: 0, protocol: 'tcp' as const, public: true }]
                                                     const sortedGroups = groups.toSorted((left, right) =>
@@ -4829,6 +4843,8 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
                                                                 const versions = installDistributions.find((item) => item.dist === dist)?.versions ?? []
                                                                 setSelectedDist(dist)
                                                                 setSelectedVersion(getDefaultAppStoreInstallVersion(versions))
+                                                                setRegistryUsername('')
+                                                                setRegistryPassword('')
                                                                 setInstallError(null)
                                                                 setSelectedInstallProfile(null)
                                                                 setInstallSettings(selectedApp.settings ?? {})
@@ -4849,6 +4865,8 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
                                                             onChange={(event) => {
                                                                 setInstallError(null)
                                                                 setSelectedVersion(event.target.value)
+                                                                setRegistryUsername('')
+                                                                setRegistryPassword('')
                                                             }}
                                                             sx={versionFieldSx}
                                                             slotProps={{
@@ -4906,6 +4924,65 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
                                                                 <path d="M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z" />
                                                             </SvgIcon>
                                                             {t('appStorePage.install.latestVersionWarning')}
+                                                        </Box>
+                                                    ) : null}
+                                                    {serviceInstallErrorMessage ? (
+                                                        <Alert severity="warning" sx={{ mt: 1.25, borderRadius: 0 }}>
+                                                            {serviceInstallErrorMessage}
+                                                        </Alert>
+                                                    ) : null}
+                                                    {requiresImageAuth ? (
+                                                        <Box sx={{ mt: 2, display: 'grid', gap: 1 }}>
+                                                            <Typography sx={{ fontSize: 14, fontWeight: 400, color: palette.subtleText }}>
+                                                                {t('appStorePage.install.registryAuth.title')}
+                                                            </Typography>
+                                                            <Typography sx={{ fontSize: 12.5, lineHeight: 1.55, color: palette.subtleText }}>
+                                                                {t('appStorePage.install.registryAuth.description', { registry: imageAuthRegistry || 'registry' })}
+                                                            </Typography>
+                                                            <Box>
+                                                                <Typography sx={{ mb: 0.5, fontSize: 13, color: palette.subtleText }}>
+                                                                    {t('appStorePage.install.registryAuth.username')}
+                                                                </Typography>
+                                                                <TextField
+                                                                    fullWidth
+                                                                    autoComplete="off"
+                                                                    size="small"
+                                                                    value={registryUsername}
+                                                                    error={Boolean(installFieldErrors.registryAuth)}
+                                                                    onChange={(event) => {
+                                                                        setRegistryUsername(event.target.value)
+                                                                        if (installFieldErrors.registryAuth) {
+                                                                            setInstallFieldErrors((currentValue) => ({ ...currentValue, registryAuth: undefined }))
+                                                                        }
+                                                                    }}
+                                                                    sx={versionFieldSx}
+                                                                />
+                                                            </Box>
+                                                            <Box>
+                                                                <Typography sx={{ mb: 0.5, fontSize: 13, color: palette.subtleText }}>
+                                                                    {t('appStorePage.install.registryAuth.password')}
+                                                                </Typography>
+                                                                <TextField
+                                                                    fullWidth
+                                                                    autoComplete="new-password"
+                                                                    size="small"
+                                                                    type="password"
+                                                                    value={registryPassword}
+                                                                    error={Boolean(installFieldErrors.registryAuth)}
+                                                                    onChange={(event) => {
+                                                                        setRegistryPassword(event.target.value)
+                                                                        if (installFieldErrors.registryAuth) {
+                                                                            setInstallFieldErrors((currentValue) => ({ ...currentValue, registryAuth: undefined }))
+                                                                        }
+                                                                    }}
+                                                                    sx={versionFieldSx}
+                                                                />
+                                                            </Box>
+                                                            {installFieldErrors.registryAuth ? (
+                                                                <Typography role="alert" sx={{ fontSize: 12, color: palette.danger }}>
+                                                                    {installFieldErrors.registryAuth}
+                                                                </Typography>
+                                                            ) : null}
                                                         </Box>
                                                     ) : null}
                                                 </Box>) : null}
@@ -5233,6 +5310,14 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
                                                 return
                                             }
                                             setInstallFieldErrors((currentValue) => ({ ...currentValue, appId: undefined }))
+                                            if (!registryAuthValid) {
+                                                setInstallFieldErrors((currentValue) => ({
+                                                    ...currentValue,
+                                                    registryAuth: t('appStorePage.install.registryAuth.required'),
+                                                }))
+                                                setInstallError(t('appStorePage.install.registryAuth.required'))
+                                                return
+                                            }
                                             if (isExternalDatabaseProfile) {
                                                 const databaseErrors = getExternalDatabaseValidationErrors(
                                                     effectiveInstallSettings,
@@ -5245,6 +5330,10 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
                                                     return
                                                 }
                                             }
+                                            if (!hasAccessStep) {
+                                                void handleInstallSubmit()
+                                                return
+                                            }
                                             setIsPreparingDomains(true)
                                             void prepareServiceDomains(normalized).then(() => setInstallStep(1))
                                                 .finally(() => setIsPreparingDomains(false))
@@ -5252,7 +5341,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
                                         variant="contained"
                                         sx={{ minWidth: 68, borderRadius: 0, boxShadow: 'none' }}
                                     >
-                                        {t('appStorePage.install.steps.next')}
+                                        {hasAccessStep ? t('appStorePage.install.steps.next') : t('appStorePage.actions.install')}
                                     </Button>
                                 ) : (
                                     <>

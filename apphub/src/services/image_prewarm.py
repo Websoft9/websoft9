@@ -20,7 +20,13 @@ from src.services.image_pull import (
     validate_image_reference,
 )
 from src.services.local_app_store import resolve_local_app_store_root
-from src.services.service_package import plan_service_package, read_service_compose, resolve_service_package, service_template_env_path
+from src.services.service_package import (
+    plan_service_package,
+    read_service_compose,
+    resolve_service_package,
+    service_template_env_path,
+    without_profile_services,
+)
 
 
 def prewarm_selection_key(version: str, dist: str = "community", origin: str = "official") -> str:
@@ -101,11 +107,13 @@ class ImagePrewarmService:
             if resolved is not None:
                 template, variables = resolved
                 compose = read_service_compose(template)
-                topology = plan_service_package(variables, compose, dist=dist, version=version,
-                                                instance_id="prewarm", package_paths=frozenset())
+                variables, compose = without_profile_services(variables, compose)
                 env_path = service_template_env_path(template)
                 env_values = self._read_env(env_path) if env_path.is_file() else {}
                 env_values["W9_VERSION"] = version
+                topology = plan_service_package(variables, compose, dist=dist, version=version,
+                                                instance_id="prewarm", package_paths=frozenset(),
+                                                env=env_values)
                 for name, image in topology["images"].items():
                     compose["services"][name]["image"] = image
             else:

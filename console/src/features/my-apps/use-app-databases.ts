@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 
-export type AppDatabaseUsage = 'application' | 'initialization' | 'administration'
+export type AppDatabaseUsage = string
 
 export type AppDatabaseAccount = {
     user: string

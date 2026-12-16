@@ -31,9 +31,6 @@ from src.services.external_database import read_datasource
 from src.services.gitea_manager import GiteaManager
 from src.services.portainer_manager import PortainerManager
 
-USAGE_VALUES = ("application", "initialization", "administration")
-USAGE_SET = set(USAGE_VALUES)
-
 _EXPANSION = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(?:(:-|-)([^}]*))?\}|([A-Za-z_][A-Za-z0-9_]*))")
 
 _BUNDLED_TYPES = Path(__file__).with_name("database-types.json")
@@ -308,10 +305,9 @@ class AppDatabaseManager:
                     "type": driver,
                     "providers": [{"type": "internal", "service": name, "driver": driver}],
                 }
-                names = [item["value"] for item in service.get("databases") or []
-                         if isinstance(item, dict) and isinstance(item.get("value"), str)]
-                if names:
-                    component["name"] = names
+                databases = service.get("databases")
+                if isinstance(databases, list) and databases:
+                    component["name"] = [item for item in databases if isinstance(item, (str, dict))]
                 if isinstance(service.get("users"), list):
                     component["users"] = [item for item in service["users"] if isinstance(item, dict)]
                 declared_components.append(component)
@@ -609,13 +605,28 @@ def _declared(raw: dict[str, Any], key: str, fallback: Any) -> Any:
     return raw[key] if key in raw else fallback
 
 
+def _resolve_source(item: Any, resolver: EnvironmentResolver) -> str | None:
+    if isinstance(item, str):
+        return resolver.resolve(item)
+    if not isinstance(item, dict):
+        return None
+    source = item.get("source")
+    raw = item.get("value")
+    if source == "literal":
+        return raw if isinstance(raw, str) and raw else None
+    if source == "env" and isinstance(raw, str) and raw:
+        return resolver.resolve("${" + raw + "}")
+    return None
+
+
 def _resolve_names(raw: dict[str, Any], type_definition: dict[str, Any], resolver: EnvironmentResolver) -> list[str]:
-    declared = _declared(raw, "name", type_definition.get("name") or [])
+    fallback = type_definition.get("name")
+    if fallback is None:
+        fallback = type_definition.get("databases")
+    declared = _declared(raw, "name", fallback or [])
     names: list[str] = []
     for item in declared or []:
-        if not isinstance(item, str):
-            continue
-        value = resolver.resolve(item)
+        value = _resolve_source(item, resolver)
         if value and value not in names:
             names.append(value)
     return names
@@ -629,14 +640,14 @@ def _resolve_accounts(
     for item in declared or []:
         if not isinstance(item, dict):
             continue
-        user = resolver.resolve(str(item.get("user") or ""))
+        user = _resolve_source(item.get("user"), resolver)
         if not user:
             continue
-        password: str | None = None
-        raw_password = item.get("password")
-        if isinstance(raw_password, str) and raw_password:
-            password = resolver.resolve(raw_password)
-        usage = [value for value in item.get("usage") or [] if isinstance(value, str) and value in USAGE_SET]
+        password = _resolve_source(item.get("password"), resolver) if item.get("password") is not None else None
+        usage = list(dict.fromkeys(
+            value.strip() for value in item.get("usage") or []
+            if isinstance(value, str) and value.strip()
+        ))
         accounts.append(AppDatabaseAccount(user=user, usage=usage, password=password))
 
     if not declared:

@@ -17,6 +17,7 @@ from dotenv import dotenv_values
 from ruamel.yaml.scalarstring import DoubleQuotedScalarString
 
 from src.core.exception import CustomException
+from src.core.logger import logger
 from src.schemas.appInstall import InstallPortGroup, appInstall
 from src.services.compose_format import format_compose_document, format_compose_text, load_compose_document
 from src.services.external_database import EXTERNAL_DATABASE_CONNECTION_SETTING_KEYS, EXTERNAL_DATABASE_PROFILE
@@ -79,12 +80,57 @@ def _has_public_web_endpoint(service: dict, service_key: str) -> bool:
     return service.get("scope") == "public" and has_web_endpoint
 
 
-def _planned_image(service_key: str, declaration: dict, compose_service: dict, version: str) -> str | None:
+def _image_registry(image: str) -> str:
+    first, separator, _ = image.partition("/")
+    if separator and ("." in first or ":" in first or first == "localhost"):
+        return first
+    return "docker.io"
+
+
+_COMPOSE_IMAGE_VAR = re.compile(
+    r"\$\$|\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(?:(:-|-)([^}]*))?\}|([A-Za-z_][A-Za-z0-9_]*))"
+)
+
+
+def _resolve_compose_image(image: str, env: dict[str, str], service_key: str) -> str:
+    def replace(match: re.Match) -> str:
+        token = match.group(0)
+        if token == "$$":
+            return "\x00"
+        name = match.group(1) or match.group(4)
+        operator, default = match.group(2), match.group(3)
+        value = env.get(name)
+        if operator == ":-":
+            if value:
+                return value
+            if default is not None:
+                return default
+        elif operator == "-":
+            return value if value is not None else (default or "")
+        elif value is not None:
+            return value
+        raise ValueError(f"Missing Compose image variable {name} for service {service_key!r}")
+
+    resolved = _COMPOSE_IMAGE_VAR.sub(replace, image).replace("\x00", "$")
+    if not resolved or "$" in resolved:
+        raise ValueError(f"Service {service_key!r} requires a concrete Compose image")
+    return resolved
+
+
+def _container_name_suffix(service_key: str) -> str:
+    suffix = re.sub(r"[^a-z0-9-]+", "-", service_key.lower().replace("_", "-"))
+    suffix = re.sub(r"-+", "-", suffix).strip("-")
+    return suffix or "service"
+
+
+def _planned_image(service_key: str, declaration: dict, compose_service: dict, version: str,
+                   env: dict[str, str] | None = None) -> str | None:
     image = compose_service.get("image")
     if image is None and compose_service.get("build") and "image" not in declaration:
         return None
-    if not isinstance(image, str) or not image or "$" in image:
+    if not isinstance(image, str) or not image:
         raise ValueError(f"Service {service_key!r} requires a concrete Compose image")
+    image = _resolve_compose_image(image, env or {}, service_key)
     if "image" not in declaration:
         return image
 
@@ -103,11 +149,97 @@ def _planned_image(service_key: str, declaration: dict, compose_service: dict, v
     return f"{registry}{separator}{image_name.split(':', 1)[0]}:{tag}"
 
 
+def without_profile_services(variables: dict, compose: dict) -> tuple[dict, dict]:
+    """Drop optional profile services so the platform installs the default service set."""
+    services = variables.get("services")
+    compose_services = compose.get("services") if isinstance(compose, dict) else None
+    if not isinstance(services, dict) or not isinstance(compose_services, dict):
+        return variables, compose
+    ignored = {
+        key for key in services.keys() | compose_services.keys()
+        if (isinstance(services.get(key), dict) and "profile" in services[key])
+        or (isinstance(compose_services.get(key), dict) and "profiles" in compose_services[key])
+    }
+    if not ignored:
+        return variables, compose
+
+    def uses_ignored_service(entries: object) -> bool:
+        for entry in entries if isinstance(entries, list) else []:
+            value = entry.get("value") if isinstance(entry, dict) else None
+            if isinstance(value, str) and any(
+                match[1].strip() in ignored
+                for match in re.finditer(r"(?<!\$)\{service\.([^{}]+)\}", value)
+            ):
+                return True
+        return False
+
+    def filter_bindings(declaration: dict) -> dict:
+        declaration = dict(declaration)
+        bindings = declaration.get("bindings")
+        if isinstance(bindings, list):
+            kept = [entry for entry in bindings if not uses_ignored_service([entry])]
+            if kept:
+                declaration["bindings"] = kept
+            else:
+                declaration.pop("bindings", None)
+        ports = declaration.get("ports")
+        if isinstance(ports, list):
+            filtered_ports = []
+            for port in ports:
+                if isinstance(port, dict) and uses_ignored_service(port.get("bindings")):
+                    port = dict(port)
+                    kept = [entry for entry in port.get("bindings", [])
+                            if not uses_ignored_service([entry])]
+                    if kept:
+                        port["bindings"] = kept
+                    else:
+                        port.pop("bindings", None)
+                filtered_ports.append(port)
+            declaration["ports"] = filtered_ports
+        return declaration
+
+    filtered_services = {
+        key: filter_bindings(value) if isinstance(value, dict) else value
+        for key, value in services.items() if key not in ignored
+    }
+    filtered_compose_services = {}
+    for key, value in compose_services.items():
+        if key in ignored:
+            continue
+        if isinstance(value, dict):
+            value = dict(value)
+            depends_on = value.get("depends_on")
+            if isinstance(depends_on, dict):
+                depends_on = {name: item for name, item in depends_on.items() if name not in ignored}
+                if depends_on:
+                    value["depends_on"] = depends_on
+                else:
+                    value.pop("depends_on", None)
+            elif isinstance(depends_on, list):
+                depends_on = [name for name in depends_on if name not in ignored]
+                if depends_on:
+                    value["depends_on"] = depends_on
+                else:
+                    value.pop("depends_on", None)
+            for field in ("links", "volumes_from"):
+                refs = value.get(field)
+                if isinstance(refs, list):
+                    kept = [ref for ref in refs if str(ref).split(":", 1)[0] not in ignored]
+                    if kept:
+                        value[field] = kept
+                    else:
+                        value.pop(field, None)
+        filtered_compose_services[key] = value
+    return ({**variables, "services": filtered_services},
+            {**compose, "services": filtered_compose_services})
+
+
 def plan_service_package(
     variables: dict, compose: dict, *, dist: str, version: str, instance_id: str,
-    package_paths: frozenset[str],
+    package_paths: frozenset[str], env: dict[str, str] | None = None,
 ) -> dict:
     """Calculate root-Compose topology from a snapshot and its package-relative file paths."""
+    variables, compose = without_profile_services(variables, compose)
     services = variables.get("services")
     if not isinstance(services, dict) or not services:
         raise ValueError("A services package is required")
@@ -131,24 +263,22 @@ def plan_service_package(
         compose_service = compose_services[service_key]
         if not isinstance(declaration, dict) or not isinstance(compose_service, dict):
             raise ValueError(f"Invalid service definition: {service_key!r}")
-        if "profile" in declaration or "profiles" in compose_service:
-            raise ValueError(f"Profiles are not supported for service {service_key!r}")
         if "extends" in compose_service:
             raise ValueError(f"Compose extends is not supported for service {service_key!r}")
 
-    primary_candidates = (list(services) if len(services) == 1 else [
-        service_key for service_key, declaration in services.items() if _has_public_web_endpoint(declaration, service_key)
-    ])
-    if len(primary_candidates) != 1:
-        raise ValueError("Package does not have a unique primary Web service")
-    primary_service = primary_candidates[0]
+    web_candidates = [service_key for service_key, declaration in services.items()
+                      if _has_public_web_endpoint(declaration, service_key)]
+    push_candidates = [service_key for service_key, declaration in services.items()
+                       if isinstance(declaration, dict) and declaration.get("scope") == "public"]
+    primary_service = (web_candidates or push_candidates or [next(iter(services))])[0]
 
     container_names = {}
     images = {}
     version_env = {}
+    image_auth_registry = None
     used_names = set()
     for service_key, declaration in services.items():
-        suffix = service_key.replace("_", "-").lower()
+        suffix = _container_name_suffix(service_key)
         name = instance_id if service_key == primary_service else f"{instance_id}-{suffix}"
         if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", name):
             raise ValueError(f"Invalid container DNS label for service {service_key!r}: {name!r}")
@@ -157,17 +287,26 @@ def plan_service_package(
         used_names.add(name)
         container_names[service_key] = name
 
-        image = _planned_image(service_key, declaration, compose_services[service_key], version)
+        image = _planned_image(service_key, declaration, compose_services[service_key], version, env)
         if image is not None:
             images[service_key] = image
+        image_rule = declaration.get("image")
+        if isinstance(image_rule, dict) and image_rule.get("pullAuth") is True:
+            resolved_image = image or compose_services[service_key].get("image")
+            if isinstance(resolved_image, str) and resolved_image:
+                image_auth_registry = image_auth_registry or _image_registry(resolved_image)
         if "versionEnv" in declaration:
             env_name = declaration["versionEnv"]
             if not isinstance(env_name, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", env_name):
                 raise ValueError(f"Invalid version environment variable for service {service_key!r}")
             version_env[env_name] = version
 
-    return {"primary_service": primary_service, "container_names": container_names,
-            "images": images, "version_env": version_env}
+    topology = {"primary_service": primary_service, "container_names": container_names,
+                "images": images, "version_env": version_env}
+    if image_auth_registry is not None:
+        topology["requires_image_auth"] = True
+        topology["image_auth_registry"] = image_auth_registry
+    return topology
 
 
 _EMPTY_VOLUME = object()
@@ -244,15 +383,21 @@ def _name(value: object, field: str, pattern: re.Pattern = _ENV_NAME) -> str:
     return value
 
 
-def _database_source(entry: object, field: str, template_names: frozenset[str], *, generate=False) -> dict:
+def _database_source(entry: object, field: str, template_names: frozenset[str], *, generate=False,
+                     allow_missing=False) -> dict:
     if not isinstance(entry, dict) or entry.get("source") not in ("env", "literal"):
         raise ValueError(f"Invalid {field} source")
     if entry["source"] == "literal":
         if not isinstance(entry.get("value"), str):
             raise ValueError(f"Invalid {field} literal")
-        return {"source": "literal", "field": field}
+        source = {"source": "literal", "field": field}
+        if not field.endswith(".password"):
+            source["value"] = entry["value"]
+        return source
     name = _name(entry.get("value"), field)
     if not generate and name not in template_names:
+        if allow_missing:
+            return {"source": "missing", "name": name}
         raise ValueError(f"Missing template variable {name} for {field}")
     return {"source": "secret" if generate else "env", "name": name}
 
@@ -321,16 +466,23 @@ def _database_inputs(services: dict, database_types: dict, external_drivers: dic
 
         database_owner, database_entries = sources("databases")
         user_owner, user_entries = sources("users")
-        database_refs = [_database_source(entry, f"{key}.databases[{index}]", template_names)
+        database_refs = [_database_source(entry, f"{key}.databases[{index}]", template_names,
+                                           allow_missing=True)
                          for index, entry in enumerate(database_entries)]
         accounts, application = [], []
         for index, entry in enumerate(user_entries):
             field = f"{key}.users[{index}]"
             usage = entry.get("usage", [])
-            if not isinstance(usage, list) or any(item not in ("application", "administration") for item in usage):
+            if (not isinstance(usage, list)
+                    or any(not isinstance(item, str) or not item.strip() for item in usage)
+                    or len({item.strip() for item in usage}) != len(usage)):
                 raise ValueError(f"Invalid {field}.usage declaration")
-            username = _database_source(entry.get("user"), f"{field}.user", template_names)
-            password = _database_source(entry.get("password"), f"{field}.password", template_names, generate=True)
+            usage = [item.strip() for item in usage]
+            username = _database_source(entry.get("user"), f"{field}.user", template_names,
+                                        allow_missing=True)
+            raw_password = entry.get("password")
+            password = ({"source": "missing"} if raw_password is None or username["source"] == "missing" else
+                        _database_source(raw_password, f"{field}.password", template_names, generate=True))
             if password["source"] == "secret":
                 name = password["name"]
                 passwords.setdefault(name, {"generator": "password"})
@@ -369,6 +521,23 @@ def _binding_references(value: object, name: str, service_key: str, services: di
     return references
 
 
+def _is_generated_password_binding(name: str, value: object, service_key: str, databases: dict) -> bool:
+    if not isinstance(value, str) or value.strip() != "{password}":
+        return False
+    database = databases.get(service_key)
+    if not isinstance(database, dict) or database.get("type") != "internal":
+        return False
+    account_index = database.get("connection", {}).get("account")
+    if account_index is None and len(database.get("users") or []) == 1:
+        account_index = 0
+    users = database.get("users") or []
+    if not isinstance(account_index, int) or not 0 <= account_index < len(users):
+        return False
+    password = users[account_index].get("password")
+    return (isinstance(password, dict) and password.get("source") == "secret"
+            and password.get("name") == name)
+
+
 def _parameter_and_binding_inputs(services: dict, databases: dict, removed: set[str], submitted: dict,
                                   writers: dict) -> tuple[dict, dict]:
     parameters, bindings = {}, {}
@@ -399,8 +568,19 @@ def _parameter_and_binding_inputs(services: dict, databases: dict, removed: set[
                 if db_references.intersection({"user", "password", "url"}) and database["users"] and database["connection"]["account"] is None:
                     raise ValueError(f"Ambiguous application account for binding {name}")
                 if (db_references.intersection({"user", "password"}) and database["connection"]["account"] is None
-                        or "database" in db_references and not database["databases"]):
+                        or db_references.intersection({"database", "url"})
+                        and (not database["databases"]
+                             or database["databases"][0].get("source") == "missing")):
                     raise ValueError(f"Missing database connection attribute for binding {name}")
+                account = database["connection"]["account"]
+                if account is not None and db_references.intersection({"user", "password", "url"}):
+                    selected = database["users"][account]
+                    if (selected.get("user", {}).get("source") == "missing"
+                            or db_references.intersection({"password", "url"})
+                            and selected.get("password", {}).get("source") == "missing"):
+                        raise ValueError(f"Missing database connection attribute for binding {name}")
+            if _is_generated_password_binding(name, entry.get("value"), key, databases):
+                continue
             _claim(writers, name, "binding")
             bindings[name] = {"service": key, "index": index, "references": references}
 
@@ -490,9 +670,13 @@ def plan_service_install_inputs(
     services = variables.get("services")
     if not isinstance(services, dict) or not services:
         raise ValueError("A services package is required")
+    services = {key: declaration for key, declaration in services.items()
+                if not (isinstance(declaration, dict) and "profile" in declaration)}
+    if not services:
+        raise ValueError("A services package is required")
     for key, declaration in services.items():
         _name(key, "service", _SERVICE_KEY)
-        if not isinstance(declaration, dict) or "profile" in declaration:
+        if not isinstance(declaration, dict):
             raise ValueError(f"Unsupported service declaration for {key}")
     databases, removed, passwords = _database_inputs(services, database_types, external_drivers, template_names)
     writers = dict.fromkeys(passwords, "database password")
@@ -533,11 +717,13 @@ def _direct_service_url(host: str, port: int, scheme: str) -> str:
 
 def _declared_service_plan(template: Path, variables: dict, compose: dict, *, dist: str, version: str,
                            app_id: str, settings: dict, external_drivers: dict | None = None) -> tuple[dict, dict, dict, dict]:
+    variables, compose = without_profile_services(variables, compose)
+    env = {key: value or "" for key, value in dotenv_values(service_template_env_path(template), interpolate=False).items()}
     topology = plan_service_package(variables, compose, dist=dist, version=version, instance_id=app_id,
                                     package_paths=frozenset(path.relative_to(template).as_posix()
-                                                            for path in template.glob("versions/*/*.yml")))
+                                                            for path in template.glob("versions/*/*.yml")),
+                                    env=env)
     port_settings = _install_port_settings(variables)
-    env = {key: value or "" for key, value in dotenv_values(service_template_env_path(template), interpolate=False).items()}
     service_env = {key: _inline_environment(service) for key, service in compose["services"].items()}
     drivers = json.loads(Path(__file__).with_name("database-types.json").read_text(encoding="utf-8"))
     inputs = plan_service_install_inputs(variables, drivers, load_service_secret_rules(),
@@ -609,6 +795,7 @@ def _declared_environment(variables: dict, topology: dict, env: dict, inputs: di
         service = variables["services"][service_key]
         values = dict(base)
         database = inputs["databases"].get(service_key)
+        references = set(binding["references"])
         if database and database["type"] == "external":
             values.update(external_connection, database=external_connection["name"])
         elif database:
@@ -618,18 +805,27 @@ def _declared_environment(variables: dict, topology: dict, env: dict, inputs: di
                     local_env[key] = re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}",
                                             lambda match: updates.get(match[1], env.get(match[1], "")), str(raw))
             values.update(host=topology["container_names"][service_key], port=str(database["port"]))
-            if database["databases"]:
+            if references.intersection({"database", "url"}) and database["databases"]:
                 source = database["databases"][0]
-                values["database"] = (service["databases"][0]["value"] if source["source"] == "literal"
-                                      and database["database_owner"] == "service" else
+                values["database"] = (source.get("value") if source["source"] == "literal" else
                                       (local_env | updates).get(source.get("name"), ""))
-            if (account := database["connection"]["account"]) is not None:
+            if references.intersection({"user", "password", "url"}) and (
+                    account := database["connection"]["account"]) is not None:
                 for field in ("user", "password"):
+                    if field == "user" and not references.intersection({"user", "url"}):
+                        continue
+                    if field == "password" and not references.intersection({"password", "url"}):
+                        continue
                     source = database["users"][account][field]
-                    if source["source"] == "literal":
-                        if database["user_owner"] != "service":
+                    if source["source"] == "missing":
+                        values[field] = ""
+                    elif source["source"] == "literal":
+                        if "value" in source:
+                            values[field] = source["value"]
+                        elif database["user_owner"] == "service":
+                            values[field] = service["users"][account][field]["value"]
+                        else:
                             raise ValueError("Unsupported literal database dictionary account")
-                        values[field] = service["users"][account][field]["value"]
                     else:
                         values[field] = updates.get(source["name"], local_env.get(source["name"], ""))
         value = service["bindings"][binding["index"]]["value"]
@@ -659,18 +855,27 @@ def _prepare_declared_service(template: Path, variables: dict, compose: dict, re
         template, variables, compose, dist=request.edition.dist, version=request.edition.version,
         app_id=app_id, settings=settings, external_drivers=external_drivers,
     )
+    registry_auth = getattr(request, "registry_auth", None)
+    auth_username = (registry_auth.get("username") if isinstance(registry_auth, dict)
+                     else getattr(registry_auth, "username", "")) if registry_auth else ""
+    auth_password = (registry_auth.get("password") if isinstance(registry_auth, dict)
+                     else getattr(registry_auth, "password", "")) if registry_auth else ""
+    if topology.get("requires_image_auth") and not (str(auth_username or "").strip() and str(auth_password or "")):
+        raise CustomException(
+            400,
+            "Registry Credentials Required",
+            "This application image requires a registry username and password.",
+            code="REGISTRY_CREDENTIALS_REQUIRED",
+        )
     removed = set(inputs["remove_services"])
     rows = {f"{row['service']}:{row['container_port']}/{row['protocol']}": (setting, row)
             for setting, row in port_settings.items()}
-    web_rows = [row for _, row in rows.values() if _is_http_install_port(row)]
-    database_only = _standalone_database(variables, port_settings)
-    if database_only and (request.proxy_enabled or request.domain_names or settings or request.port_groups):
-        raise ValueError("Standalone databases do not publish a host address during installation")
+    web_rows = [row for _, row in rows.values() if _is_web_install_port(row)]
     groups = {group.id: group for group in request.port_groups or []}
     if len(groups) != len(request.port_groups or []) or groups.keys() - rows.keys():
         raise ValueError("Unknown or duplicate port group")
     if request.port_groups is None and request.proxy_enabled and request.domain_names:
-        candidates = [group_id for group_id, (_, row) in rows.items() if _is_http_install_port(row)]
+        candidates = [group_id for group_id, (_, row) in rows.items() if _is_web_install_port(row)]
         if len(candidates) == 1:
             group_id = candidates[0]
             raw_port = settings.get(rows[group_id][0])
@@ -746,7 +951,12 @@ def _prepare_declared_service(template: Path, variables: dict, compose: dict, re
             has_domain = any(route_service == service_key and route_port == port["port"]
                              for route_service, _, _, route_port in routes) and identity[2] == "tcp"
             if port.get("requireDomain") is True and not has_domain:
-                raise ValueError("A domain is required for this service port")
+                raise CustomException(
+                    400,
+                    "Domain Required",
+                    "A domain is required for this service port.",
+                    code="DOMAIN_REQUIRED",
+                )
             if port.get("requireDomain") is False and has_domain:
                 raise ValueError("This service port does not support domain binding")
             endpoints = port.get("endpoints", [])
@@ -786,7 +996,14 @@ def _prepare_declared_service(template: Path, variables: dict, compose: dict, re
         updates.pop(name)
     rendered.setdefault("networks", {})["default"] = {"name": "websoft9", "external": True}
     if runtime is not None:
-        runtime.update(environment=updates, routes=routes, route_schemes=route_schemes, tls_routes=tls_routes)
+        runtime.update(
+            environment=updates,
+            routes=routes,
+            route_schemes=route_schemes,
+            tls_routes=tls_routes,
+            requires_image_auth=bool(topology.get("requires_image_auth")),
+            image_auth_registry=topology.get("image_auth_registry"),
+        )
         if len(web_rows) == 1:
             row = web_rows[0]
             key = row["service"], row["container_port"], row["protocol"]
@@ -891,13 +1108,19 @@ def prepare_service_package(directory: str, request: appInstall, app_id: str, *,
         if request.app_name != variables.get("name"):
             raise ValueError("Package name does not match installation request")
         compose = read_service_compose(template)
+        variables, compose = without_profile_services(variables, compose)
         rendered = _prepare_declared_service(template, variables, compose, request, app_id, runtime)
         if runtime is not None:
             runtime["template_path"] = template
             runtime["variables"] = variables
         return rendered
     except (ValueError, KeyError, TypeError, OSError, yaml.YAMLError) as exc:
-        raise CustomException(409, "Install Not Available", "Unsupported services package or installation settings.") from exc
+        raise CustomException(
+            409,
+            "Install Not Available",
+            "Unsupported services package or installation settings.",
+            code="PACKAGE_UNSUPPORTED",
+        ) from exc
 
 
 def service_purpose(declaration: dict) -> str | None:
@@ -920,6 +1143,8 @@ def service_install_inventory(variables: dict) -> list[dict]:
     drivers = json.loads(Path(__file__).with_name("database-types.json").read_text(encoding="utf-8"))
     inventory = []
     for name, declaration in services.items():
+        if isinstance(declaration, dict) and "profile" in declaration:
+            continue
         if not isinstance(declaration, dict) or declaration.get("scope") not in ("public", "internal", "none"):
             raise ValueError("Invalid service declaration")
         ports = _service_objects(declaration, "ports", name)
@@ -944,29 +1169,22 @@ def service_install_inventory(variables: dict) -> list[dict]:
     return inventory
 
 
-def _is_http_install_port(row: dict) -> bool:
+def _is_web_install_port(row: dict) -> bool:
     return row["scope"] == "public" and row["protocol"] == "tcp" and any(
-        endpoint.get("scheme") == "http" for endpoint in row["endpoints"]
-    )
-
-
-def _standalone_database(variables: dict, port_settings: dict) -> bool:
-    return len(variables["services"]) == 1 and bool(port_settings) and all(
-        row["endpoints"] and all("db" in endpoint.get("roles", []) for endpoint in row["endpoints"])
-        for row in port_settings.values()
+        endpoint.get("scheme") in URL_SCHEMES for endpoint in row["endpoints"]
     )
 
 
 def _install_port_settings(variables: dict) -> dict[str, dict]:
     inventory = service_install_inventory(variables)
-    single_http = sum(_is_http_install_port(row) for row in inventory) == 1
+    single_web = sum(_is_web_install_port(row) for row in inventory) == 1
     settings = {}
     for row in inventory:
         port = row["container_port"]
         if row["scope"] == "none" or type(port) is not int or not 1 <= port <= 65535 or row["protocol"] not in ("tcp", "udp"):
             continue
         name, protocol = row["service"], row["protocol"]
-        if single_http and _is_http_install_port(row):
+        if single_web and _is_web_install_port(row):
             setting = "W9_HTTP_PORT_SET"
         else:
             setting = f"W9_{name}_{port}_{protocol}_PORT_SET"
@@ -974,31 +1192,51 @@ def _install_port_settings(variables: dict) -> dict[str, dict]:
     return settings
 
 
-def service_install_fields(variables: dict, directory: Path, *, dist: str | None = None, version: str | None = None) -> dict:
-    if "services" not in variables:
-        return {}
+def _service_install_entry(
+    variables: dict, directory: Path, *, dist: str, version: str,
+) -> tuple[dict | None, str | None]:
     try:
-        inventory = service_install_inventory(variables)
         compose = read_service_compose(directory)
-        if dist is None or version is None:
-            edition = next(item for item in variables.get("edition", []) if item.get("dist") == "community" and item.get("version"))
-            dist, version = edition["dist"], edition["version"][0]
+        variables, compose = without_profile_services(variables, compose)
+        inventory = service_install_inventory(variables)
         topology, port_settings, _, _ = _declared_service_plan(
             directory, variables, compose, dist=dist, version=version,
             app_id="preview", settings={},
         )
         primary = topology["primary_service"]
         first_port = next((row for row in port_settings.values() if row["service"] == primary), None)
-        return {"service_install": {
+        preview = service_preview_fields(variables)
+        entry = {
             "declared": True, "service": primary,
             "container_port": first_port["container_port"] if first_port else None,
-            "internal_only": not port_settings or _standalone_database(variables, port_settings),
             "protocol": first_port["protocol"] if first_port else None,
             "role": (first_port["endpoints"][0].get("roles") or ["web"])[0] if first_port and first_port["endpoints"] else None,
             "ports": [{**row, "setting": setting} for setting, row in port_settings.items()], "inventory": inventory,
-        }}
-    except (ValueError, KeyError, TypeError, OSError, StopIteration, yaml.YAMLError):
-        return {"service_install": None}
+            "default_scheme": preview.get("default_scheme") or "http",
+            "requires_image_auth": bool(topology.get("requires_image_auth")),
+        }
+        if topology.get("image_auth_registry"):
+            entry["image_auth_registry"] = topology["image_auth_registry"]
+        return entry, None
+    except (ValueError, KeyError, TypeError, OSError, StopIteration, yaml.YAMLError) as exc:
+        message = str(exc)
+        logger.warning(f"App Store package {directory.name} ({dist}/{version}) cannot be installed: {message}")
+        return None, "unsupported_package"
+
+
+def service_install_fields(variables: dict, directory: Path, *, dist: str | None = None, version: str | None = None) -> dict:
+    if "services" not in variables:
+        return {}
+    if dist is None or version is None:
+        edition = next(
+            (item for item in variables.get("edition", []) if item.get("dist") == "community" and item.get("version")),
+            None,
+        )
+        if edition is None:
+            return {"service_install": None}
+        dist, version = edition["dist"], edition["version"][0]
+    entry, _ = _service_install_entry(variables, directory, dist=dist, version=version)
+    return {"service_install": entry}
 
 
 def service_catalog_fields(variables: dict, directory: Path) -> dict:
@@ -1006,18 +1244,42 @@ def service_catalog_fields(variables: dict, directory: Path) -> dict:
         return {}
     versions = {}
     previews = []
+    errors: dict[str, dict[str, str]] = {}
     for edition in variables.get("edition", []):
         dist = edition["dist"]
         for version in edition["version"]:
-            template, effective = resolve_service_package(directory, dist, version)
+            try:
+                template, effective = resolve_service_package(directory, dist, version)
+            except (ValueError, KeyError, TypeError, OSError) as exc:
+                logger.warning(
+                    f"App Store package {directory.name} ({dist}/{version}) cannot be resolved: {exc}"
+                )
+                versions.setdefault(dist, {})[version] = None
+                errors.setdefault(dist, {})[version] = "unsupported_package"
+                continue
+            try:
+                effective, _ = without_profile_services(effective, read_service_compose(template))
+            except (ValueError, OSError, yaml.YAMLError):
+                pass
             previews.append(service_preview_fields(effective))
-            versions.setdefault(dist, {})[version] = service_install_fields(
-                effective, template, dist=dist, version=version,
-            )["service_install"]
+            entry, error = _service_install_entry(effective, template, dist=dist, version=version)
+            versions.setdefault(dist, {})[version] = entry
+            if error:
+                errors.setdefault(dist, {})[version] = error
     if not versions:
         return {}
-    return {"service_install_versions": versions, "package_revision": service_package_revision(directory),
-            "is_web_app": any(preview.get("is_web_app") for preview in previews)}
+    result = {
+        "service_install_versions": versions,
+        "package_revision": service_package_revision(directory),
+        "is_web_app": any(preview.get("is_web_app") for preview in previews),
+        "default_scheme": next(
+            (preview.get("default_scheme") for preview in previews if preview.get("is_web_app")),
+            previews[0].get("default_scheme") if previews else "http",
+        ) or "http",
+    }
+    if errors:
+        result["service_install_errors"] = errors
+    return result
 
 
 def service_package_revision(directory: Path) -> str:
@@ -1040,6 +1302,8 @@ def service_preview_fields(variables: dict) -> dict:
 
     default_scheme = None
     for service in services.values():
+        if isinstance(service, dict) and "profile" in service:
+            continue
         if not isinstance(service, dict) or service.get("scope") not in ("public", "internal", "none"):
             raise ValueError("Invalid service scope")
         ports = service.get("ports", [])

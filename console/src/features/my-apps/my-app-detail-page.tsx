@@ -1924,8 +1924,8 @@ export function MyAppDetailPage() {
                                                         </div>
                                                         <div className="myapps-php-card-body">
                                                             <div className="myapps-php-runtime-card myapps-volume-runtime-card">
-                                                                <div className="myapps-database-card-body myapps-volume-database-card-body">
-                                                                    <table className="myapps-database-table myapps-database-table-resolved" role="table">
+                                                                <div className="myapps-table-wrap">
+                                                                    <table className="myapps-detail-table myapps-database-table myapps-database-table-resolved" role="table">
                                                                         <thead>
                                                                             <tr>
                                                                                 <th>{t('myAppsDetailPage.tabs.database.columns.database')}</th>
@@ -1958,7 +1958,7 @@ export function MyAppDetailPage() {
                                                                                     <tr key={row.key}>
                                                                                         {row.groupStart ? (
                                                                                             <>
-                                                                                                <td className="myapps-db-type-cell" rowSpan={row.groupSize}>
+                                                                                                <td className={`myapps-db-type-cell${row.mode === 'external' ? ' myapps-db-type-cell-external' : ''}`} rowSpan={row.groupSize}>
                                                                                                     <span className="myapps-db-type">
                                                                                                         {row.mode === 'external' ? (
                                                                                                             <Tooltip title={t('myAppsDetailPage.tabs.database.externalHint')} slotProps={{ tooltip: { sx: { borderRadius: 0 } } }}>
@@ -2048,8 +2048,8 @@ export function MyAppDetailPage() {
                                                         </div>
                                                         <div className="myapps-php-card-body">
                                                             <div className="myapps-php-runtime-card myapps-volume-runtime-card">
-                                                                <div className="myapps-database-card-body myapps-volume-database-card-body">
-                                                                    <table className={`myapps-database-table${isExternalDatabase ? ' myapps-database-table-external' : ''}`} role="table">
+                                                                <div className="myapps-table-wrap">
+                                                                    <table className={`myapps-detail-table myapps-database-table${isExternalDatabase ? ' myapps-database-table-external' : ''}`} role="table">
                                                                         <thead>
                                                                             <tr>
                                                                                 {isExternalDatabase ? <th>{t('myAppsDetailPage.tabs.database.columns.source')}</th> : null}

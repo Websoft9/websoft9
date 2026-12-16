@@ -497,6 +497,18 @@ def test_pull_plan_orders_direct_ecr_then_accelerators_with_credentials():
     assert plan[-1].auth_config == {"username": "ops", "password": "s3cret"}
 
 
+def test_pull_plan_uses_registry_auth_only_for_matching_registry():
+    auth = {"username": "u", "password": "p", "serveraddress": "registry.example.test"}
+
+    matching = build_pull_plan("registry.example.test/demo:1.0", registry_auth=auth)
+    unrelated = build_pull_plan("docker.io/library/demo:1.0", registry_auth=auth)
+
+    assert matching[0].auth_config == {
+        "username": "u", "password": "p", "serveraddress": "registry.example.test",
+    }
+    assert unrelated[0].auth_config is None
+
+
 def test_application_pull_plan_does_not_try_ecr_public_for_docker_hub_images():
     plan = build_pull_plan("wordpress:7.1", accelerators=["mirror.example.test"])
 

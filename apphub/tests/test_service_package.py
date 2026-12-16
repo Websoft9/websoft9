@@ -10,12 +10,13 @@ import yaml
 from dotenv import dotenv_values
 
 from src.core.exception import CustomException
-from src.schemas.appInstall import appInstall
+from src.schemas.appInstall import InstallPortGroup, appInstall
 from src.services.service_package import (
     copy_service_template,
     format_service_compose, plan_service_install_inputs, plan_service_package, prepare_service_package,
-    read_service_compose, resolve_service_package, service_access_capability, service_install_fields,
-    service_install_inventory, service_preview_fields, service_template_env_path, service_url_binding,
+    read_service_compose, resolve_service_package, service_access_capability, service_catalog_fields,
+    service_install_fields, service_install_inventory, service_preview_fields, service_template_env_path,
+    service_url_binding,
 )
 
 
@@ -198,7 +199,7 @@ def test_install_inventory_preserves_protocols_and_internal_and_non_listening_se
     ]
 
 
-def test_mysql_install_is_internal_only_and_initializes_a_fresh_password(tmp_path):
+def test_mysql_install_publishes_requested_port_and_initializes_a_fresh_password(tmp_path):
     variables = {"name": "mysql", "edition": [{"dist": "community", "version": ["8.4"]}], "services": {"mysql": {
         "scope": "public", "image": {"tagFrom": "edition"},
         "ports": [{"port": 3306, "public": True, "endpoints": [{
@@ -221,17 +222,27 @@ def test_mysql_install_is_internal_only_and_initializes_a_fresh_password(tmp_pat
     request = appInstall(app_name="mysql", app_id="mysqlpilot", edition={"dist": "community", "version": "8.4"},
                          proxy_enabled=False, domain_names=[])
 
-    assert service_install_fields(variables, tmp_path)["service_install"]["internal_only"] is True
-    with pytest.raises(CustomException, match="Unsupported services package"):
-        prepare_service_package(str(tmp_path), request.model_copy(update={"settings": {"W9_DB_PORT_SET": "3306"}}),
-                                "mysql-pilot")
+    fields = service_install_fields(variables, tmp_path)["service_install"]
+    assert "internal_only" not in fields
+    assert fields["ports"][0]["setting"] == "W9_mysql_3306_tcp_PORT_SET"
+
+    closed = request.model_copy(update={"port_groups": [
+        InstallPortGroup(id="mysql:3306/tcp", mapped_port=None),
+    ]})
     runtime = {}
-    rendered = prepare_service_package(str(tmp_path), request, "mysql-pilot", runtime=runtime)
+    rendered = prepare_service_package(str(tmp_path), closed, "mysql-pilot", runtime=runtime)
     assert rendered["services"]["mysql"] == {"container_name": "mysql-pilot", "image": "mysql:8.4",
                                               "env_file": ".env", "volumes": ["mysql_data:/var/lib/mysql"]}
     assert rendered["networks"]["default"]["external"] is True
     assert runtime["environment"]["MYSQL_ROOT_PASSWORD"] not in {None, "", "template-password"}
     assert dotenv_values(env_path)["MYSQL_ROOT_PASSWORD"] == "template-password"
+
+    opened = request.model_copy(update={
+        "settings": {"W9_mysql_3306_tcp_PORT_SET": "19006"},
+        "port_groups": [InstallPortGroup(id="mysql:3306/tcp", mapped_port=19006)],
+    })
+    rendered_open = prepare_service_package(str(tmp_path), opened, "mysql-pilot")
+    assert rendered_open["services"]["mysql"]["ports"] == ["19006:3306/tcp"]
 
 
 @pytest.mark.parametrize("host,proxy,port,expected", [
@@ -258,10 +269,10 @@ WEB_SERVICE = {"scope": "public", "ports": [{"endpoints": [{"roles": ["web"], "s
 ADMIN_SERVICE = {"scope": "public", "ports": [{"endpoints": [{"roles": ["admin"], "scheme": "http"}]}]}
 
 
-def _plan(services, compose_services, *, app="demo", version="7.1", dist="community", package_paths=frozenset()):
+def _plan(services, compose_services, *, app="demo", version="7.1", dist="community", package_paths=frozenset(), env=None):
     variables = {"edition": [{"dist": "community", "version": ["7.1", "2025"]}], "services": services}
     return plan_service_package(variables, {"services": compose_services}, dist=dist, version=version,
-                                instance_id=f"{app}-1uy84", package_paths=package_paths)
+                                instance_id=f"{app}-1uy84", package_paths=package_paths, env=env)
 
 
 def test_plan_wordpress_versions_and_names_without_mutating_package():
@@ -302,10 +313,7 @@ def test_plan_handles_single_service_without_web_and_tag_templates():
 
 
 @pytest.mark.parametrize("extra_services,error", [
-    ({"other": WEB_SERVICE}, "unique primary"),
-    ({"other": ADMIN_SERVICE}, "unique primary"),
     ({"plugin_daemon": {}, "plugin-daemon": {}}, "Duplicate container name"),
-    ({"worker": {"profile": "optional"}}, "Profiles are not supported"),
     ({"worker": {"scope": "public", "ports": None}}, "Invalid ports"),
     ({"worker": {"scope": "public", "ports": [{"endpoints": None}]}}, "Invalid endpoints"),
     ({"worker": {"scope": "public", "ports": [{"endpoints": [{"roles": [["web"]]}]}]}}, "Invalid endpoint roles"),
@@ -317,6 +325,40 @@ def test_plan_rejects_unsupported_service_layouts(extra_services, error):
         _plan(services, compose)
 
 
+def test_plan_selects_first_primary_and_allows_multiple_or_missing_web_services():
+    services = {"main": WEB_SERVICE, "other": WEB_SERVICE, "admin": ADMIN_SERVICE}
+    compose = {key: {"image": "image:fixed"} for key in services}
+    plan = _plan(services, compose)
+    assert plan["primary_service"] == "main"
+    assert plan["container_names"]["other"] == "demo-1uy84-other"
+
+    no_web = {
+        "elasticsearch": {"scope": "public", "ports": [
+            {"port": 9200, "public": True, "endpoints": [{"roles": ["db"], "scheme": "https"}]},
+        ]},
+        "busybox": {"scope": "none"},
+    }
+    assert _plan(no_web, {key: {"image": "image:fixed"} for key in no_web})["primary_service"] == "elasticsearch"
+
+
+def test_plan_normalizes_dotted_service_keys_for_container_names():
+    services = {"main": WEB_SERVICE, "wazuh.indexer": {"scope": "internal"}}
+    plan = _plan(services, {key: {"image": "image:fixed"} for key in services})
+    assert plan["container_names"] == {
+        "main": "demo-1uy84",
+        "wazuh.indexer": "demo-1uy84-wazuh-indexer",
+    }
+
+
+def test_plan_resolves_compose_image_environment_variables():
+    services = {"main": WEB_SERVICE}
+    compose = {"main": {"image": "redis:${REDIS_VERSION}"}}
+    assert _plan(services, compose, env={"REDIS_VERSION": "7"})["images"] == {"main": "redis:7"}
+    assert _plan(services, {"main": {"image": "redis:${REDIS_VERSION:-6}"}}, env={})["images"] == {"main": "redis:6"}
+    with pytest.raises(ValueError, match="Missing Compose image variable REDIS_VERSION"):
+        _plan(services, compose, env={})
+
+
 @pytest.mark.parametrize("path", ["compose.override.yml", "docker-compose.yml"])
 def test_plan_rejects_only_overrides_for_selected_version(path):
     services, compose = {"main": WEB_SERVICE}, {"main": {"image": "demo:fixed"}}
@@ -325,7 +367,7 @@ def test_plan_rejects_only_overrides_for_selected_version(path):
     assert _plan(services, compose, package_paths=frozenset({f"versions/2025/{path}"}))["primary_service"] == "main"
 
 
-def test_plan_rejects_invalid_edition_compose_keys_and_compose_profiles():
+def test_plan_rejects_invalid_edition_and_compose_keys():
     services, compose = {"main": WEB_SERVICE}, {"main": {"image": "demo:fixed"}}
     with pytest.raises(ValueError, match="Unsupported edition"):
         _plan(services, compose, dist="enterprise")
@@ -333,8 +375,20 @@ def test_plan_rejects_invalid_edition_compose_keys_and_compose_profiles():
         _plan(services, compose, version="7.2")
     with pytest.raises(ValueError, match="service keys must match"):
         _plan(services, {**compose, "other": {}})
-    with pytest.raises(ValueError, match="Profiles are not supported"):
-        _plan(services, {"main": {**compose["main"], "profiles": ["optional"]}})
+
+
+def test_plan_ignores_declaration_and_compose_profile_services():
+    services = {"main": WEB_SERVICE, "worker": {"profile": "optional"}, "chroma": {"scope": "internal"}}
+    compose = {
+        "main": {"image": "demo:fixed", "depends_on": ["worker", "chroma", "helper"]},
+        "worker": {"image": "worker:1", "profiles": ["optional"]},
+        "chroma": {"image": "chroma:1", "profiles": ["chroma"]},
+        "helper": {"image": "helper:1"},
+    }
+    services["helper"] = {"scope": "internal"}
+    plan = _plan(services, compose)
+    assert plan["container_names"] == {"main": "demo-1uy84", "helper": "demo-1uy84-helper"}
+    assert plan["images"] == {"main": "demo:fixed", "helper": "helper:1"}
 
 
 def test_plan_enforces_container_dns_label_boundary():
@@ -436,9 +490,10 @@ def test_declared_web_package_consumes_database_environment_without_injecting_bo
         assert "service_access" not in runtime and runtime["routes"] == []
         variables["services"]["wordpress"]["ports"][0]["requireDomain"] = True
         (tmp_path / "variables.json").write_text(json.dumps(variables))
-        with pytest.raises(CustomException, match="Unsupported services package") as exc:
+        with pytest.raises(CustomException) as exc:
             prepare_service_package(str(tmp_path), request, request.app_id)
-        assert "A domain is required" in str(exc.value.__cause__)
+        assert exc.value.code == "DOMAIN_REQUIRED"
+        assert "domain is required" in exc.value.details.lower()
     assert "WORDPRESS_CONFIG_EXTRA" not in env
     if external:
         assert set(rendered["services"]) == {"wordpress"}
@@ -561,6 +616,125 @@ def test_install_generates_dictionary_bytes_and_signs_jwt(caddy_package, tmp_pat
     assert signature == base64.urlsafe_b64encode(digest).decode().rstrip("=")
 
 
+def test_https_web_port_requires_image_auth_and_creates_service_access(tmp_path):
+    variables = {
+        "name": "demo",
+        "edition": [{"dist": "community", "version": ["1.0"]}],
+        "services": {"demo": {
+            "scope": "public",
+            "image": {"tagFrom": "edition", "pullAuth": True},
+            "ports": [{
+                "port": 5500, "public": True,
+                "endpoints": [{"scheme": "https", "roles": ["admin"], "path": "/em/"}],
+            }],
+        }},
+    }
+    (tmp_path / "variables.json").write_text(json.dumps(variables))
+    (tmp_path / ".env").write_text("DEMO_PASSWORD=test\n")
+    (tmp_path / "docker-compose.yml").write_text("services:\n  demo:\n    image: registry.example.test/demo:1.0\n")
+
+    fields = service_install_fields(variables, tmp_path)
+    assert fields["service_install"]["requires_image_auth"] is True
+    assert fields["service_install"]["image_auth_registry"] == "registry.example.test"
+    assert fields["service_install"]["default_scheme"] == "https"
+
+    request = appInstall(
+        app_name="demo", app_id="demo1", proxy_enabled=True,
+        domain_names=["demo.example.test"], edition={"dist": "community", "version": "1.0"},
+        settings={"W9_HTTP_PORT_SET": "19500"}, direct_host="console.example.test",
+    )
+    with pytest.raises(CustomException) as exc:
+        prepare_service_package(str(tmp_path), request, request.app_id)
+    assert exc.value.status_code == 400
+    assert "registry" in str(exc.value.details).lower()
+
+    authenticated = request.model_copy(update={"registry_auth": {"username": "u", "password": "p"}})
+    runtime = {}
+    prepare_service_package(str(tmp_path), authenticated, authenticated.app_id, runtime=runtime)
+    assert runtime["requires_image_auth"] is True
+    assert runtime["image_auth_registry"] == "registry.example.test"
+    assert runtime["service_access"]["service"] == "demo"
+    assert runtime["service_access"]["container_port"] == 5500
+    assert runtime["service_access"]["endpoints"] == [{"roles": ["admin"], "path": "/em/"}]
+    assert runtime["routes"] == [("demo", ["demo.example.test"], runtime["service_access"]["forward_host"], 5500)]
+    assert runtime["route_schemes"][(runtime["service_access"]["forward_host"], 5500)] == "https"
+
+
+def test_catalog_ignores_profile_services_and_keeps_package_installable(tmp_path):
+    variables = {
+        "name": "demo",
+        "edition": [{"dist": "community", "version": ["1.0"]}],
+        "services": {
+            "demo": {
+                "scope": "public",
+                "ports": [{
+                    "port": 80, "public": True, "endpoints": [{"scheme": "http", "roles": ["web"], "path": "/"}],
+                }],
+                "bindings": [{"name": "DB_URL", "value": "http://{service.db}:3306"}],
+            },
+            "db": {"scope": "internal", "profile": "db"},
+        },
+    }
+    (tmp_path / "variables.json").write_text(json.dumps(variables))
+    (tmp_path / ".env").write_text("DEMO_MODE=base\n")
+    (tmp_path / "docker-compose.yml").write_text(
+        "services:\n  demo:\n    image: demo:1\n  db:\n    image: mariadb:11\n    profiles: [db]\n"
+    )
+    fields = service_catalog_fields(variables, tmp_path)
+    assert fields["service_install_versions"] == {"community": {"1.0": {
+        "declared": True, "service": "demo", "container_port": 80,
+        "protocol": "tcp", "role": "web",
+        "ports": [{"service": "demo", "scope": "public", "container_port": 80, "protocol": "tcp",
+                   "public": True, "endpoints": [{"scheme": "http", "roles": ["web"], "path": "/"}],
+                   "setting": "W9_HTTP_PORT_SET"}],
+        "inventory": [{"service": "demo", "scope": "public", "container_port": 80, "protocol": "tcp",
+                       "public": True, "endpoints": [{"scheme": "http", "roles": ["web"], "path": "/"}]}],
+        "default_scheme": "http", "requires_image_auth": False,
+    }}}
+    assert "service_install_errors" not in fields
+
+    request = appInstall(app_name="demo", app_id="demo1", proxy_enabled=False,
+                         domain_names=["192.0.2.10"], edition={"dist": "community", "version": "1.0"},
+                         settings={"W9_HTTP_PORT_SET": "19080"})
+    runtime = {}
+    rendered = prepare_service_package(str(tmp_path), request, request.app_id, runtime=runtime)
+    assert set(rendered["services"]) == {"demo"}
+    assert set(runtime["variables"]["services"]) == {"demo"}
+    assert runtime["environment"] == {}
+
+
+def test_binding_using_only_host_skips_unreferenced_literal_dictionary_account(tmp_path):
+    variables = {
+        "name": "demo",
+        "edition": [{"dist": "community", "version": ["1.0"]}],
+        "services": {
+            "main": {"scope": "public", "ports": [{
+                "port": 80, "public": True,
+                "endpoints": [{"roles": ["web"], "scheme": "http", "path": "/"}],
+            }]},
+            "cache": {
+                "scope": "internal",
+                "providers": [{"type": "internal", "driver": "redis"}],
+                "bindings": [{"name": "CACHE_HOST", "value": "{host}:{port}"}],
+            },
+        },
+    }
+    (tmp_path / "variables.json").write_text(json.dumps(variables))
+    (tmp_path / ".env").write_text("REDIS_PASSWORD=template-password\n")
+    (tmp_path / "docker-compose.yml").write_text(yaml.safe_dump({"services": {
+        "main": {"image": "demo:1", "env_file": ".env"},
+        "cache": {"image": "redis:7", "env_file": ".env"},
+    }}))
+    request = appInstall(
+        app_name="demo", app_id="democheck", proxy_enabled=False,
+        domain_names=["192.0.2.10"], edition={"dist": "community", "version": "1.0"},
+        settings={"W9_HTTP_PORT_SET": "19080"},
+    )
+    runtime = {}
+    prepare_service_package(str(tmp_path), request, request.app_id, runtime=runtime)
+    assert runtime["environment"]["CACHE_HOST"] == "democheck-cache:6379"
+
+
 def test_install_fields_distinguish_supported_packages_from_legacy(caddy_package, tmp_path):
     variables, compose = caddy_package
     (tmp_path / "docker-compose.yml").write_text(yaml.safe_dump(compose))
@@ -655,6 +829,65 @@ def plan(services, *, external=None, parameters=None, template_names=("MYSQL_DAT
                                        template_names=frozenset(template_names))
 
 
+def test_database_usage_accepts_initialization_and_future_values():
+    result = plan({"db": {"providers": [{"type": "internal", "driver": "mysql"}], "users": [
+        {"user": literal("init"), "password": env("INIT_PASSWORD"),
+         "usage": ["initialization", "future-role"]},
+        {"user": literal("app"), "password": env("APP_PASSWORD"), "usage": ["application"]},
+    ]}})
+    users = result["databases"]["db"]["users"]
+    assert users[0]["usage"] == ["initialization", "future-role"]
+    assert result["databases"]["db"]["connection"]["account"] == 1
+
+
+def test_database_password_self_binding_is_not_a_conflict():
+    result = plan({"mysql": {
+        "providers": [{"type": "internal", "driver": "mysql"}],
+        "bindings": [{"name": "MYSQL_PASSWORD", "value": "{password}"}],
+    }})
+    assert "MYSQL_PASSWORD" not in result["bindings"]
+    assert "MYSQL_PASSWORD" in result["secrets"]
+
+
+def test_database_user_password_is_optional_and_missing_database_name_is_ignored():
+    result = plan({"db": {"providers": [{"type": "internal", "driver": "mysql"}],
+                           "users": [{"user": literal("admin"), "usage": ["application"]}]}},
+                  template_names=())
+    assert result["databases"]["db"]["users"][0]["password"]["source"] == "missing"
+    assert result["secrets"] == {}
+
+    with pytest.raises(ValueError, match="Missing database connection attribute"):
+        plan({"db": {"providers": [{"type": "internal", "driver": "mysql"}],
+                     "users": [{"user": literal("admin"), "usage": ["application"]}],
+                     "bindings": [{"name": "DB_PASSWORD", "value": "{password}"}]}},
+             template_names=())
+
+    unnamed = plan_service_install_inputs(
+        {"services": {"mongodb": {
+            "providers": [{"type": "internal", "driver": "mongodb"}],
+            "bindings": [{"name": "MONGO_HOST", "value": "{host}"}],
+        }}},
+        {"mongodb": {"port": 27017, "name": ["${MONGO_INITDB_DATABASE}"], "users": []}},
+        RULES, template_names=frozenset(), parameters={}, external_drivers={},
+    )
+    assert unnamed["databases"]["mongodb"]["databases"] == [
+        {"source": "missing", "name": "MONGO_INITDB_DATABASE"},
+    ]
+
+    anonymous = plan_service_install_inputs(
+        {"services": {"mongodb": {"providers": [{"type": "internal", "driver": "mongodb"}]}}},
+        {"mongodb": {"port": 27017, "users": [
+            {"user": "${MONGO_INITDB_ROOT_USERNAME}", "password": "${MONGO_INITDB_ROOT_PASSWORD}",
+             "usage": ["application"]},
+        ]}},
+        RULES, template_names=frozenset(), parameters={}, external_drivers={},
+    )
+    account = anonymous["databases"]["mongodb"]["users"][0]
+    assert account["user"]["source"] == "missing"
+    assert account["password"]["source"] == "missing"
+    assert anonymous["secrets"] == {}
+
+
 def test_bundled_database_uses_application_account_and_plans_both_passwords():
     before = deepcopy((WORDPRESS, DATABASES))
     result = plan(WORDPRESS)
@@ -682,8 +915,7 @@ def test_install_inputs_do_not_require_a_primary_container():
     services["mysql"]["scope"] = "internal"
     compose = {key: {"image": f"{key}:fixed"} for key in services}
 
-    with pytest.raises(ValueError, match="unique primary"):
-        _plan(services, compose)
+    assert _plan(services, compose)["primary_service"] == "wordpress"
 
     without_primary = plan(services)
     services["wordpress"].update(WEB_SERVICE)

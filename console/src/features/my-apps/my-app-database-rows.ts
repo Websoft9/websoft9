@@ -66,7 +66,7 @@ export function formatDatabaseNames(driver: string, names: string[]) {
  * filling the cell with "not declared".
  */
 export function formatDatabaseRoles(usage: string[], t: (key: string, options?: Record<string, unknown>) => string) {
-    const labels = usage.filter((value) => roleKeys[value]).map((value) => t(roleKeys[value]))
+    const labels = usage.map((value) => roleKeys[value] ? t(roleKeys[value]) : value).filter(Boolean)
     return labels.join(' / ')
 }
 

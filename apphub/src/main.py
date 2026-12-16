@@ -196,7 +196,7 @@ def remove_422_responses():
 async def custom_exception_handler(request, exc: CustomException):
     return JSONResponse(
         status_code=exc.status_code,
-        content=ErrorResponse(message=exc.message, details=exc.details).model_dump(),
+        content=ErrorResponse(message=exc.message, details=exc.details, code=getattr(exc, "code", None)).model_dump(),
     )
 
 

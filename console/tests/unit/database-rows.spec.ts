@@ -154,10 +154,10 @@ test.describe('database value formatting', () => {
         )
     })
 
-    test('a declaration without roles yields nothing to render', () => {
+    test('missing roles stay empty while unknown usages keep their source value', () => {
         // The page drops the second line entirely instead of printing a
         // "not declared" placeholder under every account name.
         expect(formatDatabaseRoles([], t)).toBe('')
-        expect(formatDatabaseRoles(['unknown-usage'], t)).toBe('')
+        expect(formatDatabaseRoles(['unknown-usage'], t)).toBe('unknown-usage')
     })
 })

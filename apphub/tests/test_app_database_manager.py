@@ -147,6 +147,44 @@ def test_wordpress_inherits_the_type_dictionary(wiring):
     assert [tool.app_key for tool in component.tools] == ["phpmyadmin", "cloudbeaver"]
 
 
+def test_v3_metadata_dictionary_object_sources_are_resolved(wiring, monkeypatch, tmp_path):
+    dictionary = tmp_path / "database-types.json"
+    dictionary.write_text(json.dumps({"mysql": {
+        "port": 3306,
+        "url": "mysql://{user}:{password}@{host}:{port}/{database}",
+        "databases": [{"source": "env", "value": "MYSQL_DATABASE"}],
+        "users": [
+            {"user": {"source": "literal", "value": "root"},
+             "password": {"source": "env", "value": "MYSQL_ROOT_PASSWORD"},
+             "usage": ["administration"]},
+            {"user": {"source": "env", "value": "MYSQL_USER"},
+             "password": {"source": "env", "value": "MYSQL_PASSWORD"},
+             "usage": ["application"]},
+        ],
+    }}))
+    monkeypatch.setenv("WEBSOFT9_DATABASE_TYPES_PATH", str(dictionary))
+    manager = wiring({
+        "variables.json": json.dumps({"name": "demo", "services": {"mysql": {
+            "scope": "internal", "providers": [{"type": "internal", "driver": "mysql"}],
+        }}}),
+        "docker-compose.yml": (
+            "services:\n  mysql:\n    container_name: demo-mysql\n    environment:\n"
+            "      MYSQL_DATABASE: wordpress\n      MYSQL_ROOT_PASSWORD: rootpw\n"
+            "      MYSQL_USER: wordpress\n      MYSQL_PASSWORD: wppw\n"
+        ),
+        ".env": "",
+    })
+
+    component = manager.get_databases("demo").components[0]
+
+    assert component.names == ["wordpress"]
+    assert [(account.user, account.usage, account.password) for account in component.accounts] == [
+        ("root", ["administration"], "rootpw"),
+        ("wordpress", ["application"], "wppw"),
+    ]
+    assert component.auth == "password"
+
+
 def test_seafile_reads_names_and_accounts_from_different_sources(wiring):
     seafile = {
         "id": "mariadb",

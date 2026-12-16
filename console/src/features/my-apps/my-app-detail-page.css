@@ -2338,8 +2338,7 @@ button.myapps-access-chip-star:disabled {
     color: var(--myapps-detail-accent);
 }
 
-.myapps-database-table-resolved th:first-child,
-.myapps-database-table-resolved td.myapps-db-type-cell {
+.myapps-database-table-resolved td.myapps-db-type-cell-external {
     padding-inline-start: 28px;
 }
 

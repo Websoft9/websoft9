@@ -7,7 +7,7 @@ import { SurfaceDialog, SurfaceFeedbackToast } from '../../shared/design-system/
 import { getSurfacePalette } from '../../shared/design-system/surface-theme'
 import { useConnectionUnavailable } from '../../shared/connection/connection-provider'
 import { isPlatformUnavailableError } from '../../shared/lib/api-error'
-import { checkPortAvailability, fetchPortSuggestions } from '../app-store/app-store-ports'
+import { checkPortAvailability, recommendPortForGroup, type PortProtocol } from '../app-store/app-store-ports'
 import { checkDomains, domainRecommendationBase, domainRecommendationCandidates, firstAvailableDomain, type DomainCheckResult } from '../app-store/domain-check'
 import { DomainCheckIndicator } from '../app-store/domain-check-indicator'
 import { useMyAppAccess } from './use-my-app-access'
@@ -445,6 +445,10 @@ export function MyAppAccessPanel({ appId, appName, showAccessTables = false, dat
     })()
     const [portDraft, setPortDraft] = useState<Record<string, string | null>>({})
     const [portApplied, setPortApplied] = useState<Record<string, string | null>>({})
+    const portDraftRef = useRef(portDraft)
+    const portAppliedRef = useRef(portApplied)
+    portDraftRef.current = portDraft
+    portAppliedRef.current = portApplied
     const [portEditing, setPortEditing] = useState(false)
     const [isPortSaving, setIsPortSaving] = useState(false)
     const [showPortSaveConfirm, setShowPortSaveConfirm] = useState(false)
@@ -470,6 +474,11 @@ export function MyAppAccessPanel({ appId, appName, showAccessTables = false, dat
     const displayedPort = (group: typeof serviceGroups[number]) => {
         const key = portKey(group)
         return Object.hasOwn(portDraft, key) ? portDraft[key] : originalPort(group)
+    }
+    const displayedPortFromRefs = (group: typeof serviceGroups[number]) => {
+        const key = portKey(group)
+        const applied = Object.hasOwn(portAppliedRef.current, key) ? portAppliedRef.current[key] : serverPort(group)
+        return Object.hasOwn(portDraftRef.current, key) ? portDraftRef.current[key] : applied
     }
     const portChangeCount = editablePorts.filter(group => displayedPort(group) !== originalPort(group)).length
     const hasPortChanges = portChangeCount > 0
@@ -531,15 +540,18 @@ export function MyAppAccessPanel({ appId, appName, showAccessTables = false, dat
             return next
         })
     }
+    const normalizedProtocol = (protocol: string): PortProtocol => protocol === 'udp' ? 'udp' : 'tcp'
     const schedulePortCheck = (key: string, value: string, protocol: string) => {
         window.clearTimeout(portCheckTimers.current[key])
         const sequence = (portCheckSequences.current[key] ?? 0) + 1
         portCheckSequences.current[key] = sequence
+        const checkProtocol = normalizedProtocol(protocol)
         if (!isValidPort(value)) {
             setPortCheckStates(previous => ({ ...previous, [key]: { status: 'idle' } }))
             return
         }
         const ownPorts = new Set(editablePorts
+            .filter(group => normalizedProtocol(group.protocol) === checkProtocol)
             .map(group => originalPort(group))
             .filter((port): port is string => port !== null)
             .map(port => String(Number(port))))
@@ -549,7 +561,7 @@ export function MyAppAccessPanel({ appId, appName, showAccessTables = false, dat
         }
         setPortCheckStates(previous => ({ ...previous, [key]: { status: 'checking' } }))
         portCheckTimers.current[key] = window.setTimeout(() => {
-            void checkPortAvailability(Number(value), protocol === 'udp' ? 'udp' : 'tcp')
+            void checkPortAvailability(Number(value), checkProtocol)
                 .then(result => {
                     if (portCheckSequences.current[key] !== sequence) return
                     if (result.available) {
@@ -573,10 +585,14 @@ export function MyAppAccessPanel({ appId, appName, showAccessTables = false, dat
                 })
         }, 320)
     }
+    const setDraftPort = (key: string, value: string | null) => {
+        portDraftRef.current = { ...portDraftRef.current, [key]: value }
+        setPortDraft(previous => ({ ...previous, [key]: value }))
+    }
     const changePort = (group: typeof serviceGroups[number], rawValue: string) => {
         const key = portKey(group)
         const value = rawValue.replace(/\D/g, '').slice(0, 5)
-        setPortDraft(previous => ({ ...previous, [key]: value }))
+        setDraftPort(key, value)
         if (value) schedulePortCheck(key, value, group.protocol)
         else clearPortCheck(key)
     }
@@ -585,33 +601,48 @@ export function MyAppAccessPanel({ appId, appName, showAccessTables = false, dat
         const current = displayedPort(group)
         if (current !== null) {
             clearPortCheck(key)
-            setPortDraft(previous => ({ ...previous, [key]: null }))
+            setDraftPort(key, null)
             return
         }
         window.clearTimeout(portCheckTimers.current[key])
         const sequence = (portCheckSequences.current[key] ?? 0) + 1
         portCheckSequences.current[key] = sequence
-        setPortDraft(previous => ({ ...previous, [key]: '' }))
+        setDraftPort(key, '')
         setPortCheckStates(previous => ({ ...previous, [key]: { status: 'checking' } }))
-        const exclude = [...new Set(editablePorts.flatMap(item => {
-            const displayed = displayedPort(item)
-            const original = originalPort(item)
-            return [displayed, original]
-                .filter((port): port is string => port !== null && isValidPort(port))
-                .map(port => Number(port))
-        }))]
-        void fetchPortSuggestions([key], {
-            exclude,
-            protocols: [group.protocol === 'udp' ? 'udp' : 'tcp'],
-        }).then(suggestions => {
+        const assignSuggestion = (port: number) => {
             if (portCheckSequences.current[key] !== sequence) return
-            const suggested = suggestions.find(item => item.key === key)?.port ?? null
+            const value = String(port)
+            setDraftPort(key, value)
+            schedulePortCheck(key, value, group.protocol)
+        }
+        const groupById = new Map(editablePorts.map(item => [portKey(item), item]))
+        const groups = editablePorts.map(item => ({
+            id: portKey(item),
+            service: item.service,
+            container_port: item.container_port,
+            protocol: item.protocol,
+        }))
+        void recommendPortForGroup({
+            targetId: key,
+            groups,
+            state: {
+                isOpen: id => {
+                    const target = groupById.get(id)
+                    return target ? displayedPortFromRefs(target) !== null : false
+                },
+                getPort: id => {
+                    const target = groupById.get(id)
+                    return target ? displayedPortFromRefs(target) : null
+                },
+            },
+            isCancelled: () => portCheckSequences.current[key] !== sequence,
+        }).then(suggested => {
+            if (portCheckSequences.current[key] !== sequence) return
             if (suggested === null) {
                 setPortCheckStates(previous => ({ ...previous, [key]: { status: 'idle' } }))
                 return
             }
-            setPortDraft(previous => ({ ...previous, [key]: String(suggested) }))
-            schedulePortCheck(key, String(suggested), group.protocol)
+            assignSuggestion(suggested)
         }).catch(() => {
             if (portCheckSequences.current[key] !== sequence) return
             setPortCheckStates(previous => ({

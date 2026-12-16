@@ -306,6 +306,33 @@ def test_caddy_deploys_from_a_rendered_snapshot(caddy_install, proxy_enabled):
     assert not captured['workspace'].exists()
 
 
+def test_declared_install_passes_registry_auth_to_image_pull(caddy_install):
+    install, _ = caddy_install
+    template = install.library / 'caddy'
+    variables = json.loads((template / 'variables.json').read_text())
+    variables['services']['caddy']['image']['pullAuth'] = True
+    (template / 'variables.json').write_text(json.dumps(variables))
+    compose = yaml.safe_load((template / 'docker-compose.yml').read_text())
+    compose['services']['caddy']['image'] = 'registry.example.test/caddy:latest'
+    (template / 'docker-compose.yml').write_text(yaml.safe_dump(compose))
+    calls = []
+
+    def pull(path, uuid, **kwargs):
+        calls.append(kwargs)
+
+    install.manager.pull_images_from_yml = pull
+    payload = _payload(
+        'caddy', edition={'dist': 'community', 'version': 'latest'},
+        proxy_enabled=True, registry_auth={'username': 'u', 'password': 'p'},
+    )
+
+    _install(install, payload, tracked_app_id='caddy-ab123')
+
+    assert calls == [{'registry_auth': {
+        'username': 'u', 'password': 'p', 'serveraddress': 'registry.example.test',
+    }}]
+
+
 def test_declared_install_persists_metadata_without_web_access_snapshot(caddy_install):
     install, captured = caddy_install
     template = install.library / 'caddy' / 'variables.json'
