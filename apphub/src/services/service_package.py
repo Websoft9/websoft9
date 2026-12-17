@@ -1150,6 +1150,32 @@ def _declares_edition(variables: dict, dist: str, version: str) -> bool:
                for edition in variables.get("edition", []))
 
 
+def version_directory(variables: dict, version: str) -> str:
+    """Resolve the shared ``versions/<directory>`` used by a declared version."""
+    entries = variables.get("versionDirs")
+    if entries is None:
+        return version
+    if not isinstance(entries, list):
+        raise ValueError("Invalid versionDirs declaration")
+    mapping: dict[str, str] = {}
+    for entry in entries:
+        if not isinstance(entry, dict) or set(entry) != {"directory", "versions"}:
+            raise ValueError("Invalid versionDirs declaration")
+        directory = entry.get("directory")
+        versions = entry.get("versions")
+        if (not isinstance(directory, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", directory)
+                or not isinstance(versions, list)):
+            raise ValueError("Invalid versionDirs declaration")
+        for item in versions:
+            if not isinstance(item, str) or not item or item in mapping:
+                raise ValueError("Invalid versionDirs declaration")
+            mapping[item] = directory
+    for target_directory in mapping.values():
+        if target_directory in mapping:
+            raise ValueError("Invalid versionDirs declaration")
+    return mapping.get(version, version)
+
+
 def resolve_service_package(directory: Path, dist: str, version: str) -> tuple[Path, dict] | None:
     try:
         variables = json.loads((directory / "variables.json").read_text(encoding="utf-8"))
@@ -1170,12 +1196,16 @@ def resolve_service_package(directory: Path, dist: str, version: str) -> tuple[P
         if not isinstance(child, dict) or child.get("name") != variables.get("name") or "services" not in child:
             raise ValueError("Invalid distribution package")
         variables = child
+    return _resolve_declared_version(template, variables, dist, version)
+
+
+def _resolve_declared_version(template: Path, variables: dict, dist: str, version: str) -> tuple[Path, dict]:
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", version) or not _declares_edition(variables, dist, version):
         raise ValueError(f"Unsupported edition: {dist}/{version}")
     overrides = variables.get("versionServices", {})
     if not isinstance(overrides, dict):
         raise ValueError("Invalid versionServices declaration")
-    version_dir = template / "versions" / version
+    version_dir = template / "versions" / version_directory(variables, version)
     if version in overrides:
         if not (version_dir / "docker-compose.yml").is_file() or not (version_dir / ".env").is_file():
             raise ValueError(f"Incomplete version template: {version}")
@@ -1222,6 +1252,7 @@ def copy_service_template(template: Path, variables: dict, version: str, destina
                     ignore=lambda directory, names: {"versions"} if Path(directory) == template else set())
     effective = dict(variables)
     effective.pop("versionServices", None)
+    effective.pop("versionDirs", None)
     (destination / "variables.json").write_text(json.dumps(effective), encoding="utf-8")
 
 
@@ -1410,7 +1441,12 @@ def service_install_fields(variables: dict, directory: Path, *, dist: str | None
         if edition is None:
             return {"service_install": None}
         dist, version = edition["dist"], edition["version"][0]
-    entry, _ = _service_install_entry(variables, directory, dist=dist, version=version)
+    try:
+        template, effective = _resolve_declared_version(directory, variables, dist, version)
+    except (ValueError, KeyError, TypeError, OSError) as exc:
+        logger.warning(f"App Store package {directory.name} ({dist}/{version}) cannot be installed: {exc}")
+        return {"service_install": None}
+    entry, _ = _service_install_entry(effective, template, dist=dist, version=version)
     return {"service_install": entry}
 
 

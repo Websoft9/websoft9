@@ -72,6 +72,90 @@ def test_install_selects_distribution_and_complete_version_template(tmp_path):
     assert json.loads((instance / "variables.json").read_text())["services"] == new_services
 
 
+def test_shared_version_directory_resolves_assets_and_keeps_selected_version_tag(tmp_path):
+    editions = [{"dist": "community", "version": ["19", "18", "17"]}]
+    services = {
+        "main": {
+            "scope": "public",
+            "image": {"tagFrom": "edition"},
+            "ports": [{"port": 80, "public": True, "endpoints": [{"scheme": "http", "roles": ["web"], "path": "/"}]}],
+        },
+    }
+    (tmp_path / "variables.json").write_text(json.dumps({
+        "name": "demo",
+        "edition": editions,
+        "versionDirs": [{"directory": "19", "versions": ["18"]}],
+        "services": services,
+    }))
+    (tmp_path / "docker-compose.yml").write_text("services:\n  main:\n    image: demo:17\n")
+    (tmp_path / ".env").write_text("DEMO_MODE=root\n")
+    shared = tmp_path / "versions" / "19"
+    shared.mkdir(parents=True)
+    (shared / "docker-compose.yml").write_text("services:\n  main:\n    image: demo:19\n")
+    (shared / ".env").write_text("DEMO_MODE=shared\n")
+
+    for version in ("19", "18"):
+        template, _ = resolve_service_package(tmp_path, "community", version)
+        assert template == shared
+    template, _ = resolve_service_package(tmp_path, "community", "17")
+    assert template == tmp_path
+
+    request = appInstall(
+        app_name="demo", app_id="demo1", proxy_enabled=False, domain_names=["192.0.2.10"],
+        edition={"dist": "community", "version": "18"}, settings={"W9_HTTP_PORT_SET": "19081"},
+    )
+    runtime = {}
+    plan = prepare_service_package(str(tmp_path), request, request.app_id, runtime=runtime)
+    assert runtime["template_path"] == shared
+    assert plan["services"]["main"]["image"] == "demo:18"
+
+    instance = tmp_path / "instance"
+    copy_service_template(runtime["template_path"], runtime["variables"], request.edition.version, instance)
+    assert (instance / ".env").read_text() == "DEMO_MODE=shared\n"
+    copied_variables = json.loads((instance / "variables.json").read_text())
+    assert "versionDirs" not in copied_variables
+    assert "versionServices" not in copied_variables
+    entry = service_install_fields(
+        json.loads((tmp_path / "variables.json").read_text()), tmp_path,
+    )["service_install"]
+    assert entry is not None
+    assert entry["ports"][0]["setting"] == "W9_HTTP_PORT_SET"
+    catalog = service_catalog_fields(json.loads((tmp_path / "variables.json").read_text()), tmp_path)
+    assert "service_install_errors" not in catalog
+    assert all(catalog["service_install_versions"]["community"][version]
+               for version in ("19", "18", "17"))
+
+
+def test_internal_service_optional_port_stays_publicly_closed(tmp_path):
+    services = {
+        "web": {
+            "scope": "public",
+            "ports": [{"port": 80, "public": True, "endpoints": [{"scheme": "http", "roles": ["web"], "path": "/"}]}],
+        },
+        "store": {
+            "scope": "internal",
+            "purpose": "object-storage",
+            "ports": [{"port": 9000, "public": False, "usage": "api-access"}],
+        },
+    }
+    variables = {
+        "name": "demo",
+        "edition": [{"dist": "community", "version": ["1"]}],
+        "services": services,
+    }
+    (tmp_path / "variables.json").write_text(json.dumps(variables))
+    (tmp_path / "docker-compose.yml").write_text(
+        "services:\n  web:\n    image: demo:1\n  store:\n    image: store:1\n"
+    )
+    entry = service_install_fields(variables, tmp_path, dist="community", version="1")["service_install"]
+    assert entry is not None
+    internal = next(row for row in entry["ports"] if row["service"] == "store")
+    assert internal["scope"] == "internal"
+    assert internal["public"] is False
+    assert internal["setting"] == "W9_store_9000_tcp_PORT_SET"
+    assert service_preview_fields(variables) == {"is_web_app": True, "default_scheme": "http"}
+
+
 def test_same_topology_can_override_compose_and_env_independently(tmp_path):
     (tmp_path / "variables.json").write_text(json.dumps({
         "name": "demo", "edition": [{"dist": "community", "version": ["compose-only", "env-only"]}],
