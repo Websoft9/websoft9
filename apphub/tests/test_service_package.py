@@ -10,13 +10,13 @@ import yaml
 from dotenv import dotenv_values
 
 from src.core.exception import CustomException
-from src.schemas.appInstall import InstallPortGroup, appInstall
+from src.schemas.appInstall import ExternalDatabaseConfig, InstallPortGroup, appInstall
 from src.services.service_package import (
     copy_service_template,
     format_service_compose, plan_service_install_inputs, plan_service_package, prepare_service_package,
     read_service_compose, resolve_service_package, service_access_capability, service_catalog_fields,
-    service_install_fields, service_install_inventory, service_preview_fields, service_template_env_path,
-    service_url_binding,
+    service_external_database_options, service_install_fields, service_install_inventory,
+    service_preview_fields, service_template_env_path, service_url_binding,
 )
 
 
@@ -1054,3 +1054,137 @@ def test_explicit_password_rule_replaces_implicit_task_and_keeps_prefix_by_refer
 def test_secret_rule_errors_are_detected_before_generation(entries, message):
     with pytest.raises(ValueError, match=message):
         plan({"main": {"secrets": entries}})
+
+def _v3_external_package(tmp_path, *, name="wordpress", service="mysql", driver="mysql",
+                         drivers=("mysql", "mariadb"), bindings=None, compose_services=None,
+                         volumes=None, default_port=3306):
+    bindings = bindings or [
+        {"name": "APP_DB_HOST", "value": "{host}:{port}"},
+        {"name": "APP_DB_NAME", "value": "{database}"},
+        {"name": "APP_DB_USER", "value": "{user}"},
+        {"name": "APP_DB_PASSWORD", "value": "{password}"},
+    ]
+    variables = {
+        "name": name,
+        "edition": [{"dist": "community", "version": ["1.0"]}],
+        "services": {
+            "app": {
+                "scope": "public",
+                "ports": [{"port": 80, "public": True, "usage": "web-access",
+                           "endpoints": [{"roles": ["web"], "scheme": "http", "path": "/"}]}],
+            },
+            service: {
+                "scope": "internal",
+                "providers": [
+                    {"type": "internal", "driver": driver},
+                    {"type": "external", "drivers": list(drivers)},
+                ],
+                "bindings": bindings,
+            },
+        },
+    }
+    compose = {"services": {
+        "app": {"image": "app:1.0", "ports": ["9001:80"], "depends_on": [service], "env_file": ".env"},
+        service: {"image": f"{driver}:latest", "volumes": [f"{service}_data:/var/lib/data"],
+                  "environment": {"MYSQL_DATABASE": "app", "MYSQL_USER": "app", "MYSQL_PASSWORD": "pw",
+                                  "MYSQL_ROOT_PASSWORD": "rootpw"} if driver == "mysql" else {}},
+    }, "volumes": {f"{service}_data": None}}
+    compose["services"].update(compose_services or {})
+    if volumes is not None:
+        compose["volumes"] = volumes
+    (tmp_path / "variables.json").write_text(json.dumps(variables))
+    (tmp_path / "docker-compose.yml").write_text(yaml.safe_dump(compose))
+    (tmp_path / ".env").write_text("APP_MODE=test\n")
+    return variables
+
+
+def test_v3_external_database_options_are_exposed_only_for_allowlisted_apps(tmp_path):
+    variables = _v3_external_package(tmp_path)
+    options = service_external_database_options(variables)
+    assert options == [{
+        "service": "mysql",
+        "internal_driver": "mysql",
+        "external_only": False,
+        "drivers": [{"driver": "mysql", "default_port": 3306}, {"driver": "mariadb", "default_port": 3306}],
+        "database_required": True,
+    }]
+    entry = service_install_fields(variables, tmp_path)["service_install"]
+    assert entry["database_options"] == options
+
+    blocked = deepcopy(variables)
+    blocked["name"] = "vaultwarden"
+    assert service_external_database_options(blocked) == []
+
+
+def test_v3_external_database_odoo_style_accepts_optional_database_name(tmp_path):
+    variables = _v3_external_package(
+        tmp_path, name="odoo", service="postgresql", driver="postgresql",
+        drivers=("postgresql",),
+        bindings=[
+            {"name": "HOST", "value": "{host}"},
+            {"name": "PORT", "value": "{port}"},
+            {"name": "USER", "value": "{user}"},
+            {"name": "PASSWORD", "value": "{password}"},
+        ],
+    )
+    assert service_external_database_options(variables)[0]["database_required"] is False
+    request = appInstall(
+        app_name="odoo", app_id="odooext", proxy_enabled=False, domain_names=["127.0.0.1"],
+        edition={"dist": "community", "version": "1.0"}, settings={},
+        external_databases={"postgresql": ExternalDatabaseConfig(
+            driver="postgresql", host="db.example.test", port=5432, user="odoo", password="p",
+        )},
+    )
+    runtime = {}
+    rendered = prepare_service_package(str(tmp_path), request, request.app_id, runtime=runtime)
+    assert set(rendered["services"]) == {"app"}
+    assert "postgresql_data" not in (rendered.get("volumes") or {})
+    assert "depends_on" not in rendered["services"]["app"]
+    assert runtime["environment"]["HOST"] == "db.example.test"
+    assert runtime["environment"]["PORT"] == "5432"
+    assert runtime["environment"]["USER"] == "odoo"
+    assert runtime["environment"]["PASSWORD"] == "p"
+
+
+def test_v3_external_database_selection_prunes_bundled_service_and_named_volume(tmp_path):
+    variables = _v3_external_package(tmp_path)
+    assert service_external_database_options(variables)[0]["service"] == "mysql"
+    request = appInstall(
+        app_name="wordpress", app_id="wpext", proxy_enabled=False, domain_names=["127.0.0.1"],
+        edition={"dist": "community", "version": "1.0"}, settings={},
+        external_databases={"mysql": ExternalDatabaseConfig(
+            driver="mariadb", host="2001:db8::2", port=3307, database="wordpress_ext",
+            user="wp_user", password="secret@:/",
+        )},
+    )
+    runtime = {}
+    rendered = prepare_service_package(str(tmp_path), request, request.app_id, runtime=runtime)
+    assert set(rendered["services"]) == {"app"}
+    assert "depends_on" not in rendered["services"]["app"]
+    assert rendered.get("volumes") is None
+    assert runtime["environment"]["APP_DB_HOST"] == "2001:db8::2:3307"
+    assert runtime["environment"]["APP_DB_NAME"] == "wordpress_ext"
+    assert runtime["environment"]["APP_DB_USER"] == "wp_user"
+    assert runtime["environment"]["APP_DB_PASSWORD"] == "secret@:/"
+
+
+def test_v3_external_database_requires_whitelist_and_declared_driver(tmp_path):
+    _v3_external_package(tmp_path)
+    rejected = appInstall(
+        app_name="vaultwarden", app_id="vwext", proxy_enabled=False, domain_names=["127.0.0.1"],
+        edition={"dist": "community", "version": "1.0"}, settings={},
+        external_databases={"mysql": ExternalDatabaseConfig(
+            driver="mysql", host="db.example.test", port=3306, database="app", user="u", password="p",
+        )},
+    )
+    with pytest.raises(CustomException):
+        prepare_service_package(str(tmp_path), rejected, rejected.app_id)
+
+    unsupported_driver = rejected.model_copy(update={
+        "app_name": "wordpress", "app_id": "wpext",
+        "external_databases": {"mysql": ExternalDatabaseConfig(
+            driver="postgresql", host="db.example.test", port=5432, database="app", user="u", password="p",
+        )},
+    })
+    with pytest.raises(CustomException):
+        prepare_service_package(str(tmp_path), unsupported_driver, unsupported_driver.app_id)

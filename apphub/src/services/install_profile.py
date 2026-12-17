@@ -252,7 +252,7 @@ def validate_external_database_connection(
 
     if database_type == "postgresql":
         return _validate_postgresql_connection(host, normalized_port, database_name or "postgres", username, password)
-    if database_type != "mysql":
+    if database_type not in {"mysql", "mariadb"}:
         raise CustomException(400, "Invalid Request", "The application does not support this external database type.")
     if not isinstance(database_name, str) or not database_name.strip():
         raise CustomException(400, "Invalid Request", "External database connection information is required.")

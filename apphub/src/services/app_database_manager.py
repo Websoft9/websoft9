@@ -16,6 +16,7 @@ import os
 import re
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 import yaml
 
@@ -220,21 +221,38 @@ class AppDatabaseManager:
 
         project_env = self._project_env(app_id)
         external_active = (project_env.get("W9_DATABASE_MODE") or "").strip().lower() == "external"
+        metadata = self._read_compose_metadata(app_id)
+        raw_selections = metadata.get("database_selections") if isinstance(metadata, dict) else None
+        database_selections = {
+            str(service): selection for service, selection in (raw_selections or {}).items()
+            if isinstance(service, str) and isinstance(selection, dict)
+        } if isinstance(raw_selections, dict) else {}
         dictionary = self._type_dictionary()
         compose_services = self._compose_services(app_id)
         if variables and variables.get("name") == "wordpress" and "services" in variables:
             external_active = "wordpress" in compose_services and "mysql" not in compose_services
+        external_active = external_active or bool(database_selections)
         probe = ContainerProbe(app_id, endpoint_id)
 
         components: list[AppDatabaseComponent] = []
         for item in declaration:
+            component_id = str(item.get("id") or "").strip()
+            selection = database_selections.get(component_id)
+            providers = [provider for provider in item.get("providers") or [] if isinstance(provider, dict)]
+            has_external = any(provider.get("type") == "external" for provider in providers)
+            internal = next((provider for provider in providers if provider.get("type") == "internal"), None)
+            internal_service = str(internal.get("service") or component_id).strip() if internal else ""
+            component_external = bool(selection) or (
+                has_external and internal_service and internal_service not in compose_services
+            )
             component = self._resolve_component(
                 app_id=app_id,
                 raw=item,
                 dictionary=dictionary,
                 compose_services=compose_services,
                 project_env=project_env,
-                external_active=external_active,
+                external_active=external_active or component_external,
+                external_driver=str(selection.get("driver") or "").strip() if selection else None,
                 probe=probe,
             )
             if component is not None:
@@ -248,6 +266,19 @@ class AppDatabaseManager:
         )
 
     # ── declaration ──────────────────────────────────────────────────────
+
+    def _read_compose_metadata(self, app_id: str) -> dict[str, Any] | None:
+        try:
+            raw = GiteaManager().get_file_raw_from_repo(app_id, ".websoft9/compose-metadata.json")
+        except Exception:
+            return None
+        if not raw:
+            return None
+        try:
+            payload = json.loads(raw)
+        except json.JSONDecodeError:
+            return None
+        return payload if isinstance(payload, dict) else None
 
     def _read_variables(self, app_id: str) -> dict[str, Any] | None:
         try:
@@ -293,23 +324,36 @@ class AppDatabaseManager:
                 if not isinstance(name, str) or not isinstance(service, dict):
                     continue
                 providers = service.get("providers")
-                internal = next((provider for provider in providers
+                provider_items = providers if isinstance(providers, list) else []
+                internal = next((provider for provider in provider_items
                                  if isinstance(provider, dict) and provider.get("type") == "internal"
                                  and isinstance(provider.get("driver"), str)),
-                                None) if isinstance(providers, list) else None
-                if internal is None:
+                                None)
+                external = next((provider for provider in provider_items
+                                 if isinstance(provider, dict) and provider.get("type") == "external"),
+                                None)
+                if internal is None and external is None:
                     continue
-                driver = internal["driver"]
-                component = {
-                    "id": name,
-                    "type": driver,
-                    "providers": [{"type": "internal", "service": name, "driver": driver}],
-                }
+                driver = (internal or {}).get("driver") if isinstance(internal, dict) else None
+                if not isinstance(driver, str) or not driver:
+                    drivers = (external or {}).get("drivers") if isinstance(external, dict) else None
+                    driver = str(drivers[0]).strip() if isinstance(drivers, list) and drivers else "unknown"
+                component = {"id": name, "type": driver, "providers": []}
+                if internal is not None:
+                    component["providers"].append({"type": "internal", "service": name, "driver": driver})
+                if external is not None:
+                    external_drivers = external.get("drivers") if isinstance(external.get("drivers"), list) else []
+                    component["providers"].append({
+                        "type": "external",
+                        "drivers": [item for item in external_drivers if isinstance(item, str)],
+                    })
                 databases = service.get("databases")
                 if isinstance(databases, list) and databases:
                     component["name"] = [item for item in databases if isinstance(item, (str, dict))]
                 if isinstance(service.get("users"), list):
                     component["users"] = [item for item in service["users"] if isinstance(item, dict)]
+                if isinstance(service.get("bindings"), list):
+                    component["bindings"] = [item for item in service["bindings"] if isinstance(item, dict)]
                 declared_components.append(component)
             if declared_components:
                 return declared_components, "v2"
@@ -439,6 +483,7 @@ class AppDatabaseManager:
         compose_services: dict[str, Any],
         project_env: dict[str, str],
         external_active: bool,
+        external_driver: str | None,
         probe: ContainerProbe,
     ) -> AppDatabaseComponent | None:
         component_id = str(raw.get("id") or "").strip()
@@ -460,7 +505,8 @@ class AppDatabaseManager:
 
         if has_external and external_active:
             return _resolve_external_component(
-                raw=raw, component_id=component_id, driver=driver, service=service, project_env=project_env
+                raw=raw, component_id=component_id, driver=external_driver or driver, service=service,
+                project_env=project_env,
             )
         if internal is None:
             # External-only component that the instance has not configured yet.
@@ -516,6 +562,63 @@ def _tools_for(driver: str) -> list[AppDatabaseTool]:
     return [AppDatabaseTool(label=item["label"], app_key=item["app_key"]) for item in _TOOLS.get(driver, [])]
 
 
+_V3_BINDING_TOKEN = re.compile(r"(?<!\$)\{([^{}]+)\}")
+
+
+def _read_v3_bindings(bindings: list[dict[str, Any]], project_env: dict[str, str]) -> dict[str, str]:
+    values: dict[str, str] = {}
+    for binding in bindings:
+        if not isinstance(binding, dict):
+            continue
+        name = binding.get("name")
+        template = binding.get("value")
+        if not isinstance(name, str) or not isinstance(template, str) or name not in project_env:
+            continue
+        raw = project_env.get(name) or ""
+        tokens = tuple(match[1] for match in _V3_BINDING_TOKEN.finditer(template))
+        if not tokens:
+            continue
+        if tokens == ("url",):
+            parsed = urlsplit(raw)
+            if parsed.hostname:
+                values.setdefault("host", parsed.hostname)
+            if parsed.port:
+                values.setdefault("port", str(parsed.port))
+            if parsed.username:
+                values.setdefault("user", unquote(parsed.username))
+            if parsed.password is not None:
+                values.setdefault("password", unquote(parsed.password))
+            database = parsed.path.lstrip("/")
+            if database:
+                values.setdefault("name", unquote(database))
+            continue
+        if tokens == ("host", "port") or template.strip() == "{host}:{port}":
+            raw_host = raw.strip()
+            if raw_host.startswith("["):
+                host_part, separator, rest = raw_host.partition("]:")
+                host = host_part + "]" if separator else raw_host
+                port = rest.split("/", 1)[0] if separator else ""
+            else:
+                host, separator, port = raw_host.rpartition(":")
+                if not separator or not port.isdigit():
+                    host, port = raw_host, ""
+            if host:
+                values.setdefault("host", host)
+            if port:
+                values.setdefault("port", port)
+        elif tokens == ("host",):
+            values.setdefault("host", raw.strip())
+        elif tokens == ("port",):
+            values.setdefault("port", raw.strip())
+        elif tokens == ("database",):
+            values.setdefault("name", raw)
+        elif tokens == ("user",):
+            values.setdefault("user", raw)
+        elif tokens == ("password",):
+            values.setdefault("password", raw)
+    return values
+
+
 def _resolve_external_component(
     *,
     raw: dict[str, Any],
@@ -533,6 +636,8 @@ def _resolve_external_component(
     """
     datasource = raw.get("datasource")
     mapped = read_datasource(datasource, project_env) if isinstance(datasource, dict) else {}
+    if not mapped and isinstance(raw.get("bindings"), list):
+        mapped = _read_v3_bindings(raw["bindings"], project_env)
 
     def value(semantic: str, legacy_key: str) -> str:
         return (mapped.get(semantic) or "").strip() or (project_env.get(legacy_key) or "").strip()

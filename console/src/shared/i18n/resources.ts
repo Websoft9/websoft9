@@ -851,7 +851,9 @@ const rawShellResources = {
                         title: 'Registry credentials',
                         description: 'This image must be pulled from {{registry}}. Enter the registry account and password before installation.',
                         username: 'Account',
+                        usernamePlaceholder: 'Enter registry username',
                         password: 'Password',
+                        passwordPlaceholder: 'Enter registry password',
                         required: 'Enter the registry account and password before continuing.',
                     },
                     showOtherServices: 'Show more services',
@@ -901,6 +903,7 @@ const rawShellResources = {
                     databaseConnection: {
                         test: 'Test connection',
                         testing: 'Testing...',
+                        tested: 'Test passed',
                         success: 'Database connection succeeded',
                         failed: 'Unable to connect to the specified database.',
                         testRequired: 'Test the database connection successfully before installing.',
@@ -909,6 +912,7 @@ const rawShellResources = {
                     databaseProfile: { label: 'Application database', builtIn: 'System built-in', custom: 'External database', connection: 'Database connection', showPassword: 'Show password', hidePassword: 'Hide password' },
                     databaseFields: { W9_DB_HOST_SET: 'Database host', W9_DB_PORT_SET: 'Database port', W9_DB_NAME_SET: 'Database name', W9_DB_USER_SET: 'Database user', W9_DB_PASSWORD_SET: 'Database password' },
                     databaseValidation: { required: '{{name}} is required', hostInvalid: 'Database host is invalid', portInvalid: 'Database port must be between 1 and 65535' },
+                    databaseOptions: { optionalName: 'Database name (optional)' },
                     portAllocating: 'Allocating port',
                     portCheck: { check: 'Check availability', checking: 'Checking…', available: 'Port available', occupied: 'Port {{port}} is in use, enter a different port', failed: 'Unable to check port availability right now', invalid: 'Enter a port between 1 and 65535.', duplicate: 'Port already used in this form', required: 'Enter a port' },
                     portRange: {
@@ -3802,7 +3806,9 @@ const rawShellResources = {
                         title: '镜像仓库凭据',
                         description: '该镜像需要从 {{registry}} 拉取，请填写仓库账号和密码后再安装。',
                         username: '账号',
+                        usernamePlaceholder: '请输入仓库账号',
                         password: '密码',
+                        passwordPlaceholder: '请输入仓库密码',
                         required: '请先填写镜像仓库账号和密码。',
                     },
                     showOtherServices: '展开更多服务',
@@ -3852,6 +3858,7 @@ const rawShellResources = {
                     databaseConnection: {
                         test: '测试连接',
                         testing: '测试中...',
+                        tested: '测试通过',
                         success: '数据库连接正常',
                         failed: '无法连接到指定数据库。',
                         testRequired: '请先测试数据库连接并确认成功。',
@@ -3860,6 +3867,7 @@ const rawShellResources = {
                     databaseProfile: { label: '应用数据库', builtIn: '系统内置', custom: '外接数据库', connection: '数据库连接信息', showPassword: '显示密码', hidePassword: '隐藏密码' },
                     databaseFields: { W9_DB_HOST_SET: '数据库主机', W9_DB_PORT_SET: '数据库端口', W9_DB_NAME_SET: '数据库名称', W9_DB_USER_SET: '数据库用户', W9_DB_PASSWORD_SET: '数据库密码' },
                     databaseValidation: { required: '{{name}}不能为空', hostInvalid: '数据库主机格式无效', portInvalid: '数据库端口必须在 1 到 65535 之间' },
+                    databaseOptions: { optionalName: '数据库名称（可选）' },
                     portAllocating: '端口分配中',
                     portCheck: { check: '检测端口', checking: '检测中…', available: '端口可用', occupied: '端口 {{port}} 已被占用，请重新输入', failed: '暂时无法检测端口', invalid: '请输入 1 到 65535 之间的端口号。', duplicate: '端口号已在表单中重复', required: '请输入端口' },
                     portRange: {

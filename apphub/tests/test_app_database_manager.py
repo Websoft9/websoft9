@@ -639,3 +639,45 @@ def test_resolver_treats_a_known_braced_placeholder_inside_a_value_as_unknown():
     resolver = EnvironmentResolver(project_env={"A": "${A}-suffix"}, compose_env={}, container_env={})
 
     assert resolver.resolve("${A}") is None
+
+
+def test_v3_external_database_reads_saved_selection_and_native_bindings(wiring):
+    variables = {
+        "name": "odoo",
+        "services": {
+            "odoo": {"scope": "public", "ports": [{"port": 8069}]},
+            "postgresql": {
+                "scope": "internal",
+                "providers": [
+                    {"type": "internal", "driver": "postgresql"},
+                    {"type": "external", "drivers": ["postgresql"]},
+                ],
+                "bindings": [
+                    {"name": "HOST", "value": "{host}"},
+                    {"name": "PORT", "value": "{port}"},
+                    {"name": "USER", "value": "{user}"},
+                    {"name": "PASSWORD", "value": "{password}"},
+                ],
+            },
+        },
+    }
+    manager = wiring({
+        "variables.json": json.dumps(variables),
+        "docker-compose.yml": "services:\n  odoo:\n    env_file: .env\n",
+        ".env": "HOST=db.example.test\nPORT=5433\nUSER=odoo\nPASSWORD=secret\n",
+        ".websoft9/compose-metadata.json": json.dumps({
+            "database_selections": {"postgresql": {"mode": "external", "driver": "postgresql"}},
+        }),
+    })
+
+    response = manager.get_databases("odoo-demo")
+
+    assert response.declaration == "v2"
+    assert response.external_active is True
+    assert len(response.components) == 1
+    component = response.components[0]
+    assert (component.id, component.driver, component.mode) == ("postgresql", "postgresql", "external")
+    assert (component.host, component.port, component.names) == ("db.example.test", 5433, [])
+    assert [(account.user, account.password, component.auth) for account in component.accounts] == [
+        ("odoo", "secret", "password"),
+    ]

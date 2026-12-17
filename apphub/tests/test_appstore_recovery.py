@@ -831,3 +831,37 @@ def test_prefetch_and_app_delta_retries_clean_stale_extractions(tmp_path, monkey
     monkeypatch.setattr(runtime_assets, "download_text", flaky_app_checksum)
     assert runtime_assets.main() == 0
     assert app_attempts["count"] == 2
+
+
+def test_v3_external_database_precheck_uses_the_declared_service_and_driver(tmp_path, monkeypatch):
+    from src.api.v1.routers import app as app_router
+    from src.schemas.appInstall import ExternalDatabaseConnectionTestRequest
+
+    app_dir = tmp_path / "apps" / "wordpress"
+    app_dir.mkdir(parents=True)
+    (app_dir / "variables.json").write_text(json.dumps({
+        "name": "wordpress",
+        "services": {
+            "mysql": {
+                "scope": "internal",
+                "providers": [
+                    {"type": "internal", "driver": "mysql"},
+                    {"type": "external", "drivers": ["mysql", "mariadb"]},
+                ],
+            },
+        },
+    }))
+    monkeypatch.setattr(app_router, "get_local_app_store_apps", lambda: [{"key": "wordpress"}])
+    monkeypatch.setattr(app_router, "resolve_local_app_store_root", lambda: tmp_path)
+    monkeypatch.setattr(
+        app_router, "validate_external_database_connection",
+        lambda database_type, *_: SimpleNamespace(database_type=database_type),
+    )
+    request = ExternalDatabaseConnectionTestRequest(
+        app_name="wordpress", app_origin="local", app_version="1.0",
+        service="mysql", driver="mariadb", database="wordpress",
+        host="database.example.test", port=3307, username="wp", password="secret",
+    )
+    assert app_router.test_external_database_install_connection(request) == {
+        "status": "success", "database_type": "mariadb",
+    }

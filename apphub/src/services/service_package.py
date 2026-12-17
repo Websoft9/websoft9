@@ -20,7 +20,11 @@ from src.core.exception import CustomException
 from src.core.logger import logger
 from src.schemas.appInstall import InstallPortGroup, appInstall
 from src.services.compose_format import format_compose_document, format_compose_text, load_compose_document
-from src.services.external_database import EXTERNAL_DATABASE_CONNECTION_SETTING_KEYS, EXTERNAL_DATABASE_PROFILE
+from src.services.external_database import (
+    EXTERNAL_DATABASE_CONNECTION_SETTING_KEYS,
+    EXTERNAL_DATABASE_PROFILE,
+    v3_external_database_allowed,
+)
 from src.services.install_profile import external_database_datasource_values, get_external_database_type
 from src.services.secret_rules import _sign_jwt, load_service_secret_rules
 
@@ -758,7 +762,8 @@ def _database_binding_url(template: object, values: dict) -> str:
 
 
 def _declared_environment(variables: dict, topology: dict, env: dict, inputs: dict,
-                          settings: dict, app_id: str, compose: dict, external_connection: dict) -> dict:
+                          settings: dict, app_id: str, compose: dict,
+                          external_connections: dict[str, dict]) -> dict:
     updates = {**topology["version_env"], **{key: settings[key] for key in inputs["parameters"] if key in settings}}
     for name, task in inputs["secrets"].items():
         declaration = task.get("declaration")
@@ -797,7 +802,8 @@ def _declared_environment(variables: dict, topology: dict, env: dict, inputs: di
         database = inputs["databases"].get(service_key)
         references = set(binding["references"])
         if database and database["type"] == "external":
-            values.update(external_connection, database=external_connection["name"])
+            connection = external_connections.get(service_key, {})
+            values.update(connection, database=connection.get("name", ""))
         elif database:
             local_env = dict(env)
             for key, raw in _inline_environment(compose["services"][service_key]).items():
@@ -835,13 +841,130 @@ def _declared_environment(variables: dict, topology: dict, env: dict, inputs: di
     return updates
 
 
+def _external_selection_field(selection: object, field: str, default: object = None) -> object:
+    if isinstance(selection, dict):
+        return selection.get(field, default)
+    return getattr(selection, field, default)
+
+
+def _external_selection_values(selection: object) -> tuple[str, dict[str, str]]:
+    driver = str(_external_selection_field(selection, "driver") or "").strip().lower()
+    host = str(_external_selection_field(selection, "host") or "").strip()
+    user = str(_external_selection_field(selection, "user") or "").strip()
+    password = str(_external_selection_field(selection, "password") or "")
+    database = _external_selection_field(selection, "database")
+    database_name = str(database).strip() if database is not None else ""
+    raw_port = _external_selection_field(selection, "port")
+    if not driver or not host or not user or not password:
+        raise ValueError("External database connection information is required")
+    if "://" in host or any(character.isspace() for character in host):
+        raise ValueError("External database host is invalid")
+    try:
+        port = int(raw_port)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("External database port is invalid") from exc
+    if not 1 <= port <= 65535:
+        raise ValueError("External database port is invalid")
+    return driver, {
+        "host": host,
+        "port": str(port),
+        "name": database_name,
+        "user": user,
+        "password": password,
+    }
+
+
+def _service_binding_references(declaration: dict, service_key: str) -> set[str]:
+    references: set[str] = set()
+    for binding in _service_objects(declaration, "bindings", service_key):
+        value = binding.get("value")
+        if isinstance(value, str):
+            references.update(match[1] for match in _BINDING_TOKEN.finditer(value)
+                              if match[1] and not match[0].startswith("$"))
+    return references
+
+
+def _prune_removed_service_resources(rendered: dict, removed_definitions: dict[str, dict]) -> None:
+    """Remove named volumes and networks used only by a pruned database service."""
+    if not removed_definitions:
+        return
+    def service_volumes(service: dict) -> set[str]:
+        names: set[str] = set()
+        for entry in service.get("volumes") or []:
+            if isinstance(entry, str):
+                source = entry.split(":", 1)[0].strip()
+                if source and not source.startswith((".", "/", "~", "$")):
+                    names.add(source)
+            elif isinstance(entry, dict) and entry.get("type", "volume") == "volume":
+                source = entry.get("source")
+                if isinstance(source, str) and source.strip():
+                    names.add(source.strip())
+        return names
+
+    def service_networks(service: dict) -> set[str]:
+        networks = service.get("networks")
+        if isinstance(networks, dict):
+            return set(networks)
+        if isinstance(networks, list):
+            return {item for item in networks if isinstance(item, str)}
+        return set()
+
+    removed_volumes: set[str] = set()
+    removed_networks: set[str] = set()
+    for service in removed_definitions.values():
+        removed_volumes.update(service_volumes(service))
+        removed_networks.update(service_networks(service))
+    remaining_services = rendered.get("services") or {}
+    used_volumes: set[str] = set()
+    used_networks: set[str] = set()
+    for service in remaining_services.values():
+        if isinstance(service, dict):
+            used_volumes.update(service_volumes(service))
+            used_networks.update(service_networks(service))
+    volumes = rendered.get("volumes")
+    if isinstance(volumes, dict):
+        for name in removed_volumes - used_volumes:
+            volumes.pop(name, None)
+        if not volumes:
+            rendered.pop("volumes", None)
+    networks = rendered.get("networks")
+    if isinstance(networks, dict):
+        for name in removed_networks - used_networks - {"default"}:
+            networks.pop(name, None)
+        if not networks:
+            rendered.pop("networks", None)
+
+
 def _prepare_declared_service(template: Path, variables: dict, compose: dict, request: appInstall,
                               app_id: str, runtime: dict | None) -> dict:
     if request.profile not in (None, EXTERNAL_DATABASE_PROFILE):
         raise ValueError("Installation profiles are not supported by the declared service runtime")
+    if request.profile == EXTERNAL_DATABASE_PROFILE and getattr(request, "external_databases", None):
+        raise ValueError("Choose either the external database profile or V3 external database selections")
     settings = dict(request.settings or {})
-    external_drivers, external_connection = {}, {}
-    if request.profile == EXTERNAL_DATABASE_PROFILE:
+    external_drivers: dict[str, str] = {}
+    external_connections: dict[str, dict] = {}
+    if getattr(request, "external_databases", None):
+        app_name = str(variables.get("name") or Path(template).name)
+        if not v3_external_database_allowed(app_name):
+            raise ValueError("External database installation is not enabled for this application")
+        for service_key, selection in request.external_databases.items():
+            declaration = variables.get("services", {}).get(service_key)
+            if not isinstance(declaration, dict):
+                raise ValueError(f"Unknown external database service {service_key}")
+            provider = next((item for item in _service_objects(declaration, "providers", service_key)
+                             if item.get("type") == "external"), None)
+            driver, connection = _external_selection_values(selection)
+            allowed_drivers = provider.get("drivers") if isinstance(provider, dict) else None
+            if not isinstance(allowed_drivers, list) or driver not in allowed_drivers:
+                raise ValueError(f"Unsupported external database driver for {service_key}")
+            if connection["name"] == "" and {"database", "url"} & _service_binding_references(declaration, service_key):
+                raise ValueError(f"External database name is required for {service_key}")
+            external_drivers[service_key] = driver
+            external_connections[service_key] = connection
+        settings = {key: value for key, value in settings.items()
+                    if key not in EXTERNAL_DATABASE_CONNECTION_SETTING_KEYS}
+    elif request.profile == EXTERNAL_DATABASE_PROFILE:
         driver = get_external_database_type(template)
         candidates = [key for key, declaration in variables["services"].items()
                       if any(provider.get("type") == "external" and driver in provider.get("drivers", [])
@@ -849,7 +972,7 @@ def _prepare_declared_service(template: Path, variables: dict, compose: dict, re
         if len(candidates) != 1:
             raise ValueError("The external database request must select a unique provider")
         external_drivers[candidates[0]] = driver
-        external_connection = external_database_datasource_values(settings)
+        external_connections[candidates[0]] = external_database_datasource_values(settings)
         settings = {key: value for key, value in settings.items() if key not in EXTERNAL_DATABASE_CONNECTION_SETTING_KEYS}
     topology, port_settings, env, inputs = _declared_service_plan(
         template, variables, compose, dist=request.edition.dist, version=request.edition.version,
@@ -929,8 +1052,9 @@ def _prepare_declared_service(template: Path, variables: dict, compose: dict, re
     if request.proxy_enabled and (not routes or used_domains != set(request.domain_names or [])):
         raise ValueError("Each proxy domain must belong to exactly one declared HTTP port")
     rendered = render_service_topology(compose, topology, published)
-    for service_key in removed:
-        rendered["services"].pop(service_key)
+    removed_definitions = {service_key: rendered["services"].pop(service_key)
+                           for service_key in list(removed)
+                           if service_key in rendered["services"]}
     for service in rendered["services"].values():
         dependencies = service.get("depends_on")
         if removed and dependencies:
@@ -940,7 +1064,9 @@ def _prepare_declared_service(template: Path, variables: dict, compose: dict, re
                 service["depends_on"] = remaining
             else:
                 service.pop("depends_on")
-    updates = _declared_environment(variables, topology, env, inputs, settings, app_id, compose, external_connection)
+    _prune_removed_service_resources(rendered, removed_definitions)
+    updates = _declared_environment(variables, topology, env, inputs, settings, app_id, compose,
+                                    external_connections)
     binding_names = set(updates)
     for service_key, declaration in variables["services"].items():
         if service_key in removed:
@@ -1192,6 +1318,52 @@ def _install_port_settings(variables: dict) -> dict[str, dict]:
     return settings
 
 
+def service_external_database_options(variables: dict) -> list[dict]:
+    """Expose V3 external database choices only for the enabled application allowlist."""
+    app_name = str(variables.get("name") or "").strip()
+    if not v3_external_database_allowed(app_name):
+        return []
+    services = variables.get("services")
+    if not isinstance(services, dict):
+        return []
+    try:
+        database_types = json.loads(Path(__file__).with_name("database-types.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        database_types = {}
+    options: list[dict] = []
+    for service_key, declaration in services.items():
+        if not isinstance(declaration, dict):
+            continue
+        providers = _service_objects(declaration, "providers", service_key)
+        external = next((item for item in providers if item.get("type") == "external"), None)
+        if external is None:
+            continue
+        raw_drivers = external.get("drivers")
+        drivers = []
+        if isinstance(raw_drivers, list):
+            for raw_driver in raw_drivers:
+                if not isinstance(raw_driver, str) or not raw_driver.strip():
+                    continue
+                driver = raw_driver.strip().lower()
+                port = database_types.get(driver, {}).get("port") if isinstance(database_types.get(driver), dict) else None
+                drivers.append({"driver": driver, **({"default_port": port} if type(port) is int else {})})
+        if not drivers:
+            continue
+        internal = next((item for item in providers if item.get("type") == "internal"), None)
+        option: dict = {
+            "service": service_key,
+            "internal_driver": internal.get("driver") if isinstance(internal, dict) else None,
+            "external_only": internal is None,
+            "drivers": drivers,
+            "database_required": bool({"database", "url"} & _service_binding_references(declaration, service_key)),
+        }
+        note = declaration.get("note")
+        if isinstance(note, str) and note.strip():
+            option["note"] = note.strip()
+        options.append(option)
+    return options
+
+
 def _service_install_entry(
     variables: dict, directory: Path, *, dist: str, version: str,
 ) -> tuple[dict | None, str | None]:
@@ -1217,6 +1389,9 @@ def _service_install_entry(
         }
         if topology.get("image_auth_registry"):
             entry["image_auth_registry"] = topology["image_auth_registry"]
+        database_options = service_external_database_options(variables)
+        if database_options:
+            entry["database_options"] = database_options
         return entry, None
     except (ValueError, KeyError, TypeError, OSError, StopIteration, yaml.YAMLError) as exc:
         message = str(exc)

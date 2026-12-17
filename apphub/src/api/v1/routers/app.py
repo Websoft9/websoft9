@@ -56,7 +56,10 @@ from src.services.compose_install import (
     prepare_compose_install_tracking,
     validate_compose_installation,
 )
-from src.services.external_database import filter_external_database_profiles
+from src.services.external_database import (
+    filter_external_database_profiles,
+    v3_external_database_service_allows,
+)
 from src.services.gitea_manager import GiteaManager
 from src.services.image_prewarm import ImagePrewarmService, prewarm_selection_key
 from src.services.install_profile import (
@@ -687,14 +690,32 @@ def test_external_database_install_connection(payload: ExternalDatabaseConnectio
         require_appstore_assets()
         library_path = ConfigManager("system.ini").get_value("docker_library", "path")
     app_directory = f"{library_path}/{payload.app_name}"
-    if not is_external_database_profile(app_directory, payload.profile):
-        raise CustomException(400, "Invalid Request", "The selected installation profile does not use an external database.")
+    if payload.service or payload.driver:
+        if not payload.service or not payload.driver:
+            raise CustomException(400, "Invalid Request", "The external database service and driver are required.")
+        try:
+            variables = json.loads(FilePath(app_directory, "variables.json").read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise CustomException(400, "Invalid Request", "The selected application package is not available.") from exc
+        if not v3_external_database_service_allows(variables, payload.service, payload.driver):
+            raise CustomException(
+                400, "Invalid Request", "The selected service does not support this external database driver."
+            )
+        database_type = payload.driver.strip().lower()
+        database_name = payload.database or payload.database_name
+    else:
+        if not payload.profile:
+            raise CustomException(400, "Invalid Request", "The selected installation profile does not use an external database.")
+        if not is_external_database_profile(app_directory, payload.profile):
+            raise CustomException(400, "Invalid Request", "The selected installation profile does not use an external database.")
+        database_type = get_external_database_type(app_directory)
+        database_name = payload.database_name
 
     actual_type = validate_external_database_connection(
-        get_external_database_type(app_directory),
+        database_type,
         payload.host,
         payload.port,
-        payload.database_name,
+        database_name,
         payload.username,
         payload.password,
     )

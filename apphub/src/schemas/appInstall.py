@@ -37,6 +37,15 @@ class RegistryAuth(BaseModel):
     password: str = Field(..., min_length=1, max_length=1024)
 
 
+class ExternalDatabaseConfig(BaseModel):
+    driver: str = Field(..., min_length=1, max_length=64)
+    host: str = Field(..., min_length=1, max_length=253)
+    port: int = Field(..., ge=1, le=65535)
+    database: Optional[str] = Field(None, max_length=128)
+    user: str = Field(..., min_length=1, max_length=128)
+    password: str = Field(..., min_length=1, max_length=1024)
+
+
 class appInstall(BaseModel):
     app_name: str = Field(..., description="The name of the app", examples=["wordpress", "mysql"])
     edition: Edition = Field(
@@ -65,6 +74,10 @@ class appInstall(BaseModel):
         None, description="The settings for the app", json_schema_extra={"example": {"W9_HTTP_PORT_SET": "9001"}}
     )
     profile: Optional[str] = Field(None, description="Optional locally published installation profile")
+    external_databases: Optional[dict[str, ExternalDatabaseConfig]] = Field(
+        None,
+        description="V3 external database selections keyed by database service key.",
+    )
     port_groups: list[InstallPortGroup] | None = None
     direct_host: str | None = Field(None, max_length=253)
     package_revision: str | None = Field(None, pattern=r"^[0-9a-f]{64}$")
@@ -98,6 +111,16 @@ class appInstall(BaseModel):
             raise CustomException(400, "Invalid Request", "Invalid installation profile.")
         return v
 
+    @field_validator('external_databases')
+    @classmethod
+    def validate_external_databases(cls, v):
+        if v is None:
+            return v
+        for service in v:
+            if not isinstance(service, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", service):
+                raise CustomException(400, "Invalid Request", "Invalid external database service.")
+        return v
+
     @field_validator('domain_names')
     @classmethod
     def validate_domain_names(cls, v: list[str], info: ValidationInfo) -> list[str]:
@@ -125,7 +148,10 @@ class ExternalDatabaseConnectionTestRequest(BaseModel):
     app_name: str = Field(..., min_length=1)
     app_origin: Literal["local"] | None = None
     app_version: str = Field(..., min_length=1)
-    profile: str = Field(..., min_length=1)
+    profile: Optional[str] = Field(None, min_length=1)
+    service: Optional[str] = Field(None, min_length=1)
+    driver: Optional[str] = Field(None, min_length=1)
+    database: Optional[str] = Field(None, min_length=1)
     host: str = Field(..., min_length=1)
     port: int = Field(..., ge=1, le=65535)
     database_name: Optional[str] = Field(None, min_length=1)

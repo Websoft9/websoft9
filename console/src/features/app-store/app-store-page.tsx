@@ -55,6 +55,7 @@ import {
     resolveAppStoreNotice,
     type AppStoreCatalogItem,
     type AppStoreApp,
+    type AppStoreDatabaseOption,
     type AppStoreServiceInstall,
 } from './app-store-model'
 import { checkPortAvailability, fetchPortSuggestions, isPortSettingKey, recommendPortForGroup, type PortCheckStatus, type PortProtocol, type PortSuggestion } from './app-store-ports'
@@ -233,6 +234,43 @@ type InstallFieldErrors = {
     customDomain?: string
     registryAuth?: string
     settings?: Record<string, string | undefined>
+    externalDatabases?: Record<string, string | undefined>
+}
+
+type ExternalDatabaseFormValue = {
+    driver: string
+    host: string
+    port: string
+    database: string
+    user: string
+    password: string
+}
+
+type ExternalDatabaseSelectionPayload = {
+    driver: string
+    host: string
+    port: number
+    database?: string
+    user: string
+    password: string
+}
+
+function defaultExternalDatabaseForm(option: AppStoreDatabaseOption): ExternalDatabaseFormValue {
+    const driver = option.internal_driver ?? option.drivers?.[0]?.driver ?? ''
+    const driverOption = option.drivers?.find((item) => item.driver === driver) ?? option.drivers?.[0]
+    return {
+        driver,
+        host: '',
+        port: driverOption?.default_port ? String(driverOption.default_port) : '',
+        database: '',
+        user: '',
+        password: '',
+    }
+}
+
+function externalDatabaseFormSignature(service: string, form: ExternalDatabaseFormValue) {
+    return [service, form.driver, form.host.trim(), form.port.trim(), form.database.trim(), form.user.trim(), form.password]
+        .join('\u0000')
 }
 
 type InstallError = Error & {
@@ -413,6 +451,7 @@ async function installApp(
     profile: string | null,
     portGroups: InstallPortGroup[] | null,
     registryAuth: { username: string; password: string } | null = null,
+    externalDatabases: Record<string, ExternalDatabaseSelectionPayload> | null = null,
 ) {
     const installPorts = getServiceInstallPorts(serviceInstall)
     const requestSettings = serviceInstall
@@ -444,6 +483,7 @@ async function installApp(
             settings: requestSettings,
             ...(serviceInstall?.declared ? { port_groups: portGroups, direct_host: window.location.hostname, package_revision: app.package_revision } : {}),
             ...(profile ? { profile } : {}),
+            ...(externalDatabases ? { external_databases: externalDatabases } : {}),
             ...(registryAuth ? { registry_auth: registryAuth } : {}),
         }),
     })
@@ -482,6 +522,30 @@ async function testExternalDatabaseConnection(app: AppStoreApp, version: string,
             ...(settings.W9_DB_NAME_SET ? { database_name: settings.W9_DB_NAME_SET } : {}),
             username: settings.W9_DB_USER_SET,
             password: settings.W9_DB_PASSWORD_SET,
+        }),
+    })
+}
+
+async function testV3ExternalDatabaseConnection(
+    app: AppStoreApp,
+    version: string,
+    service: string,
+    form: ExternalDatabaseFormValue,
+) {
+    const database = form.database.trim()
+    return requestJson<{ status: string; database_type: string }>('/api/apps/install/external-db/test-connection', {
+        method: 'POST',
+        body: JSON.stringify({
+            app_name: app.key,
+            ...(app.app_origin === 'local' ? { app_origin: 'local' } : {}),
+            app_version: version,
+            service,
+            driver: form.driver,
+            host: form.host.trim(),
+            port: Number(form.port.trim()),
+            ...(database ? { database } : {}),
+            username: form.user.trim(),
+            password: form.password,
         }),
     })
 }
@@ -984,6 +1048,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
         : null
     const [registryUsername, setRegistryUsername] = useState('')
     const [registryPassword, setRegistryPassword] = useState('')
+    const [isRegistryPasswordVisible, setIsRegistryPasswordVisible] = useState(false)
     const [installSettings, setInstallSettings] = useState<Record<string, string>>(() => appStoreSessionRef.current?.installSettings ?? {})
     const [portCheckStates, setPortCheckStates] = useState<Record<string, PortCheckStatus>>({})
     const portInputRefs = useRef<Record<string, HTMLInputElement | null>>({})
@@ -1009,6 +1074,10 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
     const [installFieldErrors, setInstallFieldErrors] = useState<InstallFieldErrors>({})
     const [installFeedback, setInstallFeedback] = useState<InstallFeedback | null>(null)
     const [testedDatabaseConnectionSignature, setTestedDatabaseConnectionSignature] = useState<string | null>(null)
+    const [externalDatabaseModes, setExternalDatabaseModes] = useState<Record<string, 'internal' | 'external'>>({})
+    const [externalDatabaseForms, setExternalDatabaseForms] = useState<Record<string, ExternalDatabaseFormValue>>({})
+    const [externalDatabaseTestingService, setExternalDatabaseTestingService] = useState<string | null>(null)
+    const [testedExternalDatabaseSignatures, setTestedExternalDatabaseSignatures] = useState<Record<string, string>>({})
     const [isSubmittingInstall, setIsSubmittingInstall] = useState(false)
     const [isSubmittingPrewarm, setIsSubmittingPrewarm] = useState(false)
     const [installConfirmOpen, setInstallConfirmOpen] = useState(false)
@@ -1248,6 +1317,159 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
         return [profile, ...settingKeys.map((key) => settings[key] ?? '')].join('\u0000')
     }
 
+    const databaseOptions = selectedServiceInstall?.database_options ?? []
+    const externalDatabaseModeOf = (option: AppStoreDatabaseOption) => (
+        externalDatabaseModes[option.service] ?? (option.external_only ? 'external' : 'internal')
+    )
+    const externalDatabaseFormOf = (option: AppStoreDatabaseOption) => (
+        externalDatabaseForms[option.service] ?? defaultExternalDatabaseForm(option)
+    )
+    const hasExternalDatabaseSelection = databaseOptions.some(option => externalDatabaseModeOf(option) === 'external')
+    const externalDatabaseFieldLabel = (option: AppStoreDatabaseOption, field: 'host' | 'port' | 'database' | 'user' | 'password') => {
+        if (field === 'database' && !option.database_required) return t('appStorePage.install.databaseOptions.optionalName')
+        const keys = {
+            host: 'W9_DB_HOST_SET',
+            port: 'W9_DB_PORT_SET',
+            database: 'W9_DB_NAME_SET',
+            user: 'W9_DB_USER_SET',
+            password: 'W9_DB_PASSWORD_SET',
+        } as const
+        return t(`appStorePage.install.databaseFields.${keys[field]}`)
+    }
+    const validateExternalDatabaseForm = (option: AppStoreDatabaseOption, form: ExternalDatabaseFormValue) => {
+        const errors: Record<string, string> = {}
+        const required = (field: 'host' | 'port' | 'database' | 'user' | 'password') => (
+            t('appStorePage.install.databaseValidation.required', { name: externalDatabaseFieldLabel(option, field) })
+        )
+        const host = form.host.trim()
+        if (!host) errors.host = required('host')
+        else if (host.includes('://') || /\s/.test(host)) errors.host = t('appStorePage.install.databaseValidation.hostInvalid')
+        const rawPort = form.port.trim()
+        if (!rawPort) errors.port = required('port')
+        else if (!/^\d{1,5}$/.test(rawPort) || Number(rawPort) < 1 || Number(rawPort) > 65535) {
+            errors.port = t('appStorePage.install.databaseValidation.portInvalid')
+        }
+        if (option.database_required && !form.database.trim()) errors.database = required('database')
+        if (!form.user.trim()) errors.user = required('user')
+        if (!form.password) errors.password = required('password')
+        return errors
+    }
+    const getV3ExternalDatabaseSelections = () => {
+        const selections: Record<string, ExternalDatabaseSelectionPayload> = {}
+        for (const option of databaseOptions) {
+            if (externalDatabaseModeOf(option) !== 'external') continue
+            const form = externalDatabaseFormOf(option)
+            const errors = validateExternalDatabaseForm(option, form)
+            if (Object.keys(errors).length > 0) {
+                setInstallFieldErrors({
+                    externalDatabases: Object.fromEntries(Object.entries(errors).map(([field, message]) => (
+                        [`${option.service}.${field}`, message]
+                    ))),
+                })
+                setInstallError(Object.values(errors)[0] ?? null)
+                return null
+            }
+            const signature = externalDatabaseFormSignature(option.service, form)
+            if (testedExternalDatabaseSignatures[option.service] !== signature) {
+                setInstallError(t('appStorePage.install.databaseConnection.testRequired'))
+                return null
+            }
+            const database = form.database.trim()
+            selections[option.service] = {
+                driver: form.driver,
+                host: form.host.trim(),
+                port: Number(form.port.trim()),
+                ...(database ? { database } : {}),
+                user: form.user.trim(),
+                password: form.password,
+            }
+        }
+        return selections
+    }
+    const updateExternalDatabaseMode = (service: string, mode: 'internal' | 'external') => {
+        setExternalDatabaseModes(currentValue => ({ ...currentValue, [service]: mode }))
+        setTestedExternalDatabaseSignatures(currentValue => {
+            if (!(service in currentValue)) return currentValue
+            const next = { ...currentValue }
+            delete next[service]
+            return next
+        })
+        setInstallError(null)
+        setInstallFeedback(null)
+        setInstallFieldErrors(currentValue => ({ ...currentValue, externalDatabases: undefined }))
+    }
+    const updateExternalDatabaseForm = (service: string, patch: Partial<ExternalDatabaseFormValue>) => {
+        setExternalDatabaseForms(currentValue => ({
+            ...currentValue,
+            [service]: { ...(currentValue[service] ?? defaultExternalDatabaseForm({ service })), ...patch },
+        }))
+        setTestedExternalDatabaseSignatures(currentValue => {
+            if (!(service in currentValue)) return currentValue
+            const next = { ...currentValue }
+            delete next[service]
+            return next
+        })
+        setInstallError(null)
+        setInstallFieldErrors(currentValue => ({ ...currentValue, externalDatabases: undefined }))
+    }
+    const handleTestExternalDatabase = async (option: AppStoreDatabaseOption) => {
+        if (!selectedApp) return
+        const form = externalDatabaseFormOf(option)
+        const errors = validateExternalDatabaseForm(option, form)
+        if (Object.keys(errors).length > 0) {
+            setInstallFieldErrors(currentValue => ({
+                ...currentValue,
+                externalDatabases: Object.fromEntries(Object.entries(errors).map(([field, message]) => (
+                    [`${option.service}.${field}`, message]
+                ))),
+            }))
+            setInstallError(Object.values(errors)[0] ?? null)
+            return
+        }
+        setExternalDatabaseTestingService(option.service)
+        setTestedExternalDatabaseSignatures(currentValue => {
+            if (!(option.service in currentValue)) return currentValue
+            const next = { ...currentValue }
+            delete next[option.service]
+            return next
+        })
+        setInstallError(null)
+        setInstallFeedback(null)
+        try {
+            await testV3ExternalDatabaseConnection(selectedApp, selectedVersion, option.service, form)
+            setTestedExternalDatabaseSignatures(currentValue => ({
+                ...currentValue,
+                [option.service]: externalDatabaseFormSignature(option.service, form),
+            }))
+            setInstallFeedback({ severity: 'success', message: t('appStorePage.install.databaseConnection.success') })
+        } catch (error) {
+            const message = error instanceof Error ? error.message : t('appStorePage.install.databaseConnection.failed')
+            setInstallToastRevision(currentValue => currentValue + 1)
+            setInstallError(
+                /Unable to connect to the specified database\.?/i.test(message)
+                    ? t('appStorePage.install.databaseConnection.failed')
+                    : /The connected database version is not supported/i.test(message)
+                        ? t('appStorePage.install.databaseConnection.versionUnsupported')
+                        : message,
+            )
+        } finally {
+            setExternalDatabaseTestingService(null)
+        }
+    }
+
+    useEffect(() => {
+        const modes: Record<string, 'internal' | 'external'> = {}
+        const forms: Record<string, ExternalDatabaseFormValue> = {}
+        for (const option of selectedServiceInstall?.database_options ?? []) {
+            modes[option.service] = option.external_only ? 'external' : 'internal'
+            forms[option.service] = defaultExternalDatabaseForm(option)
+        }
+        setExternalDatabaseModes(modes)
+        setExternalDatabaseForms(forms)
+        setTestedExternalDatabaseSignatures({})
+        setExternalDatabaseTestingService(null)
+    }, [selectedServiceInstall])
+
     const installedOfficialAppNames = useMemo(() => {
         const myApps = myAppsData ?? []
         return new Set(
@@ -1314,6 +1536,14 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
         },
     }
     const installDialogFieldSx = getSurfaceFieldSx(palette, { helperErrorColor: palette.danger })
+    const externalDatabaseFieldSx = {
+        ...installDialogFieldSx,
+        '& .MuiInputBase-input': {
+            ...appStoreControlTextSx,
+            color: palette.text,
+            WebkitTextFillColor: palette.text,
+        },
+    }
     const installDialogSelectMenuProps = {
         disablePortal: true,
         slotProps: {
@@ -2649,6 +2879,9 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
             return
         }
 
+        const v3ExternalDatabaseSelections = getV3ExternalDatabaseSelections()
+        if (!v3ExternalDatabaseSelections) return
+
         if (isExternalDatabaseProfile) {
             const databaseErrors = getExternalDatabaseValidationErrors(effectiveInstallSettings, displayedProfileInstallSettings.map(([key]) => key))
             if (Object.keys(databaseErrors).length > 0) {
@@ -2721,6 +2954,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
                 selectedInstallProfile ?? null,
                 installPortGroups,
                 requiresImageAuth ? { username: registryUsername.trim(), password: registryPassword } : null,
+                Object.keys(v3ExternalDatabaseSelections).length > 0 ? v3ExternalDatabaseSelections : null,
             )
             setSelectedApp(null)
             setIsInstallMode(false)
@@ -2746,11 +2980,11 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
                 message = t('appStorePage.install.feedback.packageUnsupported')
                 localized = true
             }
-            if (isExternalDatabaseProfile && /Unable to connect to the specified database\.?/i.test(message)) {
+            if ((isExternalDatabaseProfile || hasExternalDatabaseSelection) && /Unable to connect to the specified database\.?/i.test(message)) {
                 message = t('appStorePage.install.databaseConnection.failed')
                 localized = true
             }
-            if (isExternalDatabaseProfile && /The connected database version is not supported by this application version\.?/i.test(message)) {
+            if ((isExternalDatabaseProfile || hasExternalDatabaseSelection) && /The connected database version is not supported by this application version\.?/i.test(message)) {
                 message = t('appStorePage.install.databaseConnection.versionUnsupported')
                 localized = true
             }
@@ -4932,54 +5166,87 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
                                                         </Alert>
                                                     ) : null}
                                                     {requiresImageAuth ? (
-                                                        <Box sx={{ mt: 2, display: 'grid', gap: 1 }}>
-                                                            <Typography sx={{ fontSize: 14, fontWeight: 400, color: palette.subtleText }}>
+                                                        <Box
+                                                            component="fieldset"
+                                                            sx={{
+                                                                mt: 1.5,
+                                                                p: { xs: 1.25, md: 1.5 },
+                                                                border: `1px solid ${palette.border}`,
+                                                                borderRadius: '4px',
+                                                                backgroundColor: palette.panelSoft,
+                                                                minWidth: 0,
+                                                            }}
+                                                        >
+                                                            <Typography component="legend" sx={{ px: 0.75, fontSize: 14, fontWeight: 500, color: palette.text, backgroundColor: palette.panelSoft }}>
                                                                 {t('appStorePage.install.registryAuth.title')}
                                                             </Typography>
-                                                            <Typography sx={{ fontSize: 12.5, lineHeight: 1.55, color: palette.subtleText }}>
+                                                            <Typography sx={{ mb: 1.25, fontSize: 12.5, lineHeight: 1.55, color: palette.subtleText }}>
                                                                 {t('appStorePage.install.registryAuth.description', { registry: imageAuthRegistry || 'registry' })}
                                                             </Typography>
-                                                            <Box>
-                                                                <Typography sx={{ mb: 0.5, fontSize: 13, color: palette.subtleText }}>
-                                                                    {t('appStorePage.install.registryAuth.username')}
-                                                                </Typography>
-                                                                <TextField
-                                                                    fullWidth
-                                                                    autoComplete="off"
-                                                                    size="small"
-                                                                    value={registryUsername}
-                                                                    error={Boolean(installFieldErrors.registryAuth)}
-                                                                    onChange={(event) => {
-                                                                        setRegistryUsername(event.target.value)
-                                                                        if (installFieldErrors.registryAuth) {
-                                                                            setInstallFieldErrors((currentValue) => ({ ...currentValue, registryAuth: undefined }))
-                                                                        }
-                                                                    }}
-                                                                    sx={versionFieldSx}
-                                                                />
-                                                            </Box>
-                                                            <Box>
-                                                                <Typography sx={{ mb: 0.5, fontSize: 13, color: palette.subtleText }}>
-                                                                    {t('appStorePage.install.registryAuth.password')}
-                                                                </Typography>
-                                                                <TextField
-                                                                    fullWidth
-                                                                    autoComplete="new-password"
-                                                                    size="small"
-                                                                    type="password"
-                                                                    value={registryPassword}
-                                                                    error={Boolean(installFieldErrors.registryAuth)}
-                                                                    onChange={(event) => {
-                                                                        setRegistryPassword(event.target.value)
-                                                                        if (installFieldErrors.registryAuth) {
-                                                                            setInstallFieldErrors((currentValue) => ({ ...currentValue, registryAuth: undefined }))
-                                                                        }
-                                                                    }}
-                                                                    sx={versionFieldSx}
-                                                                />
+                                                            <Box sx={{
+                                                                display: 'grid',
+                                                                gap: 1.25,
+                                                                gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))' },
+                                                            }}>
+                                                                <Box sx={{ minWidth: 0 }}>
+                                                                    <Typography sx={{ mb: 0.5, fontSize: 14, fontWeight: 400, color: palette.subtleText }}>
+                                                                        {t('appStorePage.install.registryAuth.username')}
+                                                                    </Typography>
+                                                                    <TextField
+                                                                        fullWidth
+                                                                        autoComplete="off"
+                                                                        size="small"
+                                                                        placeholder={t('appStorePage.install.registryAuth.usernamePlaceholder')}
+                                                                        value={registryUsername}
+                                                                        error={Boolean(installFieldErrors.registryAuth)}
+                                                                        onChange={(event) => {
+                                                                            setRegistryUsername(event.target.value)
+                                                                            if (installFieldErrors.registryAuth) {
+                                                                                setInstallFieldErrors((currentValue) => ({ ...currentValue, registryAuth: undefined }))
+                                                                            }
+                                                                        }}
+                                                                        sx={externalDatabaseFieldSx}
+                                                                    />
+                                                                </Box>
+                                                                <Box sx={{ minWidth: 0 }}>
+                                                                    <Typography sx={{ mb: 0.5, fontSize: 14, fontWeight: 400, color: palette.subtleText }}>
+                                                                        {t('appStorePage.install.registryAuth.password')}
+                                                                    </Typography>
+                                                                    <TextField
+                                                                        fullWidth
+                                                                        autoComplete="new-password"
+                                                                        size="small"
+                                                                        type={isRegistryPasswordVisible ? 'text' : 'password'}
+                                                                        placeholder={t('appStorePage.install.registryAuth.passwordPlaceholder')}
+                                                                        value={registryPassword}
+                                                                        error={Boolean(installFieldErrors.registryAuth)}
+                                                                        onChange={(event) => {
+                                                                            setRegistryPassword(event.target.value)
+                                                                            if (installFieldErrors.registryAuth) {
+                                                                                setInstallFieldErrors((currentValue) => ({ ...currentValue, registryAuth: undefined }))
+                                                                            }
+                                                                        }}
+                                                                        slotProps={{
+                                                                            input: {
+                                                                                endAdornment: (
+                                                                                    <InputAdornment position="end">
+                                                                                        <IconButton
+                                                                                            aria-label={isRegistryPasswordVisible ? t('appStorePage.install.databaseProfile.hidePassword') : t('appStorePage.install.databaseProfile.showPassword')}
+                                                                                            edge="end"
+                                                                                            onClick={() => setIsRegistryPasswordVisible((currentValue) => !currentValue)}
+                                                                                        >
+                                                                                            <DatabasePasswordVisibilityIcon visible={isRegistryPasswordVisible} />
+                                                                                        </IconButton>
+                                                                                    </InputAdornment>
+                                                                                ),
+                                                                            },
+                                                                        }}
+                                                                        sx={externalDatabaseFieldSx}
+                                                                    />
+                                                                </Box>
                                                             </Box>
                                                             {installFieldErrors.registryAuth ? (
-                                                                <Typography role="alert" sx={{ fontSize: 12, color: palette.danger }}>
+                                                                <Typography role="alert" sx={{ mt: 1, fontSize: 12.5, lineHeight: 1.5, color: palette.danger }}>
                                                                     {installFieldErrors.registryAuth}
                                                                 </Typography>
                                                             ) : null}
@@ -4988,7 +5255,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
                                                 </Box>) : null}
 
                                                 {installStep === 0 ? (<>
-                                                    {Object.keys(selectedAppProfiles).length > 0 ? (
+                                                    {Object.keys(selectedAppProfiles).length > 0 && databaseOptions.length === 0 ? (
                                                         <Box sx={{ pt: 0.5 }}>
                                                             <Typography sx={{ mb: 0.5, fontSize: 14, fontWeight: 400, color: palette.subtleText }}>
                                                                 {t('appStorePage.install.databaseProfile.label')}
@@ -5185,6 +5452,169 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
                                                             ) : null}
                                                         </Box>
                                                     ) : null}
+                                                    {databaseOptions.length > 0 ? (
+                                                        <Box sx={{ pt: 0.5, display: 'grid', gap: 1.5 }}>
+                                                            {databaseOptions.map((option) => {
+                                                                const mode = externalDatabaseModeOf(option)
+                                                                const form = externalDatabaseFormOf(option)
+                                                                const isExternal = mode === 'external'
+                                                                const fieldError = (field: keyof ExternalDatabaseFormValue) => (
+                                                                    installFieldErrors.externalDatabases?.[`${option.service}.${field}`]
+                                                                )
+                                                                const updateField = (field: keyof ExternalDatabaseFormValue, value: string) => (
+                                                                    updateExternalDatabaseForm(option.service, { [field]: value })
+                                                                )
+                                                                const isTesting = externalDatabaseTestingService === option.service
+                                                                const isTested = testedExternalDatabaseSignatures[option.service] === externalDatabaseFormSignature(option.service, form)
+                                                                return (
+                                                                    <Box key={option.service}>
+                                                                        <Typography sx={{ mb: 0.5, fontSize: 14, fontWeight: 400, color: palette.subtleText }}>
+                                                                            {t('appStorePage.install.databaseProfile.label')}
+                                                                        </Typography>
+                                                                        <TextField
+                                                                            select
+                                                                            fullWidth
+                                                                            size="small"
+                                                                            value={mode}
+                                                                            onChange={(event) => updateExternalDatabaseMode(option.service, event.target.value as 'internal' | 'external')}
+                                                                            sx={{
+                                                                                ...externalDatabaseFieldSx,
+                                                                                '& .MuiSelect-select': { ...appStoreControlTextSx, color: palette.text },
+                                                                            }}
+                                                                            slotProps={{ select: { MenuProps: installDialogSelectMenuProps } }}
+                                                                        >
+                                                                            {!option.external_only ? (
+                                                                                <MenuItem value="internal">{t('appStorePage.install.databaseProfile.builtIn')}</MenuItem>
+                                                                            ) : null}
+                                                                            <MenuItem value="external">{t('appStorePage.install.databaseProfile.custom')}</MenuItem>
+                                                                        </TextField>
+
+                                                                        {isExternal && option.note ? (
+                                                                            <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 0.5, mt: 0.75, color: palette.warning, fontSize: 12, lineHeight: 1.5 }}>
+                                                                                <SvgIcon viewBox="0 0 24 24" sx={{ mt: '1px', flexShrink: 0, fontSize: 15, color: palette.warning }}>
+                                                                                    <path d="M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z" />
+                                                                                </SvgIcon>
+                                                                                <Box component="span" sx={{ overflowWrap: 'anywhere' }}>{option.note}</Box>
+                                                                            </Box>
+                                                                        ) : null}
+
+                                                                        {isExternal ? (
+                                                                            <Box
+                                                                                component="fieldset"
+                                                                                sx={{
+                                                                                    mt: 1.5,
+                                                                                    p: { xs: 1.25, md: 1.5 },
+                                                                                    border: `1px solid ${palette.border}`,
+                                                                                    borderRadius: '4px',
+                                                                                    backgroundColor: palette.panelSoft,
+                                                                                    minWidth: 0,
+                                                                                }}
+                                                                            >
+                                                                                <Typography component="legend" sx={{ px: 0.75, fontSize: 14, fontWeight: 500, color: palette.text, backgroundColor: palette.panelSoft }}>
+                                                                                    {t('appStorePage.install.databaseProfile.connection')}
+                                                                                </Typography>
+                                                                                <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: 'repeat(6, minmax(0, 1fr))' }, gap: 1.25 }}>
+                                                                                    <Box sx={{ gridColumn: { xs: 'span 1', md: 'span 3' }, minWidth: 0 }}>
+                                                                                        <Typography sx={{ mb: 0.5, fontSize: 14, fontWeight: 400, color: palette.subtleText }}>{externalDatabaseFieldLabel(option, 'host')}</Typography>
+                                                                                        <TextField
+                                                                                            fullWidth
+                                                                                            size="small"
+                                                                                            value={form.host}
+                                                                                            error={Boolean(fieldError('host'))}
+                                                                                            helperText={fieldError('host')}
+                                                                                            onChange={(event) => updateField('host', event.target.value)}
+                                                                                            sx={externalDatabaseFieldSx}
+                                                                                        />
+                                                                                    </Box>
+                                                                                    <Box sx={{ gridColumn: { xs: 'span 1', md: 'span 1' }, minWidth: 0 }}>
+                                                                                        <Typography sx={{ mb: 0.5, fontSize: 14, fontWeight: 400, color: palette.subtleText }}>{externalDatabaseFieldLabel(option, 'port')}</Typography>
+                                                                                        <TextField
+                                                                                            fullWidth
+                                                                                            size="small"
+                                                                                            value={form.port}
+                                                                                            error={Boolean(fieldError('port'))}
+                                                                                            helperText={fieldError('port')}
+                                                                                            onChange={(event) => updateField('port', event.target.value.replace(/\D/g, '').slice(0, 5))}
+                                                                                            slotProps={{ htmlInput: { inputMode: 'numeric', pattern: '[0-9]*' } }}
+                                                                                            sx={externalDatabaseFieldSx}
+                                                                                        />
+                                                                                    </Box>
+                                                                                    <Box sx={{ gridColumn: { xs: 'span 1', md: 'span 2' }, minWidth: 0 }}>
+                                                                                        <Typography sx={{ mb: 0.5, fontSize: 14, fontWeight: 400, color: palette.subtleText }}>{externalDatabaseFieldLabel(option, 'database')}</Typography>
+                                                                                        <TextField
+                                                                                            fullWidth
+                                                                                            size="small"
+                                                                                            value={form.database}
+                                                                                            error={Boolean(fieldError('database'))}
+                                                                                            helperText={fieldError('database')}
+                                                                                            onChange={(event) => updateField('database', event.target.value)}
+                                                                                            sx={externalDatabaseFieldSx}
+                                                                                        />
+                                                                                    </Box>
+                                                                                    <Box sx={{ gridColumn: { xs: 'span 1', md: 'span 3' }, minWidth: 0 }}>
+                                                                                        <Typography sx={{ mb: 0.5, fontSize: 14, fontWeight: 400, color: palette.subtleText }}>{externalDatabaseFieldLabel(option, 'user')}</Typography>
+                                                                                        <TextField
+                                                                                            fullWidth
+                                                                                            size="small"
+                                                                                            value={form.user}
+                                                                                            error={Boolean(fieldError('user'))}
+                                                                                            helperText={fieldError('user')}
+                                                                                            onChange={(event) => updateField('user', event.target.value)}
+                                                                                            sx={externalDatabaseFieldSx}
+                                                                                        />
+                                                                                    </Box>
+                                                                                    <Box sx={{ gridColumn: { xs: 'span 1', md: 'span 2' }, minWidth: 0 }}>
+                                                                                        <Typography sx={{ mb: 0.5, fontSize: 14, fontWeight: 400, color: palette.subtleText }}>{externalDatabaseFieldLabel(option, 'password')}</Typography>
+                                                                                        <TextField
+                                                                                            fullWidth
+                                                                                            size="small"
+                                                                                            type={isDatabasePasswordVisible ? 'text' : 'password'}
+                                                                                            value={form.password}
+                                                                                            error={Boolean(fieldError('password'))}
+                                                                                            helperText={fieldError('password')}
+                                                                                            onChange={(event) => updateField('password', event.target.value)}
+                                                                                            slotProps={{
+                                                                                                input: {
+                                                                                                    endAdornment: (
+                                                                                                        <InputAdornment position="end">
+                                                                                                            <IconButton
+                                                                                                                aria-label={isDatabasePasswordVisible ? t('appStorePage.install.databaseProfile.hidePassword') : t('appStorePage.install.databaseProfile.showPassword')}
+                                                                                                                edge="end"
+                                                                                                                onClick={() => setIsDatabasePasswordVisible((currentValue) => !currentValue)}
+                                                                                                            >
+                                                                                                                <DatabasePasswordVisibilityIcon visible={isDatabasePasswordVisible} />
+                                                                                                            </IconButton>
+                                                                                                        </InputAdornment>
+                                                                                                    ),
+                                                                                                },
+                                                                                            }}
+                                                                                            sx={externalDatabaseFieldSx}
+                                                                                        />
+                                                                                    </Box>
+                                                                                    <Box sx={{ gridColumn: { xs: 'span 1', md: 'span 1' }, display: 'flex', alignItems: 'flex-start', justifyContent: 'flex-end', pt: { xs: 0, md: '25px' } }}>
+                                                                                        <Button
+                                                                                            variant="outlined"
+                                                                                            size="small"
+                                                                                            color={isTested ? 'success' : 'primary'}
+                                                                                            disabled={isTesting}
+                                                                                            onClick={() => void handleTestExternalDatabase(option)}
+                                                                                            sx={{ width: { xs: '100%', md: 96 }, minWidth: 96, height: 40, borderRadius: '4px', textTransform: 'none' }}
+                                                                                        >
+                                                                                            {isTesting
+                                                                                                ? t('appStorePage.install.databaseConnection.testing')
+                                                                                                : isTested
+                                                                                                    ? t('appStorePage.install.databaseConnection.tested')
+                                                                                                    : t('appStorePage.install.databaseConnection.test')}
+                                                                                        </Button>
+                                                                                    </Box>
+                                                                                </Box>
+                                                                            </Box>
+                                                                        ) : null}
+                                                                    </Box>
+                                                                )
+                                                            })}
+                                                        </Box>
+                                                    ) : null}
                                                     {portRangeExhausted ? (
                                                         <Alert severity="warning" sx={{ fontSize: 13, gridColumn: '1 / -1' }}>
                                                             {t('appStorePage.install.portRange.exhaustedPrefix')}
@@ -5316,6 +5746,9 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
                                                     registryAuth: t('appStorePage.install.registryAuth.required'),
                                                 }))
                                                 setInstallError(t('appStorePage.install.registryAuth.required'))
+                                                return
+                                            }
+                                            if (!getV3ExternalDatabaseSelections()) {
                                                 return
                                             }
                                             if (isExternalDatabaseProfile) {

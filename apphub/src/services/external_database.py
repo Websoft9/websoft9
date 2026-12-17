@@ -27,6 +27,9 @@ EXTERNAL_DATABASE_PROFILE = "external-db"
 # to end may publish the profile. Adding a key here requires validating its
 # ``datasource`` mapping and bundled-service removal first.
 EXTERNAL_DATABASE_ALLOWED_APPS = frozenset({"wordpress", "odoo"})
+# V3 external database selection is enabled incrementally. Keep this list
+# separate from the legacy profile allowlist so each path can expand safely.
+V3_EXTERNAL_DATABASE_ALLOWED_APPS = frozenset({"wordpress", "odoo"})
 EXTERNAL_DATABASE_CONNECTION_SETTING_KEYS = (
     "W9_DB_HOST_SET",
     "W9_DB_PORT_SET",
@@ -72,6 +75,32 @@ def external_database_allowed(app_directory: str | Path | None) -> bool:
     if app_directory is None:
         return False
     return Path(app_directory).name.strip().lower() in EXTERNAL_DATABASE_ALLOWED_APPS
+
+
+def v3_external_database_allowed(app_name: str | None) -> bool:
+    """Whether this V3 application may expose ``providers.external`` at install time."""
+    if not isinstance(app_name, str):
+        return False
+    return app_name.strip().lower() in V3_EXTERNAL_DATABASE_ALLOWED_APPS
+
+
+def v3_external_database_service_allows(variables: dict[str, Any] | None, service_key: str | None, driver: str | None) -> bool:
+    """Whether a V3 package service declares support for this external driver."""
+    if not isinstance(variables, dict) or not v3_external_database_allowed(variables.get("name")):
+        return False
+    services = variables.get("services")
+    service = services.get(service_key) if isinstance(services, dict) and isinstance(service_key, str) else None
+    if not isinstance(service, dict):
+        return False
+    providers = service.get("providers")
+    if not isinstance(providers, list):
+        return False
+    external = next((item for item in providers if isinstance(item, dict) and item.get("type") == "external"), None)
+    drivers = external.get("drivers") if isinstance(external, dict) else None
+    if not isinstance(drivers, list) or not isinstance(driver, str):
+        return False
+    normalized = driver.strip().lower()
+    return normalized in {item.strip().lower() for item in drivers if isinstance(item, str) and item.strip()}
 
 
 def filter_external_database_profiles(apps: list[dict[str, Any]]) -> list[dict[str, Any]]:

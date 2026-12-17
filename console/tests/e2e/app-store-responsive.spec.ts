@@ -187,8 +187,12 @@ test('local WordPress keeps web access when switching to an external database', 
     await page.route('**/api/auth/status', (route) => route.fulfill({ json: authStatus }))
     const catalog = await page.request.get('/api/apps/local/available')
     expect(catalog.ok()).toBeTruthy()
-    const localApps = await catalog.json() as { key: string; service_install?: { ports?: unknown[] } }[]
-    test.skip(!localApps.some((app) => app.key === 'wordpress' && app.service_install?.ports), 'Requires the local WordPress services package')
+    const localApps = await catalog.json() as { key: string; service_install?: { ports?: unknown[]; database_options?: unknown[] } }[]
+    test.skip(
+        !localApps.some((app) => app.key === 'wordpress' && app.service_install?.ports)
+        || localApps.some((app) => app.key === 'wordpress' && (app.service_install?.database_options?.length ?? 0) > 0),
+        'Requires the legacy local WordPress services package',
+    )
     await page.route('**/api/apps/local/available', (route) => route.fulfill({ json: localApps }))
     await page.route('**/api/apps/available/*', (route) => route.fulfill({ json: [{ key: 'wordpress', trademark: 'WordPress', is_web_app: true }] }))
     await page.route('**/api/apps/install/external-db/test-connection', (route) => {
@@ -420,4 +424,105 @@ test('an open app detail follows a sidebar collapse, which never resizes the win
         }
         return Math.abs(snapshot.main.width - expanded!.main.width) < 5 ? snapshot.delta : -1
     }, { timeout: 15000 }).toBeLessThanOrEqual(1)
+})
+
+test('official WordPress submits a V3 external database selection', async ({ page }) => {
+    test.setTimeout(60_000)
+    await page.setViewportSize({ width: 1400, height: 900 })
+    await apiLogin(page)
+    const wordpress = {
+        key: 'wordpress', trademark: 'WordPress', is_web_app: true, settings: {},
+        distribution: [{ key: 'community', value: ['7.1'] }],
+        service_install: {
+            declared: true,
+            default_scheme: 'http',
+            ports: [
+                {
+                    service: 'wordpress', container_port: 80, protocol: 'tcp', scope: 'public', public: true,
+                    setting: 'W9_HTTP_PORT_SET', endpoints: [{ scheme: 'http', roles: ['web'] }],
+                },
+                {
+                    service: 'mysql', container_port: 3306, protocol: 'tcp', scope: 'internal', public: false,
+                    setting: 'W9_mysql_3306_tcp_PORT_SET', endpoints: [],
+                },
+            ],
+            database_options: [{
+                service: 'mysql', internal_driver: 'mysql', external_only: false,
+                drivers: [{ driver: 'mysql', default_port: 3306 }, { driver: 'mariadb', default_port: 3306 }],
+                database_required: true,
+                note: 'WordPress recommends MySQL 8.0+ or MariaDB 10.11+.',
+            }],
+        },
+    }
+    await page.route('**/api/apps/available/*', (route) => route.fulfill({ json: [wordpress] }))
+    await page.route('**/api/apps/local/available', (route) => route.fulfill({ json: [] }))
+    await page.route('**/media/json/app-store-manifest_*.json', (route) => route.fulfill({ json: { apps: [wordpress] } }))
+    await page.route('**/api/apps/images/prewarm/status?**', (route) => route.fulfill({ json: { status: 'ready' } }))
+    await page.route('**/api/settings/domain', (route) => route.fulfill({ json: { wildcard_domain: 'example.test' } }))
+    await page.route('**/api/ports/suggest', (route) => route.fulfill({
+        json: {
+            suggestions: (route.request().postDataJSON().ports as { key: string }[])
+                .map(({ key }) => ({ key, port: 9001 })),
+        },
+    }))
+    await page.route('**/api/ports/check?**', (route) => route.fulfill({
+        json: { results: [{ port: Number(new URL(route.request().url()).searchParams.get('ports')), available: true, reason: null }] },
+    }))
+    await page.route('**/api/domains/check', (route) => route.fulfill({
+        json: { results: (route.request().postDataJSON().domains as string[]).map((domain) => ({ domain, status: 'ok' })) },
+    }))
+    let testedPayload: Record<string, unknown> | null = null
+    await page.route('**/api/apps/install/external-db/test-connection', (route) => {
+        testedPayload = route.request().postDataJSON()
+        return route.fulfill({ json: { status: 'success', database_type: 'mysql' } })
+    })
+    await page.route('**/api/apps/install', (route) => route.fulfill({ json: { app_id: 'wordpress' } }))
+
+    await page.goto('/appstore')
+    await page.getByText('WordPress', { exact: true }).first().click()
+    const dialog = page.locator(OVERLAY).first()
+    await dialog.getByRole('button', { name: /^(Install|安装)$/ }).click()
+    const install = dialog.getByRole('button', { name: /^(Install|安装)$/ })
+    const modeSelect = dialog.getByRole('combobox').filter({ hasText: /System built-in|系统内置/ })
+    await expect(dialog.getByText('WordPress recommends MySQL 8.0+ or MariaDB 10.11+.')).toHaveCount(0)
+    await modeSelect.click()
+    await page.locator('[role="option"]').filter({ hasText: /External database|外接数据库/ }).click()
+    const connection = dialog.getByRole('group', { name: /Database connection info|数据库连接信息/ })
+    await expect(connection).toBeVisible()
+    await expect(dialog.getByText('WordPress recommends MySQL 8.0+ or MariaDB 10.11+.')).toBeVisible()
+    await expect(dialog.getByText(/^(Database type|数据库类型)$/)).toHaveCount(0)
+    const connectionInputs = connection.locator('input:not([type="hidden"]):not([aria-hidden="true"])')
+    await dialog.getByRole('button', { name: /^(Next|下一步)$/ }).click()
+    await expect(dialog.getByText(/Database host is required|数据库主机不能为空/)).toBeVisible()
+    await expect(connection).toBeVisible()
+    await connectionInputs.nth(0).fill('database.example.test')
+    await connectionInputs.nth(1).fill('3307')
+    await connectionInputs.nth(2).fill('wordpress')
+    await connectionInputs.nth(3).fill('wp_user')
+    await connectionInputs.nth(4).fill('secret-password')
+    await dialog.getByRole('button', { name: /^(Next|下一步)$/ }).click()
+    await expect(page.getByText(/Test the database connection successfully before installing|请先测试数据库连接并确认成功/)).toBeVisible()
+    await expect(connection).toBeVisible()
+    await dialog.getByRole('button', { name: /^(Test connection|测试连接)$/ }).click()
+    await expect.poll(() => testedPayload).toMatchObject({
+        app_name: 'wordpress', service: 'mysql', driver: 'mysql', host: 'database.example.test',
+        port: 3307, database: 'wordpress', username: 'wp_user', password: 'secret-password',
+    })
+    await expect(dialog.getByRole('button', { name: /^(Test passed|测试通过)$/ })).toBeVisible()
+
+    await dialog.getByRole('button', { name: /^(Next|下一步)$/ }).click()
+    await expect(dialog.getByText('80/TCP', { exact: true })).toBeVisible()
+    const submitted = page.waitForRequest((request) => new URL(request.url()).pathname === '/api/apps/install')
+    await install.click()
+    const payload = (await submitted).postDataJSON()
+    expect(payload).toMatchObject({
+        app_name: 'wordpress',
+        external_databases: {
+            mysql: {
+                driver: 'mysql', host: 'database.example.test', port: 3307,
+                database: 'wordpress', user: 'wp_user', password: 'secret-password',
+            },
+        },
+    })
+    expect(payload).not.toHaveProperty('profile')
 })

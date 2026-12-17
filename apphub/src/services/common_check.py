@@ -298,6 +298,15 @@ def install_validate(appInstall: appInstall, endpointId: int, library_path: str 
                     settings.get("W9_DB_NAME_SET"), settings.get("W9_DB_USER_SET", ""),
                     settings.get("W9_DB_PASSWORD_SET", ""),
                 )
+            for selection in (appInstall.external_databases or {}).values():
+                validate_external_database_connection(
+                    selection.driver,
+                    selection.host,
+                    selection.port,
+                    selection.database,
+                    selection.user,
+                    selection.password,
+                )
             check_appId(app_id, endpointId, giteaManager, portainerManager)
             if proxy_enabled:
                 check_domain_names(domain_names or [])

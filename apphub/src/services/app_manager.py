@@ -1537,6 +1537,7 @@ class AppManger:
         domain_names = appInstall.domain_names
         settings = appInstall.settings
         profile = appInstall.profile
+        external_database_selections = getattr(appInstall, "external_databases", None) or {}
 
         # Check the endpointId is exists.
         if endpointId is None:
@@ -1595,6 +1596,11 @@ class AppManger:
                 metadata = {"app_name": app_name, "dist": appInstall.edition.dist, "version": app_version}
                 if access := declared_runtime.get("service_access"):
                     metadata["service_access"] = access
+                if external_database_selections:
+                    metadata["database_selections"] = {
+                        service: {"mode": "external", "driver": selection.driver}
+                        for service, selection in external_database_selections.items()
+                    }
                 metadata_path = Path(app_tmp_dir_path, ".websoft9", "compose-metadata.json")
                 metadata_path.parent.mkdir(exist_ok=True)
                 metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
@@ -1629,6 +1635,21 @@ class AppManger:
             if settings and service_compose is None:
                 for key, value in settings.items():
                     envHelper.set_value(key, value)
+
+            if service_compose is not None and external_database_selections:
+                for service, selection in external_database_selections.items():
+                    add_installing_logs(
+                        app_uuid, "Initializing installation",
+                        f"Validating external {selection.driver} database connection for {service}",
+                    )
+                    validate_external_database_connection(
+                        selection.driver,
+                        selection.host,
+                        selection.port,
+                        selection.database,
+                        selection.user,
+                        selection.password,
+                    )
 
             if uses_external_database:
                 if not external_database_type:

@@ -129,6 +129,20 @@ type AppStoreAccessPort = {
     port_setting?: string
 }
 
+export type AppStoreDatabaseDriver = {
+    driver: string
+    default_port?: number
+}
+
+export type AppStoreDatabaseOption = {
+    service: string
+    internal_driver?: string | null
+    external_only?: boolean
+    drivers?: AppStoreDatabaseDriver[]
+    database_required?: boolean
+    note?: string
+}
+
 export type AppStoreServiceInstall = {
     declared?: boolean
     default_scheme?: 'http' | 'https'
@@ -136,6 +150,7 @@ export type AppStoreServiceInstall = {
     image_auth_registry?: string
     ports?: (AppStoreAccessPort & { scope: NonNullable<AppStoreAccessPort['scope']>; setting: string; public: boolean; requireDomain?: boolean; requireHttps?: boolean })[]
     inventory?: (Omit<AppStoreAccessPort, 'container_port'> & { container_port: number | string | null })[]
+    database_options?: AppStoreDatabaseOption[]
 }
 
 export type AppStoreInstallPort = AppStoreAccessPort & { id: string; public: boolean; requireDomain?: boolean; requireHttps?: boolean }
