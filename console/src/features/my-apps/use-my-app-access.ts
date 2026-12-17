@@ -86,7 +86,10 @@ export type MyAppAccessOverview = {
         can_set_primary_domain?: boolean
         mapped_port?: number | null
         configured_port?: number | null
+        external_address?: string | null
         internal_address?: string | null
+        database_like?: boolean
+        schemes?: string[]
         roles: string[]
         entries: Array<{ role: string; url: string; direct_url?: string | null }>
         bindings: MyAppProxyHost[]

@@ -81,7 +81,10 @@ class AppServiceAccessGroup(BaseModel):
     can_set_primary_domain: bool = False
     mapped_port: int | None = None
     configured_port: int | None = None
+    external_address: str | None = None
     internal_address: str | None = None
+    database_like: bool = False
+    schemes: list[str] = Field(default_factory=list)
     roles: list[AccessRole]
     entries: list[AppServiceAccessEntry]
     bindings: list[ProxyHost]

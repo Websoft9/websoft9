@@ -72,6 +72,26 @@
     width: 48px;
 }
 
+.myapps-access-table.is-result .myapps-access-col-service {
+    width: 150px;
+}
+
+.myapps-access-table.is-result .myapps-access-col-entry {
+    width: 90px;
+}
+
+.myapps-access-table.is-result .myapps-access-col-network {
+    width: 14%;
+}
+
+.myapps-access-table.is-result .myapps-access-col-credentials {
+    width: 88px;
+}
+
+.myapps-access-table.is-result .myapps-access-col-more {
+    width: 42px;
+}
+
 .myapps-access-credential-note {
     display: flex;
     align-items: flex-start;
@@ -247,6 +267,18 @@
 
 .myapps-access-table .myapps-access-address-link {
     font: 13px ui-monospace, Menlo, Consolas, monospace;
+}
+
+.myapps-access-proto {
+    display: inline-block;
+    margin-right: 6px;
+    padding: 1px 6px;
+    border: 1px solid var(--myapps-detail-border-strong);
+    border-radius: 3px;
+    background: var(--myapps-detail-surface-soft);
+    color: var(--myapps-detail-muted);
+    font: 11px/1.5 ui-monospace, Menlo, Consolas, monospace;
+    vertical-align: 1px;
 }
 
 :is(.myapps-access-table, .myapps-access-entry-menu) {

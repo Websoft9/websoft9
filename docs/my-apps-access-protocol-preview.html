@@ -1,0 +1,723 @@
+<!doctype html>
+<html lang="zh-CN">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>我的应用 · 访问与凭据 · 多协议展示预览</title>
+    <style>
+        :root {
+            --bg: #f4f6f9;
+            --surface: #ffffff;
+            --surface-soft: #f8fafc;
+            --border: #e5e9f0;
+            --border-strong: #d5dbe5;
+            --text: #263238;
+            --text-strong: #111827;
+            --muted: #7b8794;
+            --subtle: #9aa5b1;
+            --accent: #2563eb;
+            --accent-soft: #eff6ff;
+            --ok: #15803d;
+            --ok-soft: #ecfdf5;
+            --warn: #b45309;
+            --warn-soft: #fffbeb;
+        }
+
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            margin: 0;
+            background: var(--bg);
+            color: var(--text);
+            font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+            font-size: 14px;
+            line-height: 1.55;
+        }
+
+        .page {
+            max-width: 1180px;
+            margin: 0 auto;
+            padding: 28px 24px 48px;
+        }
+
+        .page-head {
+            margin-bottom: 20px;
+        }
+
+        .page-head h1 {
+            margin: 0 0 6px;
+            font-size: 22px;
+            color: var(--text-strong);
+        }
+
+        .page-head p {
+            margin: 0;
+            color: var(--muted);
+            max-width: 880px;
+        }
+
+        .legend {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px;
+            margin-top: 14px;
+        }
+
+        .legend span {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 4px 10px;
+            border: 1px solid var(--border);
+            background: var(--surface);
+            color: var(--muted);
+            font-size: 12px;
+        }
+
+        .legend i {
+            display: inline-block;
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            background: var(--accent);
+        }
+
+        .legend .green {
+            background: #16a34a;
+        }
+
+        .legend .amber {
+            background: #d97706;
+        }
+
+        .preview-card {
+            background: var(--surface);
+            border: 1px solid var(--border);
+            margin-bottom: 22px;
+            box-shadow: 0 1px 3px rgba(15, 23, 42, .04);
+        }
+
+        .card-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 16px;
+            padding: 16px 18px;
+            border-bottom: 1px solid var(--border);
+            background: var(--surface-soft);
+        }
+
+        .card-head h2 {
+            margin: 0;
+            font-size: 16px;
+            color: var(--text-strong);
+        }
+
+        .card-head h2 small {
+            margin-left: 8px;
+            font-size: 12px;
+            font-weight: 400;
+            color: var(--muted);
+        }
+
+        .state {
+            font-size: 12px;
+            color: var(--ok);
+            font-weight: 600;
+            white-space: nowrap;
+        }
+
+        .section-label {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: 14px 18px 10px;
+            font-size: 14px;
+            font-weight: 600;
+            color: var(--text-strong);
+        }
+
+        .section-label::before {
+            content: "";
+            display: inline-block;
+            width: 4px;
+            height: 16px;
+            border-radius: 2px;
+            background: #3b82f6;
+        }
+
+        .table-wrap {
+            margin: 0 18px 16px;
+            border: 1px solid var(--border);
+            overflow-x: auto;
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            table-layout: fixed;
+        }
+
+        th {
+            padding: 9px 14px;
+            text-align: left;
+            color: var(--subtle);
+            font-size: 12px;
+            font-weight: 400;
+            white-space: nowrap;
+        }
+
+        td {
+            padding: 11px 14px;
+            border-top: 1px solid var(--border);
+            vertical-align: middle;
+            color: var(--muted);
+            font-size: 13px;
+        }
+
+        tbody tr:hover {
+            background: var(--surface-soft);
+        }
+
+        .service-cell {
+            color: var(--text-strong);
+            vertical-align: middle;
+            border-right: 1px solid var(--border);
+        }
+
+        .service-cell .sub {
+            margin-top: 2px;
+            font-size: 12px;
+            color: var(--muted);
+        }
+
+        .entry {
+            color: var(--subtle);
+        }
+
+        .entry.strong {
+            color: var(--text-strong);
+            font-weight: 600;
+        }
+
+        .mono {
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            font-size: 13px;
+            color: var(--text);
+            overflow-wrap: anywhere;
+        }
+
+        .url {
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            font-size: 13px;
+            color: var(--accent);
+            text-decoration: none;
+        }
+
+        .url:hover {
+            text-decoration: underline;
+        }
+
+        .proto {
+            display: inline-block;
+            margin-right: 6px;
+            padding: 1px 6px;
+            border: 1px solid #cbd5e1;
+            border-radius: 3px;
+            background: #f1f5f9;
+            color: #475569;
+            font-family: ui-monospace, Menlo, Consolas, monospace;
+            font-size: 11px;
+            line-height: 1.5;
+            vertical-align: 1px;
+        }
+
+        .proto.web {
+            border-color: #bfdbfe;
+            background: #eff6ff;
+            color: #1d4ed8;
+        }
+
+        .proto.db {
+            border-color: #a7f3d0;
+            background: #ecfdf5;
+            color: #047857;
+        }
+
+        .more {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 24px;
+            height: 24px;
+            border: 0;
+            border-radius: 4px;
+            background: transparent;
+            color: transparent;
+            font-size: 0;
+            line-height: 1;
+            cursor: default;
+        }
+
+        .more::after {
+            content: "";
+            width: 3px;
+            height: 15px;
+            background: radial-gradient(circle, var(--muted) 1.2px, transparent 1.5px) center / 3px 5px repeat-y;
+        }
+
+        .more:hover {
+            background: var(--surface-soft);
+        }
+
+        .note {
+            margin: 0 18px 16px;
+            padding: 10px 12px;
+            border: 1px solid var(--border);
+            background: var(--surface-soft);
+            color: var(--muted);
+            font-size: 12px;
+        }
+
+        .note strong {
+            color: var(--text);
+        }
+
+        .variants {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 12px;
+            margin: 0 18px 16px;
+        }
+
+        .variant {
+            border: 1px solid var(--border);
+            background: var(--surface-soft);
+            padding: 11px 12px;
+        }
+
+        .variant-title {
+            margin-bottom: 6px;
+            color: var(--text-strong);
+            font-size: 12px;
+            font-weight: 600;
+        }
+
+        .variant code {
+            font-family: ui-monospace, Menlo, Consolas, monospace;
+            font-size: 12px;
+            color: var(--text);
+        }
+
+        .menu-demo {
+            display: flex;
+            align-items: flex-start;
+            gap: 18px;
+            margin: 0 18px 16px;
+            padding: 12px;
+            border: 1px dashed var(--border-strong);
+            background: #fbfcfe;
+        }
+
+        .menu-box {
+            min-width: 178px;
+            border: 1px solid var(--border-strong);
+            background: var(--surface);
+            box-shadow: 0 4px 12px rgba(15, 23, 42, .08);
+            padding: 4px 0;
+        }
+
+        .menu-box div {
+            padding: 7px 14px;
+            color: var(--text);
+            font-size: 12px;
+            white-space: nowrap;
+        }
+
+        .menu-box div+div {
+            border-top: 1px solid var(--border);
+        }
+
+        .menu-desc {
+            min-width: 0;
+            color: var(--muted);
+            font-size: 12px;
+        }
+
+        .menu-desc code {
+            display: inline-block;
+            margin-top: 4px;
+            padding: 2px 6px;
+            background: #f1f5f9;
+            color: var(--text);
+            font-family: ui-monospace, Menlo, Consolas, monospace;
+            font-size: 12px;
+        }
+
+        .matrix {
+            margin: 0 18px 16px;
+        }
+
+        .matrix td,
+        .matrix th {
+            padding: 9px 12px;
+        }
+
+        .matrix td:first-child {
+            width: 145px;
+            color: var(--text-strong);
+            font-weight: 600;
+        }
+
+        .matrix td:nth-child(2) {
+            width: 250px;
+        }
+
+        .tag-row {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+        }
+
+        .app-list {
+            color: var(--muted);
+            font-size: 12px;
+        }
+
+        @media (max-width: 720px) {
+            .variants {
+                grid-template-columns: 1fr;
+            }
+
+            .menu-demo {
+                flex-direction: column;
+            }
+
+            .page {
+                padding: 18px 12px 36px;
+            }
+        }
+    </style>
+</head>
+
+<body>
+    <div class="page">
+        <div class="page-head">
+            <h1>我的应用 · 访问与凭据 · 多协议展示预览</h1>
+            <p>
+                Web 入口继续使用可点击 URL；SSH、数据库、消息队列等网络服务统一显示标准角色入口。
+                开放公网端口时地址只显示公网地址，内网地址收进“更多”菜单；数据库/AMQP 等使用标准连接 URI 前缀。
+            </p>
+            <div class="legend">
+                <span><i></i>Web 入口：URL 可点击</span>
+                <span><i class="green"></i>网络服务：协议 + host:port</span>
+                <span><i class="amber"></i>标准入口：开公网只显示公网，内网放更多菜单</span>
+            </div>
+        </div>
+
+        <!-- Gitea: Web + SSH -->
+        <section class="preview-card">
+            <div class="card-head">
+                <h2>Gitea <small>git-hosting · 多入口应用（Web + SSH）</small></h2>
+                <div class="state">Active : running(1)</div>
+            </div>
+            <div class="section-label">访问与凭据</div>
+            <div class="table-wrap">
+                <table>
+                    <colgroup>
+                        <col style="width: 160px">
+                        <col style="width: 110px">
+                        <col>
+                        <col style="width: 58px">
+                    </colgroup>
+                    <thead>
+                        <tr>
+                            <th>服务</th>
+                            <th>访问入口</th>
+                            <th>访问地址</th>
+                            <th></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td class="service-cell" rowspan="4">gitea<div class="sub">git-hosting</div>
+                            </td>
+                            <td class="entry">web</td>
+                            <td><a class="url" href="#">http://gitea-web-access.create.websoft9.cn/</a></td>
+                            <td><span class="more">⋮</span></td>
+                        </tr>
+                        <tr>
+                            <td class="entry">admin</td>
+                            <td><a class="url" href="#">http://gitea-web-access.create.websoft9.cn/-/admin</a></td>
+                            <td><span class="more">⋮</span></td>
+                        </tr>
+                        <tr>
+                            <td class="entry">api</td>
+                            <td><a class="url" href="#">http://gitea-web-access.create.websoft9.cn/api/v1</a></td>
+                            <td><span class="more">⋮</span></td>
+                        </tr>
+                        <tr>
+                            <td class="entry strong">ssh</td>
+                            <td><span class="mono">47.120.56.232:9001</span></td>
+                            <td><span class="more">⋮</span></td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+            <div class="menu-demo">
+                <div class="menu-box">
+                    <div>复制地址</div>
+                    <div>复制内网地址</div>
+                    <div>复制 SSH 命令</div>
+                </div>
+                <div class="menu-desc">
+                    <strong>SSH 行的更多菜单：</strong>
+                    公网端口开放时，地址列显示宿主机公网地址 <code>47.120.56.232:9001</code>；
+                    内网地址不单独占行，放在更多菜单中复制 <code>gitea-3a8k4:22</code>。
+                    需要命令时可提供 <code>ssh -p 9001 git@47.120.56.232</code>。
+                    <br>未开放端口时，SSH 行恢复为 <code>gitea-3a8k4:22</code>，网络列显示 <code>websoft9</code>。
+                </div>
+            </div>
+        </section>
+
+        <!-- PostgreSQL: database-like -->
+        <section class="preview-card">
+            <div class="card-head">
+                <h2>PostgreSQL <small>relational-database · 类数据库单入口</small></h2>
+                <div class="state">Active : running(1)</div>
+            </div>
+            <div class="section-label">访问与凭据</div>
+            <div class="table-wrap">
+                <table>
+                    <colgroup>
+                        <col style="width: 170px">
+                        <col style="width: 100px">
+                        <col>
+                        <col style="width: 130px">
+                        <col style="width: 82px">
+                        <col style="width: 48px">
+                    </colgroup>
+                    <thead>
+                        <tr>
+                            <th>服务</th>
+                            <th>访问入口</th>
+                            <th>访问地址</th>
+                            <th>凭据</th>
+                            <th></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td class="service-cell">postgres<div class="sub">relational-database</div>
+                            </td>
+                            <td class="entry strong">db</td>
+                            <td><span class="mono">postgresql://47.120.56.232:9002</span></td>
+                            <td>查看</td>
+                            <td><span class="more">⋮</span></td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+            <div class="menu-demo">
+                <div class="menu-box">
+                    <div>复制地址</div>
+                    <div>复制内网地址</div>
+                </div>
+                <div class="menu-desc">
+                    <strong>数据库规则：</strong>访问入口按标准角色显示 <code>db</code>，地址使用
+                    <code>postgresql://host:port</code>。开放公网端口时只显示公网地址，内网地址收进更多菜单
+                    <code>postgresql://postgresql-4h6dl:5432</code>；未开放端口时直接显示内网地址和网络 <code>websoft9</code>。
+                </div>
+            </div>
+        </section>
+
+        <!-- ActiveMQ: web + multiple MQ protocols -->
+        <section class="preview-card">
+            <div class="card-head">
+                <h2>ActiveMQ <small>message-broker · Web 管理 + 多协议 MQ</small></h2>
+                <div class="state">Active : running(1)</div>
+            </div>
+            <div class="section-label">访问与凭据</div>
+            <div class="table-wrap">
+                <table>
+                    <colgroup>
+                        <col style="width: 170px">
+                        <col style="width: 110px">
+                        <col>
+                        <col style="width: 58px">
+                    </colgroup>
+                    <thead>
+                        <tr>
+                            <th>服务</th>
+                            <th>访问入口</th>
+                            <th>访问地址</th>
+                            <th></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td class="service-cell" rowspan="4">activemq<div class="sub">message-broker</div>
+                            </td>
+                            <td class="entry">admin</td>
+                            <td><a class="url" href="#">http://activemq-web-access.create.websoft9.cn/admin/</a></td>
+                            <td><span class="more">⋮</span></td>
+                        </tr>
+                        <tr>
+                            <td class="entry strong">mq</td>
+                            <td><span class="mono">amqp://47.120.56.232:9002</span></td>
+                            <td><span class="more">⋮</span></td>
+                        </tr>
+                        <tr>
+                            <td class="entry strong">mq</td>
+                            <td><span class="proto db">OpenWire</span><span class="mono">47.120.56.232:61616</span></td>
+                            <td><span class="more">⋮</span></td>
+                        </tr>
+                        <tr>
+                            <td class="entry strong">mq</td>
+                            <td><span class="mono">stomp://47.120.56.232:61613</span></td>
+                            <td><span class="more">⋮</span></td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+            <div class="note">
+                <strong>同一角色多个协议：</strong>有标准 URI 的协议显示 <code>amqp://host:port</code>、<code>stomp://host:port</code>；
+                没有统一 URI 前缀的协议（如 OpenWire）保留协议标签 + <code>host:port</code>。
+                开放公网端口时只显示公网地址，内网地址在更多菜单；关闭后显示内网地址和 <code>websoft9</code>。
+            </div>
+        </section>
+
+        <!-- Data service protocols / single-entry HTTP data services -->
+        <section class="preview-card">
+            <div class="card-head">
+                <h2>数据服务协议样例 <small>单入口数据服务与特殊协议</small></h2>
+                <div class="state">Active : running(1)</div>
+            </div>
+            <div class="section-label">访问与凭据</div>
+            <div class="table-wrap">
+                <table class="matrix">
+                    <colgroup>
+                        <col style="width: 145px">
+                        <col style="width: 260px">
+                        <col>
+                        <col style="width: 60px">
+                    </colgroup>
+                    <thead>
+                        <tr>
+                            <th>服务</th>
+                            <th>访问方式</th>
+                            <th>地址展示</th>
+                            <th></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td>ClickHouse</td>
+                            <td><span class="proto web">HTTP</span> 单入口分析库</td>
+                            <td><span class="mono">47.120.56.232:8123</span> <span class="app-list">/ 内网
+                                    clickhouse-demo:8123</span></td>
+                            <td><span class="more">⋮</span></td>
+                        </tr>
+                        <tr>
+                            <td>Elasticsearch</td>
+                            <td><span class="proto web">HTTPS</span> 单入口搜索库</td>
+                            <td><span class="mono">47.120.56.232:9200</span> <span class="app-list">/ 内网
+                                    elasticsearch-demo:9200</span></td>
+                            <td><span class="more">⋮</span></td>
+                        </tr>
+                        <tr>
+                            <td>Neo4j</td>
+                            <td><span class="proto db">Bolt</span> 数据库入口</td>
+                            <td><span class="mono">47.120.56.232:7687</span> <span class="app-list">/ 内网
+                                    neo4j-demo:7687</span></td>
+                            <td><span class="more">⋮</span></td>
+                        </tr>
+                        <tr>
+                            <td>Qdrant</td>
+                            <td><span class="proto db">gRPC</span> 数据 API</td>
+                            <td><span class="mono">47.120.56.232:6334</span> <span class="app-list">/ 内网
+                                    qdrant-demo:6334</span></td>
+                            <td><span class="more">⋮</span></td>
+                        </tr>
+                        <tr>
+                            <td>Kafka</td>
+                            <td><span class="proto db">Kafka</span> 单入口事件流</td>
+                            <td><span class="mono">47.120.56.232:9092</span> <span class="app-list">/ 内网
+                                    kafka-demo:9092</span></td>
+                            <td><span class="more">⋮</span></td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+            <div class="note">
+                <strong>说明：</strong>ClickHouse / Elasticsearch 这类单入口数据服务虽然底层协议是 HTTP/HTTPS，
+                可直接按 Web URL 展示；如果按单入口数据服务处理，则显示标准角色入口和 <code>host:port</code>，内网地址放更多菜单。
+            </div>
+        </section>
+
+        <!-- Protocol matrix -->
+        <section class="preview-card">
+            <div class="card-head">
+                <h2>应用商店协议覆盖 <small>已核实当前 146 个应用</small></h2>
+            </div>
+            <div class="matrix">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>类别</th>
+                            <th>协议 / scheme</th>
+                            <th>示例应用</th>
+                            <th>展示方式</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td>Web</td>
+                            <td><span class="tag-row"><span class="proto web">HTTP</span><span
+                                        class="proto web">HTTPS</span><span class="proto web">WS</span><span
+                                        class="proto web">WSS</span></span></td>
+                            <td class="app-list">Graylog、Gitea、WordPress、Inngest、OpenClaw</td>
+                            <td>角色（web/admin/api/dashboard 等）+ 可点击 URL</td>
+                        </tr>
+                        <tr>
+                            <td>远程登录</td>
+                            <td><span class="tag-row"><span class="proto">SSH</span></span></td>
+                            <td class="app-list">Gitea、GitLab、极狐 GitLab</td>
+                            <td>角色 <code>ssh</code> + host:port；菜单可复制内网地址/SSH 命令</td>
+                        </tr>
+                        <tr>
+                            <td>数据库</td>
+                            <td><span class="tag-row"><span class="proto db">PostgreSQL</span><span
+                                        class="proto db">MySQL</span><span class="proto db">MongoDB</span><span
+                                        class="proto db">Redis</span><span class="proto db">MSSQL</span><span
+                                        class="proto db">Oracle</span><span class="proto db">Bolt</span><span
+                                        class="proto db">RethinkDB</span></span></td>
+                            <td class="app-list">PostgreSQL、MySQL、MariaDB、MongoDB、Redis、SQL
+                                Server、Oracle、Neo4j、RethinkDB</td>
+                            <td>标准角色入口；开公网只显示公网，内网地址在更多菜单；数据库显示 <code>scheme://host:port</code></td>
+                        </tr>
+                        <tr>
+                            <td>数据 / 消息</td>
+                            <td><span class="tag-row"><span class="proto db">gRPC</span><span
+                                        class="proto db">Kafka</span><span class="proto db">AMQP</span><span
+                                        class="proto db">OpenWire</span><span class="proto db">STOMP</span></span></td>
+                            <td class="app-list">Milvus、Weaviate、Qdrant、Kafka、RabbitMQ、ActiveMQ</td>
+                            <td>协议标签 + host:port；多入口时按角色显示，菜单复制内网地址</td>
+                        </tr>
+                        <tr>
+                            <td>其他</td>
+                            <td><span class="tag-row"><span class="proto">无 endpoint 的辅助端口</span></span></td>
+                            <td class="app-list">Graylog syslog/GELF、Wazuh agent 等</td>
+                            <td>不进入“访问与凭据”入口，只在“服务与域名”中管理</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    </div>
+</body>
+
+</html>

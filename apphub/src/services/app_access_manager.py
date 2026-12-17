@@ -43,6 +43,11 @@ DATABASE_DRIVER_PORTS = {
     "mysql": 3306, "mariadb": 3306, "postgres": 5432, "postgresql": 5432,
     "mongodb": 27017, "redis": 6379,
 }
+DATA_SERVICE_PURPOSES = {
+    "relational-database", "document-database", "graph-database", "vector-database",
+    "time-series-database", "analytical-database", "multi-model-database", "in-memory-data-store",
+    "event-streaming", "message-broker", "search",
+}
 
 
 def _access_roles(endpoint: Any) -> list[str]:
@@ -74,6 +79,8 @@ class AppAccessManager:
         candidates = self._build_candidates(app.containers or [])
         declared_ports = list(public_endpoint_ports(template))
         declarations = template.get("services") if isinstance(template.get("services"), dict) else {}
+        env = getattr(app, "env", None) or {}
+        database_like_keys = self._database_like_port_keys(template, env)
         services = AppDatabaseManager()._compose_services(app_id) if declared_ports or getattr(app, "has_service_access", False) else {}
         runtime_services = self._services_from_containers(app.containers or [])
         targets = {name: runtime_services.get(name, {}).get("container_name") or (services.get(name) or {}).get("container_name")
@@ -102,9 +109,10 @@ class AppAccessManager:
         cli_commands = self._cli_commands(app_id, app, template)
         metadata = manager._read_compose_metadata_safe(app_id) if declared_ports or getattr(app, "has_service_access", False) else {}
         metadata = self._apply_declared_endpoints(metadata, app_id, app, template)
-        service_group = self._service_group(metadata, profile, candidates, proxy_hosts, app.containers or [])
+        service_group = self._service_group(
+            metadata, profile, candidates, proxy_hosts, app.containers or [], public_host=public_host,
+        )
         service_groups = [service_group] if service_group else []
-        env = getattr(app, "env", None) or {}
         if service_group and metadata.get("service_access"):
             service_groups.extend(self._supplementary_service_groups(
                 services, {service_group.service}, candidates, declarations))
@@ -127,6 +135,9 @@ class AppAccessManager:
                 key = (name, number, port.get("protocol", "tcp"))
                 if service_group and key == (service_group.service, service_group.container_port, service_group.protocol):
                     service_group.roles = list(dict.fromkeys(role for endpoint in endpoints for role in _access_roles(endpoint)))
+                    service_group.schemes = list(dict.fromkeys(
+                        endpoint["scheme"] for endpoint in endpoints
+                        if isinstance(endpoint.get("scheme"), str) and endpoint["scheme"].strip()))
                     self._apply_declared_domain_fields(
                         service_group, port, endpoints, targets[name], app.containers or [],
                     )
@@ -155,7 +166,8 @@ class AppAccessManager:
                                                   services.get(name), targets[name], app.containers or [],
                                                   proxy_hosts=proxy_hosts, public_host=public_host, env=env,
                                                   primary_selection=(metadata.get("service_primary_domains") or {}).get(
-                                                      f"{name}:{number}/{key[2]}"))
+                                                      f"{name}:{number}/{key[2]}"),
+                                                  database_like=key in database_like_keys)
                 service_groups = [existing for existing in service_groups
                                   if number is None or (existing.service, existing.container_port, existing.protocol) != key]
                 service_groups.append(group)
@@ -169,6 +181,7 @@ class AppAccessManager:
             if group.container_port is not None:
                 group.usage = (usages.get((group.service, group.container_port, group.protocol))
                                or self._internal_database_driver(declarations.get(group.service)))
+            group.database_like = (group.service, group.container_port, group.protocol) in database_like_keys
 
         return AppAccessOverviewResponse(
             app_id=app_id,
@@ -264,11 +277,35 @@ class AppAccessManager:
         if isinstance(declaration.get("usage"), str):
             group.usage = declaration["usage"]
 
+    @staticmethod
+    def _database_like_port_keys(template: dict, env: dict) -> set[tuple[str, int, str]]:
+        declarations = template.get("services") if isinstance(template.get("services"), dict) else {}
+        grouped: dict[tuple[str, int, str], list[dict]] = {}
+        for name, port, endpoints in public_endpoint_ports(template):
+            number = AppAccessManager._resolve_declared_port(port["port"], env)
+            if number is None:
+                continue
+            key = (name, number, port.get("protocol", "tcp"))
+            grouped.setdefault(key, []).extend(endpoints)
+        if len(grouped) != 1:
+            return set()
+        key, endpoints = next(iter(grouped.items()))
+        if len(endpoints) != 1:
+            return set()
+        if len({role for endpoint in endpoints for role in _access_roles(endpoint)}) != 1:
+            return set()
+        declaration = declarations.get(key[0])
+        if not isinstance(declaration, dict):
+            return set()
+        purpose = declaration.get("purpose")
+        return {key} if isinstance(purpose, str) and purpose in DATA_SERVICE_PURPOSES else set()
+
     @classmethod
     def _declared_port_group(cls, name: str, declaration: dict, endpoints: list[dict], service: Any,
                              target: str | None, containers: list[dict[str, Any]], *,
                              proxy_hosts: list[dict] | None = None, public_host: str | None = None,
-                             env: dict | None = None, primary_selection: dict | None = None) -> AppServiceAccessGroup:
+                             env: dict | None = None, primary_selection: dict | None = None,
+                             database_like: bool = False) -> AppServiceAccessGroup:
         port, protocol = declaration["port"], declaration.get("protocol", "tcp")
         container = next((item for item in containers if target and cls._get_container_name(item) == target), {})
         running = container.get("State") == "running"
@@ -314,8 +351,13 @@ class AppAccessManager:
             domain_updates_environment=bool(declaration.get("bindings")),
             can_set_primary_domain=can_bind_domain,
             configured_port=configured_port,
+            external_address=(cls._external_address(public_host, direct_port)
+                              if database_like or not web_endpoints else None),
             internal_address=(f"{target}:{port}" if port is not None and "websoft9" in networks
-                              and (running or configured_port is None) else None),
+                              and (database_like or not web_endpoints or running or configured_port is None) else None),
+            database_like=database_like,
+            schemes=list(dict.fromkeys(endpoint["scheme"] for endpoint in endpoints
+                                       if isinstance(endpoint.get("scheme"), str) and endpoint["scheme"].strip())),
             roles=list(dict.fromkeys(role for endpoint in endpoints for role in _access_roles(endpoint))),
             entries=entries, bindings=[ProxyManager.to_proxy_host_response(host) for host in hosts],
             primary_domain=primary_domain,
@@ -366,6 +408,15 @@ class AppAccessManager:
                     entry.direct_url = direct_base + endpoint.get("path", "/")
             entries.extend(endpoint_entries)
         return entries
+
+    @staticmethod
+    def _external_address(public_host: str | None, port: int | None) -> str | None:
+        host = str(public_host or "").strip()
+        if not host or port is None:
+            return None
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        return f"{host}:{port}"
 
     @staticmethod
     def _configured_service_port(service: Any, port: int | None, protocol: str = "tcp") -> int | None:
@@ -459,7 +510,7 @@ class AppAccessManager:
     @staticmethod
     def _service_group(
         metadata: dict, profile: AppAccessProfile, candidates: list[AppAccessCandidate], proxy_hosts: list[dict],
-        containers: list[dict[str, Any]] | None = None,
+        containers: list[dict[str, Any]] | None = None, *, public_host: str | None = None,
     ) -> AppServiceAccessGroup | None:
         access = metadata.get("service_access")
         if not isinstance(access, dict):
@@ -505,6 +556,8 @@ class AppAccessManager:
             internal_address = f"{target}:{port}"
         return AppServiceAccessGroup(
             service=service, forward_host=target, container_port=port, protocol=protocol, mapped_port=mapped_port,
+            external_address=(AppAccessManager._external_address(public_host, mapped_port)
+                              if not hosts else None),
             internal_address=internal_address,
             roles=list(dict.fromkeys(role for endpoint in access.get("endpoints", [])
                                      if isinstance(endpoint, dict) for role in _access_roles(endpoint))),

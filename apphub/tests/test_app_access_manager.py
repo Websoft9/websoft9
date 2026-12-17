@@ -56,8 +56,8 @@ def test_delete_domain_route_redeploys_instead_of_returning_rebuild_header(monke
         assert "X-Websoft9-Rebuild-Required" not in unchanged.headers
 
 
-@pytest.mark.parametrize("state,expected_address", [("running", "mysql-pilot:3306"), ("exited", None)])
-def test_declared_port_group_keeps_tcp_configuration_separate_from_runtime(state, expected_address):
+@pytest.mark.parametrize("state", ["running", "exited"])
+def test_declared_port_group_keeps_tcp_configuration_separate_from_runtime(state):
     group = AppAccessManager._declared_port_group(
         "storage", {"port": 3306}, [{"scheme": "mysql", "roles": ["db"]}],
         {"ports": ["13306:3306"]}, "mysql-pilot",
@@ -65,10 +65,93 @@ def test_declared_port_group_keeps_tcp_configuration_separate_from_runtime(state
     )
     assert group is not None
     assert (group.container_port, group.configured_port, group.mapped_port) == (3306, 13306, None)
-    assert group.internal_address == expected_address
+    assert group.internal_address == "mysql-pilot:3306"
     assert group.service == "storage"
     assert group.roles == ["db"]
     assert group.entries == group.bindings == []
+
+
+def test_database_like_requires_single_entry_data_service_and_data_purpose():
+    postgres = {"services": {
+        "postgres": {
+            "scope": "public", "purpose": "relational-database",
+            "ports": [{"port": 5432, "endpoints": [{"scheme": "postgresql", "roles": ["db"]}]}],
+        },
+        "backup": {"scope": "internal", "purpose": "database-backup"},
+    }}
+    assert AppAccessManager._database_like_port_keys(postgres, {}) == {("postgres", 5432, "tcp")}
+
+    gitea = {"services": {"gitea": {
+        "scope": "public", "purpose": "git-hosting",
+        "ports": [
+            {"port": 3000, "endpoints": [{"scheme": "http", "roles": ["web"], "path": "/"}]},
+            {"port": 22, "endpoints": [{"scheme": "ssh", "roles": ["ssh"]}]},
+        ],
+    }}}
+    assert AppAccessManager._database_like_port_keys(gitea, {}) == set()
+
+    clickhouse = {"services": {"clickhouse": {
+        "scope": "public", "purpose": "analytical-database",
+        "ports": [{"port": 8123, "endpoints": [{"scheme": "http", "roles": ["db"], "path": "/"}]}],
+    }}}
+    assert AppAccessManager._database_like_port_keys(clickhouse, {}) == {("clickhouse", 8123, "tcp")}
+
+
+def test_database_like_http_data_service_still_offers_public_and_internal_addresses():
+    container = {
+        "Names": ["/clickhouse-demo"], "State": "running",
+        "Ports": [{"PrivatePort": 8123, "PublicPort": 18123, "Type": "tcp"}],
+        "NetworkSettings": {"Networks": {"websoft9": {}}},
+    }
+    group = AppAccessManager._declared_port_group(
+        "clickhouse", {"port": 8123, "purpose": "analytical-database"},
+        [{"scheme": "http", "roles": ["db"], "path": "/"}],
+        {}, "clickhouse-demo", [container], public_host="192.0.2.10", database_like=True,
+    )
+    assert group.database_like is True
+    assert group.external_address == "192.0.2.10:18123"
+    assert group.internal_address == "clickhouse-demo:8123"
+    assert group.schemes == ["http"]
+
+
+def test_non_database_service_group_exposes_its_endpoint_scheme():
+    group = AppAccessManager._declared_port_group(
+        "activemq", {"port": 5672}, [{"scheme": "amqp", "roles": ["mq"]}],
+        {}, "activemq-demo", [], public_host="192.0.2.10",
+    )
+    assert group.database_like is False
+    assert group.schemes == ["amqp"]
+    assert group.roles == ["mq"]
+
+
+def test_declared_database_group_exposes_public_and_internal_addresses():
+    container = {
+        "Names": ["/postgresql-demo"], "State": "running",
+        "Ports": [{"PrivatePort": 5432, "PublicPort": 19003, "Type": "tcp"}],
+        "NetworkSettings": {"Networks": {"websoft9": {}}},
+    }
+    group = AppAccessManager._declared_port_group(
+        "postgres", {"port": 5432}, [{"scheme": "postgresql", "roles": ["db"]}],
+        {}, "postgresql-demo", [container], public_host="192.0.2.10",
+    )
+    assert group.mapped_port == 19003
+    assert group.external_address == "192.0.2.10:19003"
+    assert group.internal_address == "postgresql-demo:5432"
+
+    stopped = AppAccessManager._declared_port_group(
+        "postgres", {"port": 5432}, [{"scheme": "postgresql", "roles": ["db"]}],
+        {"ports": ["19003:5432"]}, "postgresql-demo",
+        [{**container, "State": "exited", "Ports": []}], public_host="192.0.2.10",
+    )
+    assert stopped.external_address == "192.0.2.10:19003"
+    assert stopped.internal_address == "postgresql-demo:5432"
+
+    closed = AppAccessManager._declared_port_group(
+        "postgres", {"port": 5432}, [{"scheme": "postgresql", "roles": ["db"]}],
+        {}, "postgresql-demo", [{**container, "Ports": []}], public_host="192.0.2.10",
+    )
+    assert closed.external_address is None
+    assert closed.internal_address == "postgresql-demo:5432"
 
 
 @pytest.mark.parametrize("published", [True, False])

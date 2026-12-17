@@ -253,6 +253,55 @@ function getConnectionTitle(t: (key: string, options?: Record<string, unknown>) 
     return t('myAppsDetailPage.accessPanel.serviceConnectionTitle')
 }
 
+const PROTOCOL_LABELS: Record<string, string> = {
+    http: 'HTTP', https: 'HTTPS', ws: 'WS', wss: 'WSS', ssh: 'SSH',
+    postgresql: 'PostgreSQL', mysql: 'MySQL', mongodb: 'MongoDB', redis: 'Redis',
+    mssql: 'SQL Server', oracle: 'Oracle', bolt: 'Bolt', rethinkdb: 'RethinkDB',
+    grpc: 'gRPC', kafka: 'Kafka', amqp: 'AMQP', openwire: 'OpenWire', stomp: 'STOMP',
+}
+
+const CONNECTION_URI_SCHEMES: Record<string, string> = {
+    postgresql: 'postgresql', mysql: 'mysql', mongodb: 'mongodb', redis: 'redis',
+    mssql: 'mssql', amqp: 'amqp', stomp: 'stomp', bolt: 'bolt',
+}
+
+function protocolLabel(scheme?: string | null) {
+    const key = (scheme ?? '').trim().toLowerCase()
+    if (!key) return ''
+    return PROTOCOL_LABELS[key] ?? scheme!.trim()
+}
+
+function connectionUriScheme(scheme?: string | null) {
+    return CONNECTION_URI_SCHEMES[(scheme ?? '').trim().toLowerCase()] ?? ''
+}
+
+function formatConnectionAddress(scheme: string | null | undefined, address: string) {
+    const prefix = connectionUriScheme(scheme)
+    return prefix ? `${prefix}://${address}` : address
+}
+
+function buildSshCommand(address: string, appName?: string | null) {
+    const value = address.trim()
+    if (!value) return null
+    let host = ''
+    let port = ''
+    if (value.startsWith('[')) {
+        const end = value.indexOf(']')
+        if (end < 0 || !value.slice(end + 1).startsWith(':')) return null
+        host = value.slice(1, end)
+        port = value.slice(end + 2)
+    } else {
+        const separator = value.lastIndexOf(':')
+        if (separator <= 0) return null
+        host = value.slice(0, separator)
+        port = value.slice(separator + 1)
+    }
+    if (!host || !/^\d+$/.test(port)) return null
+    const user = ['gitea', 'gitlab', 'jihu'].includes((appName ?? '').toLowerCase()) ? 'git' : ''
+    const target = user ? `${user}@${host}` : host
+    return Number(port) === 22 ? `ssh ${target}` : `ssh -p ${port} ${target}`
+}
+
 export function MyAppAccessPanel({ appId, appName, showAccessTables = false, databaseOnly = false, env, isComposeApp, onUpdated, scopeRect, isDarkMode = false }: MyAppAccessPanelProps) {
     const { t, i18n } = useTranslation('shell')
     const isConnectionUnavailable = useConnectionUnavailable()
@@ -275,7 +324,14 @@ export function MyAppAccessPanel({ appId, appName, showAccessTables = false, dat
     const [isCustomCertNameAuto, setIsCustomCertNameAuto] = useState(true)
     const [isBindDialogOpen, setIsBindDialogOpen] = useState(false)
     const [bindDialogProxyId, setBindDialogProxyId] = useState<number | null>(null)
-    const [entryMenu, setEntryMenu] = useState<{ anchor: HTMLElement; address: string; url?: string; directUrl?: string | null } | null>(null)
+    const [entryMenu, setEntryMenu] = useState<{
+        anchor: HTMLElement
+        address: string
+        url?: string
+        directUrl?: string | null
+        internalAddress?: string | null
+        sshCommand?: string | null
+    } | null>(null)
     const [bindDialogTarget, setBindDialogTarget] = useState<{ service: string; container_port: number; updatesEnvironment?: boolean } | null>(null)
     const [bindDialogDomains, setBindDialogDomains] = useState<string[]>([])
     const [bindDialogInitialDomainCount, setBindDialogInitialDomainCount] = useState(0)
@@ -308,6 +364,17 @@ export function MyAppAccessPanel({ appId, appName, showAccessTables = false, dat
     const { data, error, isLoading, refetch } = useMyAppAccess(appId)
     const proxyHosts = data?.proxy_hosts ?? []
     const serviceGroups = data?.service_groups ?? []
+    type AccessResultRow = {
+        key: string
+        group: (typeof serviceGroups)[number]
+        entry: (typeof serviceGroups)[number]['entries'][number] | null
+        entryLabel: string | null
+        address: string | null
+        network: string | null
+        internalAddress: string | null
+        scheme: string | null
+        sshCommand: string | null
+    }
     const rootUrlGroup = (domain: string) => serviceGroups.find(group =>
         group.can_set_primary_domain &&
         group.bindings.some(binding => binding.enabled !== false && binding.domain_names.includes(domain)))
@@ -794,8 +861,10 @@ export function MyAppAccessPanel({ appId, appName, showAccessTables = false, dat
             {data?.service_purposes?.[service]?.trim() && <div className="myapps-access-entry-cell">{data.service_purposes[service]}</div>}
         </td>
     )
-    const showResultNetwork = entryGroups.some(group => !group.entries.length && group.internal_address)
-    const showResultEntry = entryGroups.some(group => group.entries.length > 0 || group.roles.length > 0) ||
+    const showResultNetwork = entryGroups.some(group => !group.entries.length
+        && Boolean(group.internal_address) && !group.external_address)
+    const showResultEntry = entryGroups.some(group => group.database_like || group.entries.length > 0
+        || group.roles.length > 0 || group.external_address || group.internal_address) ||
         (!databaseOnly && (!showResultNetwork || entryGroups.some(group => !group.internal_address)))
     const canSaveTableBinding = Boolean(currentProfile?.enabled && currentProfile.forward_host && currentProfile.forward_port)
     const hostName = typeof window !== 'undefined' ? window.location.hostname : ''
@@ -1577,42 +1646,82 @@ ${customCertIntermediate.trim()}`
                                 </tr></thead>
                                 <tbody>
                                     {serviceGroupRows.flatMap(groups => {
-                                        const rows = groups.filter(group => entryGroups.includes(group)).flatMap(group =>
-                                            (group.entries.length ? group.entries : [null]).map(entry => ({ group, entry })))
-                                        return rows.map(({ group, entry }, index) => (
-                                            <tr key={`${portKey(group)}-${entry?.role ?? 'unconfigured'}-${index}`}>
-                                                {index === 0 && renderServiceCell(group.service, rows.length)}
-                                                {entry ? <>
-                                                    {showResultEntry && <td className="myapps-access-entry-cell">{entry.role}</td>}
-                                                    <td><a className="myapps-access-address-link" href={entry.url} rel="noreferrer" target="_blank">{entry.url}</a></td>
-                                                    {showResultNetwork && <td />}
-                                                    {canOpenCredentials && <td>{hasRoleCredentials(entry.role) ? renderCredentialsTrigger() : null}</td>}
-                                                </> : <>
-                                                    {showResultEntry && <td className="myapps-access-entry-cell">{group.roles.map(role => <div key={role}>{role}</div>)}</td>}
-                                                    {group.internal_address ? (
-                                                        <>
-                                                            <td><code>{group.internal_address}</code></td>
-                                                            <td><code>websoft9</code></td>
-                                                        </>
-                                                    ) : <td colSpan={1 + Number(showResultNetwork)}>{t(databaseOnly ? 'myAppsDetailPage.accessPanel.addressEmpty' : 'myAppsDetailPage.accessPanel.browserAccessUnconfigured')}</td>}
-                                                    {canOpenCredentials && <td>{renderCredentialsTrigger()}</td>}
-                                                </>}
-                                                <td className="myapps-access-more-cell">
-                                                    {(entry?.url || group.internal_address) && (
-                                                        <IconButton size="small" aria-haspopup="menu"
-                                                            aria-expanded={entryMenu?.address === (entry?.url ?? group.internal_address)}
-                                                            aria-label={t('myAppsDetailPage.accessPanel.entryMore')}
-                                                            title={t('myAppsDetailPage.accessPanel.entryMore')}
-                                                            onClick={event => setEntryMenu({
-                                                                anchor: event.currentTarget,
-                                                                address: entry?.url ?? group.internal_address ?? '', url: entry?.url, directUrl: entry?.direct_url
-                                                            })}>
-                                                            <EllipsisVertical size={17} />
-                                                        </IconButton>
+                                        const rows = groups.filter(group => entryGroups.includes(group)).flatMap<AccessResultRow>(group => {
+                                            if (group.entries.length) {
+                                                return group.entries.map(entry => ({
+                                                    key: entry.role, group, entry, entryLabel: entry.role,
+                                                    address: entry.url, network: null, internalAddress: null, scheme: null, sshCommand: null,
+                                                }))
+                                            }
+                                            const externalAddress = group.external_address ?? null
+                                            const internalAddress = group.internal_address ?? null
+                                            const scheme = group.schemes?.length === 1 ? group.schemes[0] : null
+                                            if (externalAddress || internalAddress) {
+                                                const primaryAddress = externalAddress ?? internalAddress
+                                                return [{
+                                                    key: group.roles.join('-') || 'service', group, entry: null,
+                                                    entryLabel: group.roles.length ? group.roles.join(' / ') : (group.usage ?? null),
+                                                    address: primaryAddress,
+                                                    network: externalAddress ? null : 'websoft9',
+                                                    internalAddress: externalAddress ? internalAddress : null,
+                                                    scheme,
+                                                    sshCommand: scheme?.toLowerCase() === 'ssh' && primaryAddress
+                                                        ? buildSshCommand(primaryAddress, appName) : null,
+                                                }]
+                                            }
+                                            return [{
+                                                key: 'empty', group, entry: null, entryLabel: null,
+                                                address: null, network: null, internalAddress: null, scheme: null, sshCommand: null,
+                                            }]
+                                        })
+                                        return rows.map(({ group, entry, key, entryLabel, address, network, internalAddress, scheme, sshCommand }, index) => {
+                                            const formattedAddress = address ? formatConnectionAddress(scheme, address) : null
+                                            const formattedInternalAddress = internalAddress ? formatConnectionAddress(scheme, internalAddress) : null
+                                            const primaryAddress = entry?.url ?? formattedAddress ?? ''
+                                            const schemeLabel = protocolLabel(scheme)
+                                            const showScheme = Boolean(schemeLabel && !connectionUriScheme(scheme)
+                                                && schemeLabel.toLowerCase() !== (entryLabel ?? '').toLowerCase())
+                                            const credentialRoles = entry ? [entry.role] : group.roles
+                                            const showCredentials = credentialRoles.length
+                                                ? credentialRoles.some(role => hasRoleCredentials(role))
+                                                : hasRoleCredentials('')
+                                            return (
+                                                <tr key={`${portKey(group)}-${key}-${index}`}>
+                                                    {index === 0 && renderServiceCell(group.service, rows.length)}
+                                                    {showResultEntry && <td className="myapps-access-entry-cell">
+                                                        {entry ? entry.role : entryLabel ?? group.roles.map(role => <div key={role}>{role}</div>)}
+                                                    </td>}
+                                                    {entry ? (
+                                                        <td><a className="myapps-access-address-link" href={entry.url} rel="noreferrer" target="_blank">{entry.url}</a></td>
+                                                    ) : formattedAddress ? (
+                                                        <td>
+                                                            {showScheme && <span className="myapps-access-proto">{schemeLabel}</span>}
+                                                            <code>{formattedAddress}</code>
+                                                        </td>
+                                                    ) : (
+                                                        <td colSpan={1 + Number(showResultNetwork)}>{t(databaseOnly ? 'myAppsDetailPage.accessPanel.addressEmpty' : 'myAppsDetailPage.accessPanel.browserAccessUnconfigured')}</td>
                                                     )}
-                                                </td>
-                                            </tr>
-                                        ))
+                                                    {showResultNetwork && (entry || address ? (
+                                                        <td>{network ? <code>{network}</code> : null}</td>
+                                                    ) : null)}
+                                                    {canOpenCredentials && <td>{showCredentials ? renderCredentialsTrigger() : null}</td>}
+                                                    <td className="myapps-access-more-cell">
+                                                        {primaryAddress && (
+                                                            <IconButton size="small" aria-haspopup="menu"
+                                                                aria-expanded={entryMenu?.address === primaryAddress}
+                                                                aria-label={t('myAppsDetailPage.accessPanel.entryMore')}
+                                                                title={t('myAppsDetailPage.accessPanel.entryMore')}
+                                                                onClick={event => setEntryMenu({
+                                                                    anchor: event.currentTarget, address: primaryAddress, url: entry?.url,
+                                                                    directUrl: entry?.direct_url, internalAddress: formattedInternalAddress, sshCommand,
+                                                                })}>
+                                                                <EllipsisVertical size={17} />
+                                                            </IconButton>
+                                                        )}
+                                                    </td>
+                                                </tr>
+                                            )
+                                        })
                                     })}
                                     {!entryGroups.length && (
                                         <tr><td colSpan={2 + Number(showResultEntry) + Number(showResultNetwork)}>{t('myAppsDetailPage.accessPanel.addressEmpty')}</td>
@@ -1631,6 +1740,20 @@ ${customCertIntermediate.trim()}`
                                 <MenuItem onClick={() => {
                                     if (entryMenu) void copyConnectionValue(entryMenu.address).finally(() => setEntryMenu(null))
                                 }}>{t('myAppsDetailPage.accessPanel.entryCopy')}</MenuItem>
+                                {entryMenu?.internalAddress && entryMenu.internalAddress !== entryMenu.address && (
+                                    <MenuItem onClick={() => {
+                                        if (entryMenu?.internalAddress) {
+                                            void copyConnectionValue(entryMenu.internalAddress).finally(() => setEntryMenu(null))
+                                        }
+                                    }}>{t('myAppsDetailPage.accessPanel.entryCopyInternal')}</MenuItem>
+                                )}
+                                {entryMenu?.sshCommand && (
+                                    <MenuItem onClick={() => {
+                                        if (entryMenu?.sshCommand) {
+                                            void copyConnectionValue(entryMenu.sshCommand).finally(() => setEntryMenu(null))
+                                        }
+                                    }}>{t('myAppsDetailPage.accessPanel.entryCopySshCommand')}</MenuItem>
+                                )}
                             </Menu>
                         </div>
                     </section>

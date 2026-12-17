@@ -475,6 +475,88 @@ test('access tables show usage beside each port and offer domain binding only on
     expect(chosenFallbacks).toEqual(['internal', 'publish'])
 })
 
+test('database access shows public and internal addresses only according to the host port state', async ({ page }) => {
+    await apiLogin(page)
+    const appId = await firstInstalledAppId(page)
+    const appDetailUrl = `/api/apps/${appId}`
+    const appDetail = await (await page.request.get(appDetailUrl)).json()
+    await page.route(url => url.pathname === appDetailUrl, route => route.fulfill({
+        json: { ...appDetail, has_access: true, has_databases: true, app_name: 'postgresql' },
+    }))
+    const group = (service: string, port: number, extra: Record<string, unknown>) => ({
+        service, container_port: port, protocol: 'tcp', roles: [], entries: [], bindings: [], ...extra,
+    })
+    await page.route(url => url.pathname === `/api/apps/${appId}/access`, route => route.fulfill({
+        json: {
+            app_id: appId,
+            profile: { enabled: false }, candidates: [], proxy_hosts: [], certificates: [],
+            credentials: [{ field: 'username', source: 'instance-config', kind: 'login', roles: ['db'] }],
+            service_purposes: {
+                postgres: 'relational-database', redis: 'cache', gitea: 'git-hosting', rabbitmq: 'message-broker',
+            },
+            service_groups: [
+                group('postgres', 5432, {
+                    usage: 'database-access', roles: ['db'], schemes: ['postgresql'], database_like: true,
+                    mapped_port: 15432, configured_port: 15432,
+                    external_address: '192.0.2.10:15432', internal_address: 'postgresql-demo:5432',
+                }),
+                group('redis', 6379, {
+                    usage: 'cache', roles: ['cache'], schemes: ['redis'], database_like: true,
+                    mapped_port: null, configured_port: null,
+                    external_address: null, internal_address: 'postgresql-demo-redis:6379',
+                }),
+                group('gitea', 22, {
+                    usage: 'ssh-access', roles: ['ssh'], schemes: ['ssh'], database_like: false,
+                    mapped_port: 19022, configured_port: 19022,
+                    external_address: '192.0.2.10:19022', internal_address: 'gitea-demo:22',
+                }),
+                group('rabbitmq', 5672, {
+                    usage: 'messaging', roles: ['mq'], schemes: ['amqp'], database_like: false,
+                    mapped_port: null, configured_port: null,
+                    external_address: null, internal_address: 'rabbitmq-demo:5672',
+                }),
+            ],
+        }
+    }))
+    await page.goto(`/myapps/${appId}?tab=access`)
+    const result = page.locator('.myapps-access-table.is-result')
+    const publicRow = result.getByRole('row').filter({ hasText: 'postgresql://192.0.2.10:15432' })
+    await expect(publicRow.getByText('db', { exact: true })).toBeVisible({ timeout: 20000 })
+    await expect(publicRow.getByText('postgresql://192.0.2.10:15432', { exact: true })).toBeVisible()
+    await expect(publicRow.getByText(/^(公网|Public|内网|Internal)$/)).toHaveCount(0)
+    await expect(publicRow.getByText('websoft9', { exact: true })).toHaveCount(0)
+    await expect(result.getByRole('row').filter({ hasText: 'postgresql-demo:5432' })).toHaveCount(0)
+    await expect(publicRow.locator('.myapps-access-cred-link')).toBeVisible()
+    await publicRow.locator('.myapps-access-more-cell button').click()
+    await expect(page.getByRole('menuitem', { name: /复制地址|Copy address/ })).toBeVisible()
+    await expect(page.getByRole('menuitem', { name: /复制内网地址|Copy internal address/ })).toBeVisible()
+    await page.keyboard.press('Escape')
+
+    const internalOnlyRow = result.getByRole('row').filter({ hasText: 'postgresql-demo-redis:6379' })
+    await expect(internalOnlyRow.locator('td.myapps-access-entry-cell')).toHaveText('cache')
+    await expect(internalOnlyRow.getByText('redis://postgresql-demo-redis:6379', { exact: true })).toBeVisible()
+    await expect(internalOnlyRow.getByText('websoft9', { exact: true })).toBeVisible()
+
+    const sshRow = result.getByRole('row').filter({ hasText: '192.0.2.10:19022' })
+    await expect(sshRow.getByText('ssh', { exact: true })).toBeVisible()
+    await expect(sshRow.getByText('192.0.2.10:19022', { exact: true })).toBeVisible()
+    await expect(sshRow.getByText(/^(公网|Public)$/)).toHaveCount(0)
+    await expect(sshRow.getByText('websoft9', { exact: true })).toHaveCount(0)
+    await expect(sshRow.locator('.myapps-access-cred-link')).toHaveCount(0)
+    await sshRow.locator('.myapps-access-more-cell button').click()
+    await expect(page.getByRole('menuitem', { name: /复制地址|Copy address/ })).toBeVisible()
+    await expect(page.getByRole('menuitem', { name: /复制内网地址|Copy internal address/ })).toBeVisible()
+    await expect(page.getByRole('menuitem', { name: /复制 SSH 命令|Copy SSH command/ })).toBeVisible()
+    await page.keyboard.press('Escape')
+
+    const mqRow = result.getByRole('row').filter({ hasText: 'amqp://rabbitmq-demo:5672' })
+    await expect(mqRow.getByText('mq', { exact: true })).toBeVisible()
+    await expect(mqRow.getByText('amqp://rabbitmq-demo:5672', { exact: true })).toBeVisible()
+    await expect(mqRow.getByText('websoft9', { exact: true })).toBeVisible()
+    await expect(mqRow.locator('.myapps-access-cred-link')).toHaveCount(0)
+    await expect(internalOnlyRow.locator('.myapps-access-cred-link')).toHaveCount(0)
+})
+
 test('credential dialog supports standalone and direct fields found in upstream packages', async ({ page }) => {
     await apiLogin(page)
     const appId = await firstInstalledAppId(page)
