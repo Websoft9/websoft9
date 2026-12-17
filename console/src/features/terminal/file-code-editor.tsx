@@ -1,11 +1,8 @@
-import { json as jsonLanguage } from '@codemirror/lang-json'
-import { yaml as yamlLanguage } from '@codemirror/lang-yaml'
-import { StreamLanguage } from '@codemirror/language'
-import { properties as propertiesMode } from '@codemirror/legacy-modes/mode/properties'
 import { EditorView, keymap } from '@codemirror/view'
-import type { Extension } from '@codemirror/state'
 import CodeMirror from '@uiw/react-codemirror'
 import { useEffect, useMemo, useRef } from 'react'
+
+import { codeMirrorLanguageExtensions } from '../../shared/code-editor-language'
 
 type FileCodeEditorProps = {
     path: string
@@ -13,17 +10,6 @@ type FileCodeEditorProps = {
     isDarkMode: boolean
     onChange: (value: string) => void
     onSave: () => void
-}
-
-function languageFor(path: string): Extension[] {
-    const name = path.toLowerCase()
-    if (/\.(ya?ml)$/.test(name)) return [yamlLanguage()]
-    if (/\.(json|jsonc)$/.test(name)) return [jsonLanguage()]
-    if (/\.(ini|conf|cnf|cfg|properties|env|toml)$/.test(name)) {
-        // The legacy mode ships its own copy of @codemirror/streamparser types.
-        return [StreamLanguage.define(propertiesMode as unknown as Parameters<typeof StreamLanguage.define>[0])]
-    }
-    return []
 }
 
 export default function FileCodeEditor({ path, value, isDarkMode, onChange, onSave }: FileCodeEditorProps) {
@@ -42,7 +28,7 @@ export default function FileCodeEditor({ path, value, isDarkMode, onChange, onSa
                 ? { backgroundColor: 'rgba(13, 17, 23, 0.9)', borderRight: '1px solid rgba(255,255,255,0.06)' }
                 : { backgroundColor: '#f8fafc', borderRight: '1px solid #e2e8f0' },
         })
-        return [saveKeymap, theme, ...languageFor(path)]
+        return [saveKeymap, theme, EditorView.lineWrapping, ...codeMirrorLanguageExtensions(path)]
     }, [path, isDarkMode])
 
     return (
