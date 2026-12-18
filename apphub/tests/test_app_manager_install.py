@@ -557,6 +557,46 @@ def test_wordpress_push_receives_declared_runtime(install, monkeypatch):
     assert install.proxy.created[0]['forward_port'] == 80
 
 
+def test_push_preserves_compose_interpolation_for_declared_environment(install, monkeypatch):
+    (install.app_dir / 'docker-compose.yml').write_text('services: {}\n')
+    render = {'services': {'kafka': {'container_name': 'kafka-test', 'env_file': '.env'}}}
+
+    def prepare(*args, runtime):
+        runtime.update(
+            template_path=install.app_dir,
+            variables={},
+            environment={
+                'KAFKA_ADVERTISED_PORT': '9002',
+                'KAFKA_ADVERTISED_LISTENERS': (
+                    'PLAINTEXT_HOST://${KAFKA_ADVERTISED_HOST}:${KAFKA_ADVERTISED_PORT},'
+                    'PLAINTEXT://kafka-test:19092'
+                ),
+            },
+            environment_interpolation=['KAFKA_ADVERTISED_LISTENERS'],
+            routes=[],
+            route_schemes={},
+            tls_routes=set(),
+        )
+        return render
+
+    monkeypatch.setattr(app_module, 'prepare_service_package', prepare)
+    monkeypatch.setattr(install.portainer, 'get_containers', lambda endpoint: [], raising=False)
+    captured = {}
+
+    def push(path, url):
+        captured['env'] = (Path(path) / '.env').read_text(encoding='utf-8')
+        install.state.pushed.append((path, url))
+
+    install.manager._init_local_repo_and_push_to_remote = push
+    _install(install, payload=_payload(app_name='kafka', app_id='kafkatest', proxy_enabled=False),
+             tracked_app_id='kafka-test', endpointId=42)
+
+    assert (
+        'KAFKA_ADVERTISED_LISTENERS="PLAINTEXT_HOST://${KAFKA_ADVERTISED_HOST}:'
+        '${KAFKA_ADVERTISED_PORT},PLAINTEXT://kafka-test:19092"\n'
+    ) in captured['env']
+
+
 def test_an_ip_gets_the_published_port_appended(install):
     (install.app_dir / '.env').write_text('W9_URL=\nW9_URL_REPLACE=\nW9_HTTP_PORT_SET=8080\nW9_HTTP_PORT=8080\n')
     captured = {}

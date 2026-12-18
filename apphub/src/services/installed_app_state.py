@@ -10,7 +10,10 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from typing import Any, Iterable
 
 import yaml
 
@@ -43,7 +46,92 @@ def read_repo_text(app_id: str, path: str) -> str:
         return ""
 
 
-def read_installed_template(app_id: str) -> dict[str, Any]:
+@dataclass
+class InstalledAppSnapshot:
+    """Request-scoped cache of the installed repository files for one app.
+
+    Reading each file through Gitea costs one round trip. Keeping the raw
+    contents on the snapshot lets identity, access and database resolution
+    share the same values within one request while still fetching the three
+    independent files concurrently.
+    """
+
+    app_id: str
+    repository_factory: Any = None
+    _raw: dict[str, str] = field(default_factory=dict, repr=False)
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+    def raw(self, path: str) -> str:
+        if not path:
+            return ""
+        with self._lock:
+            if path in self._raw:
+                return self._raw[path]
+        if self.repository_factory is not None:
+            try:
+                text = self.repository_factory().get_file_raw_from_repo(self.app_id, path) or ""
+            except Exception:
+                text = ""
+        else:
+            text = read_repo_text(self.app_id, path)
+        with self._lock:
+            self._raw[path] = text
+        return text
+
+    def prefetch(self, paths: Iterable[str]) -> None:
+        with self._lock:
+            pending = [
+                path for path in dict.fromkeys(paths)
+                if path and path not in self._raw
+            ]
+        if not pending:
+            return
+        if len(pending) == 1:
+            self.raw(pending[0])
+            return
+        with ThreadPoolExecutor(max_workers=min(4, len(pending))) as executor:
+            list(executor.map(self.raw, pending))
+
+    @property
+    def template(self) -> dict[str, Any]:
+        raw = self.raw("variables.json")
+        if not raw:
+            return {}
+        try:
+            payload = json.loads(raw)
+        except (TypeError, ValueError):
+            return {}
+        return payload if isinstance(payload, dict) else {}
+
+    @property
+    def env(self) -> dict[str, str]:
+        return parse_env_text(self.raw(".env"))
+
+    @property
+    def compose(self) -> dict[str, Any]:
+        for filename in ("docker-compose.yml", "docker-compose.yaml"):
+            raw = self.raw(filename)
+            if not raw:
+                continue
+            try:
+                payload = yaml.safe_load(raw) or {}
+            except yaml.YAMLError:
+                return {}
+            return payload if isinstance(payload, dict) else {}
+        return {}
+
+
+def load_installed_app_snapshot(app_id: str, *, prefetch: bool = True,
+                                repository_factory: Any = None) -> InstalledAppSnapshot:
+    snapshot = InstalledAppSnapshot(app_id, repository_factory=repository_factory)
+    if prefetch:
+        snapshot.prefetch(("variables.json", ".env", "docker-compose.yml"))
+    return snapshot
+
+
+def read_installed_template(app_id: str, snapshot: InstalledAppSnapshot | None = None) -> dict[str, Any]:
+    if snapshot is not None:
+        return snapshot.template
     raw = read_repo_text(app_id, "variables.json")
     if not raw:
         return {}
@@ -54,11 +142,15 @@ def read_installed_template(app_id: str) -> dict[str, Any]:
     return payload if isinstance(payload, dict) else {}
 
 
-def read_installed_env(app_id: str) -> dict[str, str]:
+def read_installed_env(app_id: str, snapshot: InstalledAppSnapshot | None = None) -> dict[str, str]:
+    if snapshot is not None:
+        return snapshot.env
     return parse_env_text(read_repo_text(app_id, ".env"))
 
 
-def read_installed_compose(app_id: str) -> dict[str, Any]:
+def read_installed_compose(app_id: str, snapshot: InstalledAppSnapshot | None = None) -> dict[str, Any]:
+    if snapshot is not None:
+        return snapshot.compose
     for filename in ("docker-compose.yml", "docker-compose.yaml"):
         raw = read_repo_text(app_id, filename)
         if not raw:
@@ -149,6 +241,7 @@ def derive_identity(
     env: dict[str, str] | None = None,
     compose: dict[str, Any] | None = None,
     container_env: dict[str, str] | None = None,
+    snapshot: InstalledAppSnapshot | None = None,
 ) -> dict[str, str | None]:
     """Return ``app_name``, ``dist`` and ``version`` for an installed app.
 
@@ -157,8 +250,24 @@ def derive_identity(
     those declared versions. Pre-V3 legacy applications keep reading the old
     ``W9_*`` variables for compatibility.
     """
-    template = template if template is not None else read_installed_template(app_id)
-    effective_env = dict(env if env is not None else read_installed_env(app_id))
+    if snapshot is not None:
+        pending = []
+        if template is None:
+            pending.append("variables.json")
+        if env is None:
+            pending.append(".env")
+        if compose is None:
+            pending.append("docker-compose.yml")
+        if pending:
+            snapshot.prefetch(pending)
+    template = template if template is not None else (
+        read_installed_template(app_id, snapshot) if snapshot is not None
+        else read_installed_template(app_id)
+    )
+    effective_env = dict(env if env is not None else (
+        read_installed_env(app_id, snapshot) if snapshot is not None
+        else read_installed_env(app_id)
+    ))
     if container_env:
         effective_env.update({key: str(value) for key, value in container_env.items() if value is not None})
 
@@ -177,7 +286,12 @@ def derive_identity(
             if value == version:
                 return {"app_name": name, "dist": dist, "version": version}
 
-    images = _compose_images(compose if compose is not None else read_installed_compose(app_id))
+    images = _compose_images(
+        compose if compose is not None else (
+            read_installed_compose(app_id, snapshot) if snapshot is not None
+            else read_installed_compose(app_id)
+        )
+    )
     matched: set[tuple[str, str]] = set()
     services = template.get("services") if isinstance(template.get("services"), dict) else {}
     for service_name, declaration in services.items():

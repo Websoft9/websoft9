@@ -6,7 +6,15 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.services.installed_app_state import derive_identity, parse_env_text, resolve_declared_port
+from src.services.installed_app_state import (
+    derive_identity,
+    load_installed_app_snapshot,
+    parse_env_text,
+    read_installed_compose,
+    read_installed_env,
+    read_installed_template,
+    resolve_declared_port,
+)
 
 
 def _template(name, versions, services, dist="community"):
@@ -98,3 +106,54 @@ def test_port_placeholder_uses_env_value():
     assert resolve_declared_port("${JVB_PORT}", {"JVB_PORT": "10001"}) == 10001
     assert resolve_declared_port("${JVB_PORT}", {}) is None
     assert parse_env_text("JVB_PORT=10000\n# comment\n")["JVB_PORT"] == "10000"
+
+
+def test_snapshot_reads_each_repo_file_once_across_helpers():
+    calls = []
+    files = {
+        "variables.json": json.dumps({"name": "demo", "services": {"app": {}}}),
+        ".env": "DEMO_VERSION=1.0\n",
+        "docker-compose.yml": "services:\n  app:\n    image: example/app:1.0\n",
+    }
+
+    class Repository:
+        def get_file_raw_from_repo(self, app_id, path):
+            calls.append(path)
+            return files.get(path)
+
+    snapshot = load_installed_app_snapshot("demo", repository_factory=Repository)
+
+    assert read_installed_template("demo", snapshot)["name"] == "demo"
+    assert read_installed_template("demo", snapshot)["name"] == "demo"
+    assert read_installed_env("demo", snapshot)["DEMO_VERSION"] == "1.0"
+    assert read_installed_env("demo", snapshot)["DEMO_VERSION"] == "1.0"
+    assert read_installed_compose("demo", snapshot)["services"]["app"]["image"] == "example/app:1.0"
+    assert calls.count("variables.json") == 1
+    assert calls.count(".env") == 1
+    assert calls.count("docker-compose.yml") == 1
+    assert len(calls) == 3
+
+
+def test_snapshot_is_shared_by_identity_derivation():
+    calls = []
+    template = _template("kafka", ["4.4.0", "4.3.2"], {
+        "kafka": {"image": {"tagFrom": "edition"}},
+    })
+    files = {
+        "variables.json": json.dumps(template),
+        ".env": "KAFKA_VERSION=4.3.2\n",
+        "docker-compose.yml": "services:\n  kafka:\n    image: apache/kafka:4.3.2\n",
+    }
+
+    class Repository:
+        def get_file_raw_from_repo(self, app_id, path):
+            calls.append(path)
+            return files.get(path)
+
+    snapshot = load_installed_app_snapshot("kafka-demo", prefetch=False,
+                                           repository_factory=Repository)
+    identity = derive_identity("kafka-demo", snapshot=snapshot)
+
+    assert identity == {"app_name": "kafka", "dist": "community", "version": "4.3.2"}
+    assert len(calls) == 3
+    assert set(calls) == {"variables.json", ".env", "docker-compose.yml"}

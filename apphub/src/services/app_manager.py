@@ -75,7 +75,14 @@ from src.services.install_profile import (
     validate_external_database_connection,
 )
 from src.services.install_secrets import forget_install_secrets, initialize_install_secrets
-from src.services.installed_app_state import derive_identity, parse_env_text, read_installed_env, resolve_declared_port
+from src.services.installed_app_state import (
+    InstalledAppSnapshot,
+    derive_identity,
+    load_installed_app_snapshot,
+    parse_env_text,
+    read_installed_env,
+    resolve_declared_port,
+)
 from src.services.integration_credentials import IntegrationCredentialProvider
 from src.services.portainer_manager import PortainerManager
 from src.services.proxy_manager import ProxyManager
@@ -153,8 +160,14 @@ class AppManger:
         return app_env_format, app_name, app_dist, app_version, w9_url, w9_url_replace
 
     def _derive_app_identity(self, app_id: str, template: dict | None = None,
-                             container_env: dict[str, str] | None = None) -> dict[str, str | None]:
-        return derive_identity(app_id, template=template, container_env=container_env)
+                             container_env: dict[str, str] | None = None,
+                             snapshot: InstalledAppSnapshot | None = None) -> dict[str, str | None]:
+        return derive_identity(
+            app_id,
+            template=template,
+            container_env=container_env,
+            snapshot=snapshot,
+        )
 
     def _read_app_name_from_gitea_env(self, app_id: str) -> str | None:
         """Legacy fallback: read W9_APP_NAME from the .env file in the Gitea repo."""
@@ -190,11 +203,15 @@ class AppManger:
         }
     )
 
-    def _declared_datasource(self, app_id: str) -> dict[str, str]:
+    def _declared_datasource(self, app_id: str,
+                             snapshot: InstalledAppSnapshot | None = None) -> dict[str, str]:
         """Connection variables the instance template declares in ``database[]``."""
         try:
-            raw = GiteaManager().get_file_raw_from_repo(app_id, "variables.json")
-            variables = json.loads(raw) if raw else None
+            if snapshot is not None:
+                variables = snapshot.template
+            else:
+                raw = GiteaManager().get_file_raw_from_repo(app_id, "variables.json")
+                variables = json.loads(raw) if raw else None
         except Exception:
             return {}
         declaration = external_database_declaration_from_variables(variables)
@@ -230,24 +247,24 @@ class AppManger:
             "password": mapped.get("password") or env.get("W9_DB_PASSWORD_SET") or "",
         }
 
-    def _read_safe_app_env_from_gitea(self, app_id: str) -> dict[str, str]:
+    def _read_safe_app_env_from_gitea(self, app_id: str,
+                                      snapshot: InstalledAppSnapshot | None = None) -> dict[str, str]:
         try:
-            env_content = GiteaManager().get_file_raw_from_repo(app_id, ".env")
-            if not env_content:
+            if snapshot is not None:
+                entries = snapshot.env
+            else:
+                env_content = GiteaManager().get_file_raw_from_repo(app_id, ".env")
+                if not env_content:
+                    return {}
+                entries = parse_env_text(env_content)
+            if not entries:
                 return {}
-            entries: dict[str, str] = {}
-            for line in env_content.splitlines():
-                line = line.strip()
-                if not line or line.startswith("#") or "=" not in line:
-                    continue
-                key, value = line.split("=", 1)
-                entries[key.strip()] = value.strip().strip("'\"")
             allowed_keys = set(self._SAFE_ENV_KEYS)
             if entries.get("W9_DATABASE_MODE") == "external":
                 # Declaration-only templates name the connection variables
                 # themselves (``HOST``/``PORT`` for Odoo), so the allow list is
                 # extended from the repository instead of hard-coding keys.
-                allowed_keys |= set(self._declared_datasource(app_id))
+                allowed_keys |= set(self._declared_datasource(app_id, snapshot))
             return {key: value for key, value in entries.items() if key in allowed_keys}
         except Exception:
             return {}
@@ -297,7 +314,10 @@ class AppManger:
         return app_id
 
     @staticmethod
-    def _read_installed_template(app_id: str) -> dict:
+    def _read_installed_template(app_id: str,
+                                 snapshot: InstalledAppSnapshot | None = None) -> dict:
+        if snapshot is not None:
+            return snapshot.template
         try:
             raw = GiteaManager().get_file_raw_from_repo(app_id, "variables.json")
             template = json.loads(raw) if raw else {}
@@ -1004,7 +1024,11 @@ class AppManger:
                     stack_status = stack.get("Status", 0)
                     gitConfig = stack.get("GitConfig", {}) or {}
                     creationDate = stack.get("CreationDate", "")
-                    template = self._read_installed_template(stack_name) if gitConfig else {}
+                    snapshot = (
+                        load_installed_app_snapshot(stack_name, repository_factory=GiteaManager)
+                        if gitConfig else None
+                    )
+                    template = self._read_installed_template(stack_name, snapshot) if gitConfig else {}
                     has_service_access = service_access_capability(template) is True
                     domain_names = self._enrich_proxy_hosts(proxy_hosts_by_app.get(stack_name, []))
                     proxy_enabled = len(domain_names) > 0
@@ -1039,6 +1063,7 @@ class AppManger:
                         identity = self._derive_app_identity(
                             stack_name, template=template,
                             container_env=app_env_format if stack_status == 1 else None,
+                            snapshot=snapshot,
                         )
                         app_name = app_name or identity["app_name"]
                         app_dist = app_dist or identity["dist"]
@@ -1175,6 +1200,8 @@ class AppManger:
         readonly_install_state: bool = False,
         strict_exists: bool = False,
         include_volumes: bool = True,
+        snapshot: InstalledAppSnapshot | None = None,
+        proxy_hosts: list[dict] | None = None,
     ):
         """
         Get app by app_id
@@ -1182,7 +1209,16 @@ class AppManger:
         Args:
             app_id (str): The app id.
             endpointId (int, optional): The endpoint id. Defaults to None.
+            snapshot: Optional request-scoped repository snapshot to avoid
+                re-reading the installed repository files.
+            proxy_hosts: Optional proxy host list already fetched by the caller.
         """
+        def app_domain_names() -> list[dict]:
+            if proxy_hosts is not None:
+                target = self._service_proxy_target(app_id)
+                return [host for host in proxy_hosts if host.get("forward_host") == target]
+            return self._get_proxy_host_by_app_safe(app_id)
+
         try:
             portainerManager = PortainerManager()
             logo_map = self._get_available_app_logo_map(locale)
@@ -1217,7 +1253,7 @@ class AppManger:
                         message="App Not Found",
                         details=f"{app_id} Not Found",
                     )
-                domain_names = self._get_proxy_host_by_app_safe(app_id)
+                domain_names = app_domain_names()
                 proxy_enabled = len(domain_names) > 0
                 app_name = None
                 is_php_app, is_monitor_app = self._get_capability_flags(app_name)
@@ -1252,7 +1288,7 @@ class AppManger:
             # Get the creationDate
             creationDate = stack_info.get("CreationDate", "")
             # Get the domain_names by app_id from nginx proxy manager
-            domain_names = self._get_proxy_host_by_app_safe(app_id)
+            domain_names = app_domain_names()
             # Set the proxy_enabled
             proxy_enabled = False if not domain_names else True
             # Get the volumes by app_id from portainer
@@ -1261,7 +1297,10 @@ class AppManger:
             app_containers = portainerManager.get_containers_by_stack_name(app_id, endpointId) if stack_status == 1 else []
             stack_status, stack_error = self._resolve_stack_runtime_state(stack_status, app_containers)
             display_error = self._resolve_display_error(app_id, stack_error, readonly_install_state=readonly_install_state)
-            template = self._read_installed_template(app_id)
+            active_snapshot = snapshot if snapshot is not None else load_installed_app_snapshot(
+                app_id, prefetch=False, repository_factory=GiteaManager
+            )
+            template = self._read_installed_template(app_id, active_snapshot)
 
             # if stack is empty(status=2-inactive),can not get it
             if stack_status == 1:
@@ -1282,7 +1321,12 @@ class AppManger:
                 app_env_format, app_name, app_dist, app_version, w9_url, w9_url_replace = self._parse_app_env(app_env)
                 domain_names = self._enrich_proxy_hosts(domain_names, w9_url_replace, w9_url)
                 if not app_name or not app_dist or not app_version:
-                    identity = self._derive_app_identity(app_id, template=template, container_env=app_env_format)
+                    identity = self._derive_app_identity(
+                        app_id,
+                        template=template,
+                        container_env=app_env_format,
+                        snapshot=active_snapshot,
+                    )
                     app_name = app_name or identity["app_name"]
                     app_dist = app_dist or identity["dist"]
                     app_version = app_version or identity["version"]
@@ -1319,9 +1363,14 @@ class AppManger:
                 return appResponse
             else:
                 app_name = None
-                inactive_env = self._read_safe_app_env_from_gitea(app_id)
-                full_env = read_installed_env(app_id)
-                identity = self._derive_app_identity(app_id, template=template, container_env=full_env)
+                inactive_env = self._read_safe_app_env_from_gitea(app_id, active_snapshot)
+                full_env = read_installed_env(app_id, active_snapshot)
+                identity = self._derive_app_identity(
+                    app_id,
+                    template=template,
+                    container_env=full_env,
+                    snapshot=active_snapshot,
+                )
                 app_name = identity["app_name"]
                 inactive_app_dist = identity["dist"] or ""
                 inactive_app_version = identity["version"] or ""
@@ -1585,8 +1634,9 @@ class AppManger:
 
             if service_compose is None:
                 initialize_install_secrets(app_tmp_dir_path, app_id, app_name, settings)
+            interpolation_keys = set(declared_runtime.get("environment_interpolation") or ())
             for key, value in declared_runtime.get("environment", {}).items():
-                envHelper.set_value(key, value)
+                envHelper.set_value(key, value, compose_interpolation=key in interpolation_keys)
             if declared_runtime.get("environment"):
                 os.chmod(env_file_path, 0o600)
 

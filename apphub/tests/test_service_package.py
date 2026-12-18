@@ -434,6 +434,52 @@ def test_plan_normalizes_dotted_service_keys_for_container_names():
     }
 
 
+def test_runtime_marks_only_compose_interpolated_bindings(tmp_path):
+    variables = {
+        "name": "kafka",
+        "edition": [{"dist": "community", "version": ["4.4.0"]}],
+        "services": {
+            "kafka": {
+                "scope": "public",
+                "image": {"tagFrom": "edition"},
+                "bindings": [{
+                    "name": "KAFKA_ADVERTISED_LISTENERS",
+                    "value": "PLAINTEXT_HOST://${KAFKA_ADVERTISED_HOST}:${KAFKA_ADVERTISED_PORT},PLAINTEXT://{service.kafka}:19092",
+                }],
+                "ports": [{
+                    "port": 9092,
+                    "public": True,
+                    "bindings": [{"name": "KAFKA_ADVERTISED_PORT", "value": "{port}"}],
+                    "endpoints": [{"scheme": "kafka", "roles": ["mq"]}],
+                }],
+            },
+        },
+    }
+    (tmp_path / "variables.json").write_text(json.dumps(variables))
+    (tmp_path / "docker-compose.yml").write_text(
+        "services:\n  kafka:\n    image: apache/kafka:4.4.0\n    env_file: .env\n"
+    )
+    (tmp_path / ".env").write_text(
+        "KAFKA_ADVERTISED_HOST=localhost\nKAFKA_ADVERTISED_PORT=9092\n"
+    )
+    fields = service_install_fields(variables, tmp_path)["service_install"]
+    port_setting = fields["ports"][0]["setting"]
+    request = appInstall(
+        app_name="kafka", app_id="kafkademo", proxy_enabled=False,
+        domain_names=["192.0.2.10"],
+        edition={"dist": "community", "version": "4.4.0"},
+        settings={port_setting: "19092"},
+    )
+    runtime = {}
+    prepare_service_package(str(tmp_path), request, request.app_id, runtime=runtime)
+
+    assert runtime["environment"]["KAFKA_ADVERTISED_LISTENERS"] == (
+        "PLAINTEXT_HOST://${KAFKA_ADVERTISED_HOST}:${KAFKA_ADVERTISED_PORT},"
+        "PLAINTEXT://kafkademo:19092"
+    )
+    assert runtime["environment_interpolation"] == ["KAFKA_ADVERTISED_LISTENERS"]
+
+
 def test_plan_resolves_compose_image_environment_variables():
     services = {"main": WEB_SERVICE}
     compose = {"main": {"image": "redis:${REDIS_VERSION}"}}

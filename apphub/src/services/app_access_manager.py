@@ -30,7 +30,13 @@ from src.services.app_manager import AppManger
 from src.services.app_database_manager import AppDatabaseManager
 from src.services.service_package import add_compose_port_mapping, public_endpoint_ports, service_purpose
 from src.services.gitea_manager import GiteaManager
-from src.services.installed_app_state import is_declared_template, read_installed_env, resolve_declared_port
+from src.services.installed_app_state import (
+    InstalledAppSnapshot,
+    is_declared_template,
+    load_installed_app_snapshot,
+    read_installed_env,
+    resolve_declared_port,
+)
 from src.services.port_claims import expand_port_claim
 from src.services.portainer_manager import PortainerManager
 from src.services.proxy_manager import ProxyManager
@@ -83,8 +89,10 @@ def _access_roles(endpoint: Any) -> list[str]:
 
 
 class AppAccessManager:
-    @staticmethod
-    def _read_template(app_id: str) -> dict:
+    def _read_template(self, app_id: str) -> dict:
+        snapshot = getattr(self, "_active_template_snapshot", None)
+        if snapshot is not None and snapshot.app_id == app_id:
+            return snapshot.template
         try:
             raw = GiteaManager().get_file_raw_from_repo(app_id, "variables.json")
             template = json.loads(raw) if raw else {}
@@ -94,16 +102,32 @@ class AppAccessManager:
 
     def get_access_overview(self, app_id: str, endpoint_id: int | None = None, *,
                             public_host: str | None = None) -> AppAccessOverviewResponse:
+        snapshot = load_installed_app_snapshot(app_id, repository_factory=GiteaManager)
         manager = AppManger()
-        app = manager.get_app_by_id(app_id, endpoint_id, include_volumes=False)
-        template = self._read_template(app_id)
-        profile = self._resolve_profile(app_id, app, template)
+        proxy_manager = None
+        proxy_hosts_all = None
+        try:
+            proxy_manager = ProxyManager()
+            proxy_hosts_all = proxy_manager.get_proxy_hosts() or []
+        except Exception:
+            proxy_manager = None
+            proxy_hosts_all = []
+        app = manager.get_app_by_id(
+            app_id, endpoint_id, include_volumes=False,
+            snapshot=snapshot, proxy_hosts=proxy_hosts_all,
+        )
+        self._active_template_snapshot = snapshot
+        try:
+            template = self._read_template(app_id)
+        finally:
+            self._active_template_snapshot = None
+        profile = self._resolve_profile(app_id, app, template, snapshot)
         candidates = self._build_candidates(app.containers or [])
         declarations = template.get("services") if isinstance(template.get("services"), dict) else {}
-        file_env = read_installed_env(app_id)
+        file_env = read_installed_env(app_id, snapshot)
         env = {**file_env, **(getattr(app, "env", None) or {})}
         database_like_keys = self._database_like_port_keys(template, env)
-        services = AppDatabaseManager()._compose_services(app_id) if declarations else {}
+        services = AppDatabaseManager()._compose_services(app_id, snapshot) if declarations else {}
         runtime_services = self._services_from_containers(app.containers or [])
         targets: dict[str, str | None] = {}
         for name in declarations:
@@ -128,16 +152,19 @@ class AppAccessManager:
                     endpoint.get("scheme") in ("http", "https", "ws", "wss") for endpoint in endpoints
                 ):
                     web_targets.add(target)
-        # A database-only instance has no proxy target, so asking Nginx Proxy Manager for hosts
-        # and certificates only adds latency to the panel.
-        proxy_hosts = (self._get_proxy_hosts(app_id, profile, web_targets) if web_targets else
-                   self._get_proxy_hosts(app_id, profile) if profile.enabled else [])
-        proxy_manager = ProxyManager()
-        certificates = proxy_manager.get_all_certificates() or [] if profile.enabled or web_targets else []
+        # A database-only instance has no proxy target, so asking Nginx Proxy Manager for
+        # certificates only adds latency to the panel.
+        proxy_hosts = (self._get_proxy_hosts(app_id, profile, web_targets, proxy_manager, proxy_hosts_all)
+                       if web_targets else
+                       self._get_proxy_hosts(app_id, profile, None, proxy_manager, proxy_hosts_all)
+                       if profile.enabled else [])
+        certificates = (proxy_manager.get_all_certificates() or []
+                        if proxy_manager is not None and (profile.enabled or web_targets) else [])
         has_inner_certificate = any(
             isinstance(cert, dict) and cert.get("nice_name") == "websoft9-inner" for cert in certificates
         )
-        if profile.enabled and not has_inner_certificate and hasattr(proxy_manager, "ensure_inner_certificate"):
+        if (profile.enabled and proxy_manager is not None and not has_inner_certificate
+                and hasattr(proxy_manager, "ensure_inner_certificate")):
             try:
                 inner_cert = proxy_manager.ensure_inner_certificate()
                 if isinstance(inner_cert, dict) and inner_cert.get("id"):
@@ -576,9 +603,8 @@ class AppAccessManager:
         output = re.sub(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b[@-_]", "", output)
         return output.replace("\r\n", "\n").replace("\r", "\n")
 
-    @staticmethod
-    def _login_help(app_id: str, template: dict | None = None) -> Optional[str]:
-        template = template if template is not None else AppAccessManager._read_template(app_id)
+    def _login_help(self, app_id: str, template: dict | None = None) -> Optional[str]:
+        template = template if template is not None else self._read_template(app_id)
         help_data = template.get("help") if isinstance(template, dict) else None
         text = help_data.get("login") if isinstance(help_data, dict) else None
         return text if isinstance(text, str) and text.strip() else None
@@ -1905,9 +1931,10 @@ class AppAccessManager:
             return "https"
         return "http"
 
-    def _resolve_declared_profile(self, app_id: str, app: Any, template: dict) -> AppAccessProfile:
+    def _resolve_declared_profile(self, app_id: str, app: Any, template: dict,
+                                  snapshot: InstalledAppSnapshot | None = None) -> AppAccessProfile:
         declarations = template.get("services") if isinstance(template.get("services"), dict) else {}
-        file_env = read_installed_env(app_id)
+        file_env = read_installed_env(app_id, snapshot)
         env = {**file_env, **(getattr(app, "env", None) or {})}
         for name, declaration in declarations.items():
             if not isinstance(declaration, dict) or declaration.get("scope") != "public":
@@ -1966,10 +1993,11 @@ class AppAccessManager:
         return AppAccessProfile(enabled=False, source="unknown", locked=False,
                                 default_scheme="http", require_https=False)
 
-    def _resolve_profile(self, app_id: str, app: Any, template: dict | None = None) -> AppAccessProfile:
+    def _resolve_profile(self, app_id: str, app: Any, template: dict | None = None,
+                         snapshot: InstalledAppSnapshot | None = None) -> AppAccessProfile:
         template = template if template is not None else self._read_template(app_id)
         if is_declared_template(template):
-            return self._resolve_declared_profile(app_id, app, template)
+            return self._resolve_declared_profile(app_id, app, template, snapshot)
         builtin = self._resolve_builtin_profile(app_id, app, template)
         if builtin is not None:
             return builtin
@@ -2068,11 +2096,14 @@ class AppAccessManager:
         return candidates
 
     def _get_proxy_hosts(self, app_id: str, profile: AppAccessProfile,
-                         targets: set[str] | None = None) -> list[dict[str, Any]]:
+                         targets: set[str] | None = None,
+                         proxy_manager: ProxyManager | None = None,
+                         proxy_hosts: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
         aliases = {app_id, *(targets or ())}
         if profile.forward_host:
             aliases.add(profile.forward_host)
-        proxy_hosts = ProxyManager().get_proxy_hosts()
+        if proxy_hosts is None:
+            proxy_hosts = (proxy_manager or ProxyManager()).get_proxy_hosts()
         return [host for host in proxy_hosts if host.get("forward_host") in aliases]
 
     def _read_profile(self, app_id: str) -> Optional[dict[str, Any]]:

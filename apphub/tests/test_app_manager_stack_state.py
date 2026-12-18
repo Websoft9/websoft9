@@ -127,7 +127,7 @@ def test_get_apps_recognizes_package_metadata_without_access_snapshot(monkeypatc
 def test_get_app_by_id_preserves_declared_access_without_containers(monkeypatch, template, has_access):
     _patch_dependencies(monkeypatch)
     _clear_install_state()
-    monkeypatch.setattr(AppManger, '_read_installed_template', staticmethod(lambda app_id: template))
+    monkeypatch.setattr(AppManger, '_read_installed_template', staticmethod(lambda *_: template))
 
     app = AppManger().get_app_by_id('php_t87jd', endpointId=21)
 

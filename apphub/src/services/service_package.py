@@ -27,6 +27,7 @@ from src.services.external_database import (
 )
 from src.services.install_profile import external_database_datasource_values, get_external_database_type
 from src.services.secret_rules import _sign_jwt, load_service_secret_rules
+from src.utils.env_file import has_compose_env_reference
 
 
 URL_SCHEMES = {"http", "https", "ws", "wss"}
@@ -1136,6 +1137,10 @@ def _prepare_declared_service(template: Path, variables: dict, compose: dict, re
     if runtime is not None:
         runtime.update(
             environment=updates,
+            environment_interpolation=[
+                name for name, value in updates.items()
+                if isinstance(value, str) and has_compose_env_reference(value)
+            ],
             routes=routes,
             route_schemes=route_schemes,
             route_primary_domains=route_primaries,

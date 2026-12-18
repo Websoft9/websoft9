@@ -30,6 +30,7 @@ from src.schemas.appDatabase import (
 )
 from src.services.external_database import read_datasource
 from src.services.gitea_manager import GiteaManager
+from src.services.installed_app_state import InstalledAppSnapshot, load_installed_app_snapshot
 from src.services.portainer_manager import PortainerManager
 
 _EXPANSION = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(?:(:-|-)([^}]*))?\}|([A-Za-z_][A-Za-z0-9_]*))")
@@ -213,16 +214,20 @@ class ContainerProbe:
 class AppDatabaseManager:
     """Read ``database[]`` from the app repository and resolve it for display."""
 
-    def get_databases(self, app_id: str, endpoint_id: int | None = None) -> AppDatabasesResponse:
-        variables = self._read_variables(app_id)
+    def get_databases(self, app_id: str, endpoint_id: int | None = None, *,
+                      snapshot: InstalledAppSnapshot | None = None) -> AppDatabasesResponse:
+        snapshot = snapshot if snapshot is not None else load_installed_app_snapshot(
+            app_id, repository_factory=GiteaManager
+        )
+        variables = self._read_variables(app_id, snapshot)
         declaration, mode = self._extract_declaration(variables)
         if mode != "v2":
             return AppDatabasesResponse(app_id=app_id, declaration=mode, components=[])
 
-        project_env = self._project_env(app_id)
+        project_env = self._project_env(app_id, snapshot)
         legacy_external = (project_env.get("W9_DATABASE_MODE") or "").strip().lower() == "external"
         dictionary = self._type_dictionary()
-        compose_services = self._compose_services(app_id)
+        compose_services = self._compose_services(app_id, snapshot)
         if variables and variables.get("name") == "wordpress" and "services" in variables:
             legacy_external = "wordpress" in compose_services and "mysql" not in compose_services
         probe = ContainerProbe(app_id, endpoint_id)
@@ -252,6 +257,7 @@ class AppDatabaseManager:
                 external_active=component_external,
                 external_driver=self._external_driver(item, project_env) if component_external else None,
                 probe=probe,
+                snapshot=snapshot,
             )
             if component is not None:
                 components.append(component)
@@ -310,7 +316,10 @@ class AppDatabaseManager:
             return internal["driver"]
         return None
 
-    def _read_variables(self, app_id: str) -> dict[str, Any] | None:
+    def _read_variables(self, app_id: str,
+                        snapshot: InstalledAppSnapshot | None = None) -> dict[str, Any] | None:
+        if snapshot is not None:
+            return snapshot.template or None
         try:
             raw = GiteaManager().get_file_raw_from_repo(app_id, "variables.json")
         except Exception as exc:  # pragma: no cover - transport failures only
@@ -399,20 +408,31 @@ class AppDatabaseManager:
 
     # ── instance configuration ───────────────────────────────────────────
 
-    def _project_env(self, app_id: str) -> dict[str, str]:
+    def _project_env(self, app_id: str,
+                     snapshot: InstalledAppSnapshot | None = None) -> dict[str, str]:
+        if snapshot is not None:
+            return snapshot.env
         try:
             return parse_env_text(GiteaManager().get_file_raw_from_repo(app_id, ".env"))
         except Exception as exc:  # pragma: no cover - transport failures only
             logger.warning(f"Failed to read .env for {app_id}: {exc}")
             return {}
 
-    def _repo_file(self, app_id: str, path: str) -> str:
+    def _repo_file(self, app_id: str, path: str,
+                   snapshot: InstalledAppSnapshot | None = None) -> str:
+        if snapshot is not None:
+            return snapshot.raw(path)
         try:
             return GiteaManager().get_file_raw_from_repo(app_id, path) or ""
         except Exception:
             return ""
 
-    def _compose_services(self, app_id: str) -> dict[str, Any]:
+    def _compose_services(self, app_id: str,
+                          snapshot: InstalledAppSnapshot | None = None) -> dict[str, Any]:
+        if snapshot is not None:
+            document = snapshot.compose
+            services = document.get("services") if isinstance(document, dict) else None
+            return services if isinstance(services, dict) else {}
         for name in ("docker-compose.yml", "docker-compose.yaml"):
             try:
                 raw = GiteaManager().get_file_raw_from_repo(app_id, name)
@@ -435,6 +455,7 @@ class AppDatabaseManager:
         services: dict[str, Any],
         service: str | None,
         project_env: dict[str, str] | None = None,
+        snapshot: InstalledAppSnapshot | None = None,
     ) -> dict[str, str]:
         """Merge the service's ``env_file`` entries and its ``environment``."""
         if not service:
@@ -451,7 +472,7 @@ class AppDatabaseManager:
             path = entry.get("path") if isinstance(entry, dict) else entry
             if not isinstance(path, str) or not path or path.startswith("/") or ".." in Path(path).parts:
                 continue
-            env.update(parse_env_text(self._repo_file(app_id, path)))
+            env.update(parse_env_text(self._repo_file(app_id, path, snapshot)))
 
         declared_environment: dict[str, str] = {}
         environment = definition.get("environment")
@@ -515,6 +536,7 @@ class AppDatabaseManager:
         external_active: bool,
         external_driver: str | None,
         probe: ContainerProbe,
+        snapshot: InstalledAppSnapshot | None = None,
     ) -> AppDatabaseComponent | None:
         component_id = str(raw.get("id") or "").strip()
         providers = [item for item in raw.get("providers") or [] if isinstance(item, dict)]
@@ -551,7 +573,7 @@ class AppDatabaseManager:
         type_definition: dict[str, Any] = declared_type if isinstance(declared_type, dict) else {}
         resolver = EnvironmentResolver(
             project_env=project_env,
-            compose_env=self._compose_env(app_id, compose_services, service or None, project_env),
+            compose_env=self._compose_env(app_id, compose_services, service or None, project_env, snapshot),
             container_env=probe.env_for(service or None),
         )
 
