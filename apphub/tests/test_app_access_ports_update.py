@@ -120,9 +120,9 @@ def _group(service, port, protocol="tcp", *, domain=None, proxied=False, configu
     )
 
 
-def _setup(monkeypatch, *, compose, env="", metadata=None, groups=None, sources=None, containers=None):
+def _setup(monkeypatch, *, compose, env="", metadata=None, groups=None, sources=None, containers=None, template=None):
     files = {
-        "variables.json": json.dumps(TEMPLATE),
+        "variables.json": json.dumps(template or TEMPLATE),
         "docker-compose.yml": compose,
     }
     if env:
@@ -165,18 +165,8 @@ def test_batch_opens_ports_and_keeps_proxied_environment(monkeypatch):
     container_name: graylog-demo
 """
     env = "GRAYLOG_EXTERNAL_URL='http://graylog-web-access.create.websoft9.cn'\n"
-    metadata = {
-        "app_name": "graylog",
-        "service_access": {
-            "service": "graylog",
-            "container_port": 9000,
-            "protocol": "tcp",
-            "base_url": "http://graylog-web-access.create.websoft9.cn",
-            "proxied": True,
-        },
-    }
     repo, redeploy = _setup(
-        monkeypatch, compose=compose, env=env, metadata=metadata, groups=PROXIED_GROUPS
+        monkeypatch, compose=compose, env=env, groups=PROXIED_GROUPS
     )
 
     result = AppAccessManager().update_group_ports(
@@ -198,7 +188,7 @@ def test_batch_opens_ports_and_keeps_proxied_environment(monkeypatch):
     assert '"9002:5140/udp"' in compose_text
     assert repo.files[".env"]["content"] == env
     assert repo.env_updates == []
-    assert json.loads(repo.files[".websoft9/compose-metadata.json"]["content"]) == metadata
+    assert set(repo.files) == {"variables.json", "docker-compose.yml", ".env"}
     redeploy.assert_called_once_with("graylog-demo", None)
 
 
@@ -297,19 +287,9 @@ def test_batch_moves_direct_url_environment_and_metadata(monkeypatch):
       - "9001:9000/tcp"
 """
     env = "GRAYLOG_EXTERNAL_URL='http://192.0.2.10:9001'\n"
-    metadata = {
-        "app_name": "graylog",
-        "service_access": {
-            "service": "graylog",
-            "container_port": 9000,
-            "protocol": "tcp",
-            "base_url": "http://192.0.2.10:9001",
-            "proxied": False,
-        },
-    }
     groups = [_group("graylog", 9000, "tcp", configured_port=9001)]
     repo, redeploy = _setup(
-        monkeypatch, compose=compose, env=env, metadata=metadata, groups=groups
+        monkeypatch, compose=compose, env=env, groups=groups
     )
 
     result = AppAccessManager().update_group_ports(
@@ -322,9 +302,7 @@ def test_batch_moves_direct_url_environment_and_metadata(monkeypatch):
     assert '"9003:9000/tcp"' in compose_text
     assert "9001" not in compose_text
     assert "GRAYLOG_EXTERNAL_URL='http://192.0.2.10:9003'" in repo.files[".env"]["content"]
-    assert json.loads(repo.files[".websoft9/compose-metadata.json"]["content"])[
-        "service_access"
-    ]["base_url"] == "http://192.0.2.10:9003"
+    assert set(repo.files) == {"variables.json", "docker-compose.yml", ".env"}
     redeploy.assert_called_once()
 
 
@@ -336,19 +314,9 @@ def test_batch_closing_direct_port_clears_url_and_metadata(monkeypatch):
       - "9001:9000/tcp"
 """
     env = "GRAYLOG_EXTERNAL_URL='http://192.0.2.10:9001'\n"
-    metadata = {
-        "app_name": "graylog",
-        "service_access": {
-            "service": "graylog",
-            "container_port": 9000,
-            "protocol": "tcp",
-            "base_url": "http://192.0.2.10:9001",
-            "proxied": False,
-        },
-    }
     groups = [_group("graylog", 9000, "tcp", configured_port=9001)]
     repo, _ = _setup(
-        monkeypatch, compose=compose, env=env, metadata=metadata, groups=groups
+        monkeypatch, compose=compose, env=env, groups=groups
     )
 
     AppAccessManager().update_group_ports(
@@ -358,12 +326,10 @@ def test_batch_closing_direct_port_clears_url_and_metadata(monkeypatch):
 
     assert "ports" not in repo.files["docker-compose.yml"]["content"]
     assert "GRAYLOG_EXTERNAL_URL=''" in repo.files[".env"]["content"]
-    assert json.loads(repo.files[".websoft9/compose-metadata.json"]["content"])[
-        "service_access"
-    ]["base_url"] == ""
+    assert set(repo.files) == {"variables.json", "docker-compose.yml", ".env"}
 
 
-def test_batch_rolls_back_compose_and_env_when_metadata_write_fails(monkeypatch):
+def test_batch_rolls_back_compose_and_env_when_env_write_fails(monkeypatch):
     compose = """services:
   graylog:
     image: graylog/graylog:7.2
@@ -371,21 +337,11 @@ def test_batch_rolls_back_compose_and_env_when_metadata_write_fails(monkeypatch)
       - "9001:9000/tcp"
 """
     env = "GRAYLOG_EXTERNAL_URL='http://192.0.2.10:9001'\n"
-    metadata = {
-        "app_name": "graylog",
-        "service_access": {
-            "service": "graylog",
-            "container_port": 9000,
-            "protocol": "tcp",
-            "base_url": "http://192.0.2.10:9001",
-            "proxied": False,
-        },
-    }
     groups = [_group("graylog", 9000, "tcp", configured_port=9001)]
     repo, redeploy = _setup(
-        monkeypatch, compose=compose, env=env, metadata=metadata, groups=groups
+        monkeypatch, compose=compose, env=env, groups=groups
     )
-    repo.fail_path = ".websoft9/compose-metadata.json"
+    repo.fail_path = ".env"
 
     with pytest.raises(RuntimeError):
         AppAccessManager().update_group_ports(
@@ -460,10 +416,7 @@ def test_graylog_overview_exposes_declared_domain_actions(monkeypatch):
     monkeypatch.setattr(manager, "_login_help", lambda *a, **k: None)
     monkeypatch.setattr(manager, "_cli_commands", lambda *a, **k: [])
     monkeypatch.setattr(access_module.AppManger, "get_app_by_id", lambda *a, **k: app)
-    monkeypatch.setattr(
-        access_module.AppManger, "_read_compose_metadata_safe",
-        lambda self, app_id: metadata,
-    )
+    monkeypatch.setattr(access_module, "read_installed_env", lambda *_: {})
     monkeypatch.setattr(
         access_module.AppDatabaseManager, "_compose_services",
         lambda *a: {
@@ -522,10 +475,7 @@ def test_overview_builds_direct_entry_after_domain_removal(monkeypatch):
     monkeypatch.setattr(manager, "_login_help", lambda *a, **k: None)
     monkeypatch.setattr(manager, "_cli_commands", lambda *a, **k: [])
     monkeypatch.setattr(access_module.AppManger, "get_app_by_id", lambda *a, **k: app)
-    monkeypatch.setattr(
-        access_module.AppManger, "_read_compose_metadata_safe",
-        lambda self, app_id: metadata,
-    )
+    monkeypatch.setattr(access_module, "read_installed_env", lambda *_: {})
     monkeypatch.setattr(
         access_module.AppDatabaseManager, "_compose_services",
         lambda *a: {"graylog": {"container_name": "graylog-demo"}},
@@ -549,16 +499,6 @@ def test_generic_publish_fallback_updates_metadata_and_environment(monkeypatch):
         "variables.json": json.dumps(TEMPLATE),
         "docker-compose.yml": "services:\n  graylog:\n    image: graylog/graylog:7.2\n",
         ".env": "GRAYLOG_EXTERNAL_URL='http://old.example.test'\n",
-        ".websoft9/compose-metadata.json": json.dumps({
-            "app_name": "graylog",
-            "service_access": {
-                "service": "graylog",
-                "container_port": 9000,
-                "protocol": "tcp",
-                "base_url": "http://old.example.test",
-                "proxied": True,
-            },
-        }),
     })
     monkeypatch.setattr(access_module, "GiteaManager", lambda: repo)
     monkeypatch.setattr(port_allocator, "suggest_ports", lambda *a, **k: [{"port": 9007}])
@@ -597,11 +537,40 @@ def test_generic_publish_fallback_updates_metadata_and_environment(monkeypatch):
     compose_text = repo.files["docker-compose.yml"]["content"]
     assert "9007:9000/tcp" in compose_text
     assert "GRAYLOG_EXTERNAL_URL='http://192.0.2.10:9007'" in repo.files[".env"]["content"]
-    metadata = json.loads(repo.files[".websoft9/compose-metadata.json"]["content"])
-    assert metadata["service_access"]["base_url"] == "http://192.0.2.10:9007"
-    assert metadata["service_access"]["proxied"] is False
-    assert metadata["service_access"]["direct_base_url"] == "http://192.0.2.10:9007"
+    assert set(repo.files) == {"variables.json", "docker-compose.yml", ".env"}
     proxy.remove_proxy_host_by_id.assert_called_once_with(1)
+
+
+def test_batch_updates_placeholder_port_and_native_env(monkeypatch):
+    template = {
+        "name": "jitsi",
+        "services": {
+            "jvb": {
+                "scope": "public",
+                "ports": [{"port": "${JVB_PORT}", "protocol": "udp", "public": True, "usage": "conference-media"}],
+            },
+        },
+    }
+    compose = """services:
+  jvb:
+    image: jitsi/jvb:stable
+    ports:
+      - "10000:10000/udp"
+"""
+    repo, redeploy = _setup(
+        monkeypatch, template=template, compose=compose, env="JVB_PORT=10000\n",
+        groups=[_group("jvb", 10000, "udp", configured_port=10000)],
+    )
+
+    AppAccessManager().update_group_ports(
+        "jitsi-demo",
+        [{"service": "jvb", "container_port": 10000, "protocol": "udp", "mapped_port": 9008}],
+    )
+
+    compose_text = repo.files["docker-compose.yml"]["content"]
+    assert '"9008:9008/udp"' in compose_text
+    assert "JVB_PORT='9008'" in repo.files[".env"]["content"]
+    redeploy.assert_called_once()
 
 
 def test_update_ports_route_passes_batch_payload(monkeypatch):

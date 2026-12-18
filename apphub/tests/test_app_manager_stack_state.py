@@ -106,7 +106,7 @@ def test_get_apps_recognizes_package_metadata_without_access_snapshot(monkeypatc
     stack, = FakePortainerManager().get_stacks(21)
     stack['GitConfig'] = {'URL': 'https://git.example.test/app'}
     monkeypatch.setattr(FakePortainerManager, 'get_stacks', lambda *_: [stack])
-    monkeypatch.setattr(AppManger, '_read_compose_metadata_safe', lambda *_: {
+    monkeypatch.setattr(AppManger, '_derive_app_identity', lambda *args, **kwargs: {
         'app_name': 'sample', 'dist': 'community', 'version': '1.0',
     })
 
@@ -249,7 +249,6 @@ def test_detail_query_cannot_delete_failure_record(monkeypatch, tmp_path):
         'error': 'Proxy configuration failed',
     }
     manager = AppManger()
-    monkeypatch.setattr(manager, '_read_compose_metadata_safe', lambda app_id: {})
     detail = manager.get_app_by_id('php_t87jd', endpointId=21)
     assert detail.error == 'Proxy configuration failed'
     assert 'failed-install' in appInstallingError

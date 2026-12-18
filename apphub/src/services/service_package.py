@@ -727,7 +727,7 @@ def _declared_service_plan(template: Path, variables: dict, compose: dict, *, di
                                     package_paths=frozenset(path.relative_to(template).as_posix()
                                                             for path in template.glob("versions/*/*.yml")),
                                     env=env)
-    port_settings = _install_port_settings(variables)
+    port_settings = _install_port_settings(variables, env)
     service_env = {key: _inline_environment(service) for key, service in compose["services"].items()}
     drivers = json.loads(Path(__file__).with_name("database-types.json").read_text(encoding="utf-8"))
     inputs = plan_service_install_inputs(variables, drivers, load_service_secret_rules(),
@@ -1004,8 +1004,9 @@ def _prepare_declared_service(template: Path, variables: dict, compose: dict, re
             raw_port = settings.get(rows[group_id][0])
             groups[group_id] = InstallPortGroup(id=group_id, mapped_port=raw_port,
                                                domains=request.domain_names, primary_domain=request.domain_names[0])
-    published, routes, route_schemes, port_urls, mapped_ports, occupied, used_domains = {}, [], {}, {}, {}, set(), set()
+    published, routes, route_schemes, route_primaries, port_urls, mapped_ports, occupied, used_domains = {}, [], {}, {}, {}, {}, set(), set()
     tls_routes = set()
+    port_env_updates: dict[str, str] = {}
     direct_host = request.direct_host
     if not direct_host and not request.proxy_enabled:
         direct_host = (request.domain_names or [None])[0]
@@ -1017,12 +1018,16 @@ def _prepare_declared_service(template: Path, variables: dict, compose: dict, re
             if raw_port is not None or (group and (group.mapped_port is not None or group.domains)):
                 raise ValueError("Cannot expose a replaced database service")
             continue
+        port_variable = row.get("port_variable")
         url = ""
         scheme = next((endpoint["scheme"] for endpoint in row["endpoints"] if endpoint.get("scheme") in URL_SCHEMES), None)
         if raw_port is not None:
             if not re.fullmatch(r"[0-9]{1,5}", str(raw_port)) or not 1 <= int(raw_port) <= 65535:
                 raise ValueError("Invalid host port")
             host_port = int(raw_port)
+            if port_variable:
+                port = host_port
+                port_env_updates[port_variable] = str(host_port)
             if (host_port, protocol) in occupied or (group and group.mapped_port != host_port):
                 raise ValueError("Duplicate or inconsistent host port")
             occupied.add((host_port, protocol))
@@ -1046,6 +1051,7 @@ def _prepare_declared_service(template: Path, variables: dict, compose: dict, re
             target = topology["container_names"][service_key]
             routes.append((service_key, group.domains, target, port))
             route_schemes[(target, port)] = "https" if scheme in {"https", "wss"} else "http"
+            route_primaries[(target, port)] = group.primary_domain
             if secure:
                 tls_routes.add((target, port))
         port_urls[(service_key, port, protocol)] = url
@@ -1067,14 +1073,20 @@ def _prepare_declared_service(template: Path, variables: dict, compose: dict, re
     _prune_removed_service_resources(rendered, removed_definitions)
     updates = _declared_environment(variables, topology, env, inputs, settings, app_id, compose,
                                     external_connections)
+    updates.update(port_env_updates)
     binding_names = set(updates)
     for service_key, declaration in variables["services"].items():
         if service_key in removed:
             continue
         for port in declaration.get("ports", []):
-            identity = (service_key, port["port"], port.get("protocol", "tcp"))
+            port_value = port["port"]
+            if isinstance(port_value, str):
+                match = re.fullmatch(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", port_value.strip())
+                if match and match.group(1) in port_env_updates:
+                    port_value = int(port_env_updates[match.group(1)])
+            identity = (service_key, port_value, port.get("protocol", "tcp"))
             url = port_urls.get(identity, "")
-            has_domain = any(route_service == service_key and route_port == port["port"]
+            has_domain = any(route_service == service_key and route_port == port_value
                              for route_service, _, _, route_port in routes) and identity[2] == "tcp"
             if port.get("requireDomain") is True and not has_domain:
                 raise CustomException(
@@ -1126,6 +1138,7 @@ def _prepare_declared_service(template: Path, variables: dict, compose: dict, re
             environment=updates,
             routes=routes,
             route_schemes=route_schemes,
+            route_primary_domains=route_primaries,
             tls_routes=tls_routes,
             requires_image_auth=bool(topology.get("requires_image_auth")),
             image_auth_registry=topology.get("image_auth_registry"),
@@ -1332,20 +1345,45 @@ def _is_web_install_port(row: dict) -> bool:
     )
 
 
-def _install_port_settings(variables: dict) -> dict[str, dict]:
+def _resolve_install_port(value: object, env: dict[str, str] | None = None) -> int | None:
+    if type(value) is int:
+        return value if 1 <= value <= 65535 else None
+    if not isinstance(value, str):
+        return None
+    match = re.fullmatch(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", value.strip())
+    if match is None:
+        return None
+    raw = str((env or {}).get(match.group(1), "")).strip()
+    if re.fullmatch(r"[0-9]{1,5}", raw):
+        number = int(raw)
+        if 1 <= number <= 65535:
+            return number
+    return None
+
+
+def _install_port_settings(variables: dict, env: dict[str, str] | None = None) -> dict[str, dict]:
     inventory = service_install_inventory(variables)
     single_web = sum(_is_web_install_port(row) for row in inventory) == 1
     settings = {}
     for row in inventory:
-        port = row["container_port"]
-        if row["scope"] == "none" or type(port) is not int or not 1 <= port <= 65535 or row["protocol"] not in ("tcp", "udp"):
+        raw_port = row["container_port"]
+        port = _resolve_install_port(raw_port, env)
+        if (row["scope"] == "none" or port is None or not 1 <= port <= 65535
+                or row["protocol"] not in ("tcp", "udp")):
             continue
+        port_variable = None
+        if isinstance(raw_port, str):
+            match = re.fullmatch(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", raw_port.strip())
+            port_variable = match.group(1) if match else None
+        resolved_row = {**row, "container_port": port, **(
+            {"port_variable": port_variable} if port_variable else {}
+        )}
         name, protocol = row["service"], row["protocol"]
-        if single_web and _is_web_install_port(row):
+        if single_web and _is_web_install_port(resolved_row):
             setting = "W9_HTTP_PORT_SET"
         else:
             setting = f"W9_{name}_{port}_{protocol}_PORT_SET"
-        settings[setting] = row
+        settings[setting] = resolved_row
     return settings
 
 

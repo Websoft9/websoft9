@@ -28,6 +28,7 @@ class PortChange:
     container_port: int
     protocol: str
     mapped_port: Optional[int]
+    container_port_after: Optional[int] = None
 
 
 def _protocol_of(entry) -> str:
@@ -101,7 +102,8 @@ def rewrite_group_ports(compose_text: str, changes: Iterable[PortChange]) -> str
             raise ValueError(f"Duplicate port group {change.service}:{change.container_port}/{protocol}")
         seen.add(identity)
         normalized.setdefault(change.service, []).append(
-            PortChange(change.service, change.container_port, protocol, change.mapped_port)
+            PortChange(change.service, change.container_port, protocol, change.mapped_port,
+                       change.container_port_after)
         )
 
     document = load_compose_document(compose_text) or {}
@@ -118,7 +120,7 @@ def rewrite_group_ports(compose_text: str, changes: Iterable[PortChange]) -> str
         targets = {(change.container_port, change.protocol) for change in service_changes}
         additions = [
             DoubleQuotedScalarString(
-                f"{change.mapped_port}:{change.container_port}/{change.protocol}"
+                f"{change.mapped_port}:{change.container_port_after or change.container_port}/{change.protocol}"
             )
             for change in service_changes
             if change.mapped_port is not None

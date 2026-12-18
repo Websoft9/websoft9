@@ -40,6 +40,7 @@ const driverLabels: Record<string, string> = {
     chroma: 'Chroma',
     weaviate: 'Weaviate',
     solr: 'Solr',
+    external: 'External database',
 }
 
 const roleKeys: Record<string, string> = {

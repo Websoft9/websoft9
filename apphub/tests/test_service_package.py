@@ -1272,3 +1272,48 @@ def test_v3_external_database_requires_whitelist_and_declared_driver(tmp_path):
     })
     with pytest.raises(CustomException):
         prepare_service_package(str(tmp_path), unsupported_driver, unsupported_driver.app_id)
+
+
+def test_placeholder_port_is_configurable_and_keeps_container_port_in_sync(tmp_path):
+    variables = {
+        "name": "jitsi",
+        "edition": [{"dist": "community", "version": ["1.0"]}],
+        "services": {
+            "web": {
+                "scope": "public", "image": {"tagFrom": "edition"},
+                "ports": [{"port": 8443, "usage": "web-access", "public": True,
+                           "endpoints": [{"roles": ["web"], "scheme": "https", "path": "/"}]}],
+            },
+            "jvb": {
+                "scope": "public", "image": {"tagFrom": "edition"},
+                "ports": [{"port": "${JVB_PORT}", "usage": "conference-media", "protocol": "udp", "public": True}],
+            },
+        },
+    }
+    compose = {
+        "services": {
+            "web": {"image": "jitsi/web:1.0", "ports": ["8443:8443"]},
+            "jvb": {
+                "image": "jitsi/jvb:1.0",
+                "ports": ["${JVB_PORT}:${JVB_PORT}/udp"],
+                "environment": ["JVB_PORT=${JVB_PORT}"],
+            },
+        },
+    }
+    (tmp_path / "variables.json").write_text(json.dumps(variables), encoding="utf-8")
+    (tmp_path / "docker-compose.yml").write_text(yaml.safe_dump(compose), encoding="utf-8")
+    (tmp_path / ".env").write_text("JVB_PORT=10000\n", encoding="utf-8")
+    request = appInstall(
+        app_name="jitsi", app_id="jitsidemo", proxy_enabled=True, domain_names=["jitsi.example.com"],
+        edition={"dist": "community", "version": "1.0"},
+        settings={"W9_jvb_10000_udp_PORT_SET": "9008"},
+    )
+    runtime = {}
+    rendered = prepare_service_package(str(tmp_path), request, request.app_id, runtime=runtime)
+
+    assert runtime["environment"]["JVB_PORT"] == "9008"
+    assert rendered["services"]["jvb"]["ports"] == ["9008:9008/udp"]
+    assert service_install_fields(variables, tmp_path)["service_install"]["ports"]
+    port_rows = service_install_fields(variables, tmp_path)["service_install"]["ports"]
+    jvb = next(row for row in port_rows if row["service"] == "jvb")
+    assert (jvb["container_port"], jvb["protocol"], jvb["public"]) == (10000, "udp", True)

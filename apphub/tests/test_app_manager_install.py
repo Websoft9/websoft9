@@ -113,7 +113,12 @@ def install(monkeypatch, tmp_path):
         def __init__(self):
             self.created = []
             self.provisioned = []
+            self.primary = []
             self.create_error = None
+
+        def set_primary_domain(self, proxy_id, domain):
+            self.primary.append((proxy_id, domain))
+            return {'id': proxy_id, 'meta': {'websoft9': {'primary_domain': domain}}}
 
         def create_proxy_by_app(self, domain_names, app_id, forward_port, advanced_config=None, forward_scheme='http'):
             if self.create_error:
@@ -270,7 +275,7 @@ def caddy_install(install, monkeypatch):
         captured['compose'] = yaml.safe_load((workspace / 'docker-compose.yml').read_text())
         captured['env'] = dotenv_values(workspace / '.env')
         captured['variables'] = json.loads((workspace / 'variables.json').read_text())
-        captured['metadata'] = json.loads((workspace / '.websoft9' / 'compose-metadata.json').read_text())
+        captured['has_websoft9'] = (workspace / '.websoft9').exists()
         captured['workspace'] = workspace
 
     monkeypatch.setattr(install.manager, '_init_local_repo_and_push_to_remote', push)
@@ -290,9 +295,7 @@ def test_caddy_deploys_from_a_rendered_snapshot(caddy_install, proxy_enabled):
     assert service['container_name'] == 'caddy-ab123'
     assert service.get('ports') == (None if proxy_enabled else ['19001:80/tcp'])
     assert not {'W9_ID', 'W9_APP_NAME', 'W9_DIST', 'W9_VERSION'} & captured['env'].keys()
-    assert {key: captured['metadata'][key] for key in ('app_name', 'dist', 'version')} == {
-        'app_name': 'caddy', 'dist': 'community', 'version': 'latest',
-    }
+    assert captured['has_websoft9'] is False
     assert 'W9_URL' not in captured['env']
     assert 'services' in captured['variables']
     assert install.state.secrets == []
@@ -344,7 +347,7 @@ def test_declared_install_persists_metadata_without_web_access_snapshot(caddy_in
 
     _install(install, payload, tracked_app_id='caddy-ab123')
 
-    assert captured['metadata'] == {'app_name': 'caddy', 'dist': 'community', 'version': 'latest'}
+    assert captured['has_websoft9'] is False
     assert not {'W9_ID', 'W9_APP_NAME', 'W9_DIST', 'W9_VERSION'} & captured['env'].keys()
 
 
@@ -542,15 +545,7 @@ def test_wordpress_push_receives_declared_runtime(install, monkeypatch):
         assert compose['services']['wordpress']['env_file'] == '.env'
         assert compose['services']['wordpress']['container_name'].startswith('wordpress-')
         assert compose['services']['mysql']['environment']['MYSQL_PASSWORD'] == 'generated'
-        metadata = json.loads((directory / '.websoft9' / 'compose-metadata.json').read_text())
-        assert metadata['app_name'] == 'wordpress'
-        assert metadata['service_access']['base_url'] == 'http://wp.example.com'
-        assert metadata['service_access']['forward_host'] == compose['services']['wordpress']['container_name']
-        assert {key: metadata['service_access'][key] for key in ('service', 'container_port', 'protocol')} == {
-            'service': 'wordpress', 'container_port': 80, 'protocol': 'tcp',
-        }
-        assert metadata['service_access']['endpoints'] == [{'roles': ['admin'], 'path': '/wp-admin'}]
-        assert 'generated' not in json.dumps(metadata)
+        assert not (directory / '.websoft9').exists()
         install.state.pushed.append((path, url))
 
     install.manager._init_local_repo_and_push_to_remote = push

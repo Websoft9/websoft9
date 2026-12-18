@@ -75,6 +75,7 @@ from src.services.install_profile import (
     validate_external_database_connection,
 )
 from src.services.install_secrets import forget_install_secrets, initialize_install_secrets
+from src.services.installed_app_state import derive_identity, parse_env_text, read_installed_env, resolve_declared_port
 from src.services.integration_credentials import IntegrationCredentialProvider
 from src.services.portainer_manager import PortainerManager
 from src.services.proxy_manager import ProxyManager
@@ -151,22 +152,12 @@ class AppManger:
 
         return app_env_format, app_name, app_dist, app_version, w9_url, w9_url_replace
 
-    def _read_compose_metadata_safe(self, app_id: str) -> dict[str, Any]:
-        try:
-            from src.services.compose_app_manager import _read_compose_metadata
-
-            return _read_compose_metadata(GiteaManager(), app_id)
-        except Exception:
-            return {}
+    def _derive_app_identity(self, app_id: str, template: dict | None = None,
+                             container_env: dict[str, str] | None = None) -> dict[str, str | None]:
+        return derive_identity(app_id, template=template, container_env=container_env)
 
     def _read_app_name_from_gitea_env(self, app_id: str) -> str | None:
-        """Fallback: read W9_APP_NAME from the .env file in the Gitea repo.
-
-        When an app-store app becomes Inactive, container ENV is unavailable
-        and the compose-metadata.json may not exist.  The .env file stored in
-        the Gitea repo contains the original W9_APP_NAME and can be used to
-        determine app_official.
-        """
+        """Legacy fallback: read W9_APP_NAME from the .env file in the Gitea repo."""
         try:
             gitea = GiteaManager()
             env_content = gitea.get_file_raw_from_repo(app_id, ".env")
@@ -303,8 +294,7 @@ class AppManger:
             return []
 
     def _service_proxy_target(self, app_id: str) -> str:
-        access = self._read_compose_metadata_safe(app_id).get("service_access") or {}
-        return access.get("forward_host") or app_id
+        return app_id
 
     @staticmethod
     def _read_installed_template(app_id: str) -> dict:
@@ -1014,12 +1004,13 @@ class AppManger:
                     stack_status = stack.get("Status", 0)
                     gitConfig = stack.get("GitConfig", {}) or {}
                     creationDate = stack.get("CreationDate", "")
+                    template = self._read_installed_template(stack_name) if gitConfig else {}
+                    has_service_access = service_access_capability(template) is True
                     domain_names = self._enrich_proxy_hosts(proxy_hosts_by_app.get(stack_name, []))
                     proxy_enabled = len(domain_names) > 0
                     app_name = None
                     app_dist = None
                     app_version = None
-                    has_service_access = False
                     app_env_format: dict[str, str] = {}
                     stack_containers = containers_by_project.get(stack_name, [])
                     stack_status, stack_error = self._resolve_stack_runtime_state(stack_status, stack_containers)
@@ -1044,20 +1035,14 @@ class AppManger:
                             )
                             domain_names = self._enrich_proxy_hosts(domain_names, w9_url_replace, w9_url)
 
-                    if not app_name and gitConfig:
-                        metadata = self._read_compose_metadata_safe(stack_name)
-                        app_name = metadata.get("app_name")
-                        app_dist = metadata.get("dist")
-                        app_version = metadata.get("version")
-                        if metadata.get("service_access"):
-                            has_service_access = True
-                            target = metadata["service_access"].get("forward_host") or stack_name
-                            domain_names = self._enrich_proxy_hosts(proxy_hosts_by_app.get(target, []))
-
-                    # Fallback for Inactive apps: read W9_APP_NAME from Gitea .env
-                    # (container ENV is unavailable when containers are stopped)
-                    if not app_name and gitConfig:
-                        app_name = self._read_app_name_from_gitea_env(stack_name)
+                    if gitConfig and (not app_name or not app_dist or not app_version):
+                        identity = self._derive_app_identity(
+                            stack_name, template=template,
+                            container_env=app_env_format if stack_status == 1 else None,
+                        )
+                        app_name = app_name or identity["app_name"]
+                        app_dist = app_dist or identity["dist"]
+                        app_version = app_version or identity["version"]
 
                     is_php_app, is_monitor_app = self._get_capability_flags(app_name)
 
@@ -1296,20 +1281,11 @@ class AppManger:
 
                 app_env_format, app_name, app_dist, app_version, w9_url, w9_url_replace = self._parse_app_env(app_env)
                 domain_names = self._enrich_proxy_hosts(domain_names, w9_url_replace, w9_url)
-
-                compose_metadata = self._read_compose_metadata_safe(app_id)
-                if not app_dist:
-                    metadata_dist = compose_metadata.get("dist")
-                    if isinstance(metadata_dist, str) and metadata_dist.strip():
-                        app_dist = metadata_dist.strip()
-                if not app_name:
-                    metadata_name = compose_metadata.get("app_name")
-                    if isinstance(metadata_name, str) and metadata_name.strip():
-                        app_name = metadata_name.strip()
-                if not app_version:
-                    metadata_version = compose_metadata.get("version")
-                    if isinstance(metadata_version, str) and metadata_version.strip():
-                        app_version = metadata_version.strip()
+                if not app_name or not app_dist or not app_version:
+                    identity = self._derive_app_identity(app_id, template=template, container_env=app_env_format)
+                    app_name = app_name or identity["app_name"]
+                    app_dist = app_dist or identity["dist"]
+                    app_version = app_version or identity["version"]
 
                 is_php_app, is_monitor_app = self._get_capability_flags(app_name)
 
@@ -1319,7 +1295,7 @@ class AppManger:
                 appResponse = AppResponse(
                     app_id=app_id,
                     endpointId=endpointId,
-                    has_service_access=bool(compose_metadata.get("service_access")),
+                    has_service_access=service_access_capability(template) is True,
                     has_access=service_access_capability(template),
                     has_databases=self._app_is_database(template),
                     app_name=app_name,
@@ -1344,23 +1320,17 @@ class AppManger:
             else:
                 app_name = None
                 inactive_env = self._read_safe_app_env_from_gitea(app_id)
-                compose_metadata = self._read_compose_metadata_safe(app_id)
-                inactive_app_dist = str(compose_metadata.get("dist") or "").strip()
-                metadata_name = compose_metadata.get("app_name")
-                if isinstance(metadata_name, str) and metadata_name.strip():
-                    app_name = metadata_name.strip()
-                # Fallback: read W9_APP_NAME from Gitea .env when metadata is missing
-                # (app-store apps may not have compose-metadata.json)
-                if not app_name:
-                    app_name = inactive_env.get("W9_APP_NAME") or self._read_app_name_from_gitea_env(app_id)
-                metadata_version = compose_metadata.get("version")
-                inactive_app_version = str(metadata_version or "").strip()
+                full_env = read_installed_env(app_id)
+                identity = self._derive_app_identity(app_id, template=template, container_env=full_env)
+                app_name = identity["app_name"]
+                inactive_app_dist = identity["dist"] or ""
+                inactive_app_version = identity["version"] or ""
                 is_php_app, is_monitor_app = self._get_capability_flags(app_name)
                 is_compose = bool(gitConfig) and not bool(app_name)
                 appResponse = AppResponse(
                     app_id=app_id,
                     endpointId=endpointId,
-                    has_service_access=bool(compose_metadata.get("service_access")),
+                    has_service_access=service_access_capability(template) is True,
                     has_access=service_access_capability(template),
                     has_databases=self._app_is_database(template),
                     app_name=app_name,
@@ -1593,17 +1563,6 @@ class AppManger:
                 compose_path = Path(app_tmp_dir_path, "docker-compose.yml")
                 compose_path.chmod(0o600)
                 compose_path.write_text(format_service_compose(service_compose), encoding="utf-8")
-                metadata = {"app_name": app_name, "dist": appInstall.edition.dist, "version": app_version}
-                if access := declared_runtime.get("service_access"):
-                    metadata["service_access"] = access
-                if external_database_selections:
-                    metadata["database_selections"] = {
-                        service: {"mode": "external", "driver": selection.driver}
-                        for service, selection in external_database_selections.items()
-                    }
-                metadata_path = Path(app_tmp_dir_path, ".websoft9", "compose-metadata.json")
-                metadata_path.parent.mkdir(exist_ok=True)
-                metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
             else:
                 shutil.copytree(local_path, app_tmp_dir_path, dirs_exist_ok=True)
                 materialize_profile_template(app_tmp_dir_path, profile)
@@ -1861,6 +1820,11 @@ class AppManger:
                         proxy = proxy_manager.create_proxy_by_app(route_domains, target, forward_port, forward_scheme=forward_scheme)
                         if isinstance(proxy, dict) and proxy.get("id") is not None:
                             created_proxy_ids.append(proxy["id"])
+                            primary_domain = (declared_runtime.get("route_primary_domains") or {}).get((target, forward_port))
+                            if not primary_domain and route_domains:
+                                primary_domain = route_domains[0]
+                            if primary_domain:
+                                proxy_manager.set_primary_domain(proxy["id"], primary_domain)
                         if (target, forward_port) in declared_runtime["tls_routes"]:
                             if not isinstance(proxy, dict) or proxy.get("id") is None:
                                 raise CustomException(500, "Certificate Provisioning Failed", "Unable to identify the new proxy host.")
@@ -2865,9 +2829,28 @@ class AppManger:
         asyncio.run(self.redeploy_app(app_id, False, endpointId))
         return {"root_url": next_root_url, "updated": True}
 
+    def _wordpress_service_port(self, app_id: str) -> tuple[str, int]:
+        template = self._read_installed_template(app_id)
+        env = read_installed_env(app_id)
+        services = template.get("services") if isinstance(template.get("services"), dict) else {}
+        for service_name, declaration in services.items():
+            if not isinstance(declaration, dict):
+                continue
+            for port in declaration.get("ports") or []:
+                if not isinstance(port, dict):
+                    continue
+                endpoints = port.get("endpoints") or []
+                if not any(isinstance(endpoint, dict) and endpoint.get("scheme") in {"http", "https"} for endpoint in endpoints):
+                    continue
+                number = resolve_declared_port(port.get("port"), env)
+                if number is not None:
+                    return service_name, number
+        raise CustomException(409, "Invalid Request", "WordPress service port declaration is missing")
+
     def _update_wordpress_service_root_url(self, app_id: str, domain: str, endpoint_id: int) -> dict[str, Any]:
+        service_name, service_port = self._wordpress_service_port(app_id)
         proxy = next((host for host in self.get_proxys_by_app(app_id, endpoint_id) or []
-                      if str(host.get("forward_port")) == "80"
+                      if str(host.get("forward_port")) == str(service_port)
                       and host.get("enabled", True) and domain in (host.get("domain_names") or [])), None)
         if proxy is None:
             raise CustomException(400, "Invalid Request", f"{domain} is not bound to the WordPress service")
@@ -2879,42 +2862,26 @@ class AppManger:
     def _write_wordpress_service_url(self, app_id: str, next_url: str, proxied: bool, endpoint_id: int | None,
                                      *, publish_port: int | None = None, after_deploy=None) -> bool:
         repository = GiteaManager()
-        path = ".websoft9/compose-metadata.json"
-        metadata_file = repository.read_repo_text_file(app_id, path)
-        metadata = json.loads(metadata_file["content"])
-        access = metadata.get("service_access")
-        if not isinstance(access, dict):
-            raise CustomException(409, "Invalid Request", "WordPress service access metadata is missing")
         env_file = repository.read_repo_text_file(app_id, ".env")
-        from io import StringIO
-
-        from dotenv import dotenv_values
-
         site_variables = {"WP_HOME": next_url, "WP_SITEURL": next_url}
         compose_path = "docker-compose.yml"
         compose_file = None
         updated_compose = None
         if publish_port is not None:
+            service_name, service_port = self._wordpress_service_port(app_id)
             compose_file = repository.read_repo_text_file(app_id, compose_path)
             updated_compose = add_compose_port_mapping(
-                compose_file["content"], "wordpress", f"{publish_port}:80/tcp", lambda service: bool(service.get("ports")),
+                compose_file["content"], service_name, f"{publish_port}:{service_port}/tcp",
+                lambda service: bool(service.get("ports")),
             )
             if updated_compose is None:
                 raise CustomException(409, "Conflict", "The installed WordPress port configuration has changed.")
-            site_variables["W9_HTTP_PORT_SET"] = str(publish_port)
-            access["direct_base_url"] = next_url
-        environment = dotenv_values(stream=StringIO(env_file["content"]), interpolate=False)
-        if publish_port is None and bool(access.get("proxied")) == proxied and access.get("base_url", "") == next_url and all(
-            (environment.get(key) or "") == value for key, value in site_variables.items()
-        ):
+        environment = parse_env_text(env_file["content"])
+        if publish_port is None and all(environment.get(key) == value for key, value in site_variables.items()):
             return False
-        if proxied and not access.get("proxied") and access.get("base_url"):
-            access["direct_base_url"] = access["base_url"]
-        access.update(base_url=next_url, proxied=proxied)
         env_update = repository.update_env_variables(
             app_id, site_variables, expected_sha=env_file["sha"],
         )
-        metadata_update = None
         compose_update = None
         deployed = False
         try:
@@ -2922,13 +2889,12 @@ class AppManger:
                 compose_update = repository.write_repo_text_file(
                     app_id, compose_path, updated_compose, sha=compose_file["sha"],
                 )
-            metadata_update = repository.write_repo_text_file(app_id, path, json.dumps(metadata), sha=metadata_file["sha"])
             asyncio.run(self.redeploy_app(app_id, False, endpoint_id))
             deployed = True
             if after_deploy is not None:
                 after_deploy()
         except Exception:
-            for file, original, update in ((path, metadata_file, metadata_update), (compose_path, compose_file, compose_update),
+            for file, original, update in ((compose_path, compose_file, compose_update),
                                            (".env", env_file, env_update)):
                 if update and update.get("sha"):
                     try:

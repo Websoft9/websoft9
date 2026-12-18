@@ -30,8 +30,6 @@ from src.utils.env_file import format_env_assignment
 from src.utils.file_manager import FileHelper
 from src.utils.password_generator import PasswordGenerator
 
-COMPOSE_METADATA_PATH = ".websoft9/compose-metadata.json"
-
 _W9_NETWORK = os.getenv("W9_NETWORK", "websoft9")
 
 

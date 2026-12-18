@@ -484,3 +484,20 @@ def test_a_named_certificate_wins_over_its_domains():
 
     assert response['certificate_name'] == 'letsencrypt-app'
     assert response['ssl_forced'] is True
+
+
+def test_primary_domain_meta_is_merged_without_dropping_npm_fields(proxy):
+    proxy.nginx.proxy_hosts = [EXISTING_PROXY_HOST]
+
+    proxy.set_primary_domain(4, 'wordpress.example.com')
+
+    updated = proxy.nginx.update_calls[-1]['json']
+    assert updated['meta']['keep'] == 'me'
+    assert updated['meta']['websoft9']['primary_domain'] == 'wordpress.example.com'
+    assert ProxyManager.primary_domain_from_host(updated) == 'wordpress.example.com'
+    proxy.nginx.proxy_hosts = [{'id': 4, **updated}]
+
+    proxy.clear_primary_domain(4)
+    cleared = proxy.nginx.update_calls[-1]['json']
+    assert cleared['meta']['keep'] == 'me'
+    assert 'websoft9' not in cleared['meta']

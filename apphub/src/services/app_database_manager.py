@@ -220,39 +220,37 @@ class AppDatabaseManager:
             return AppDatabasesResponse(app_id=app_id, declaration=mode, components=[])
 
         project_env = self._project_env(app_id)
-        external_active = (project_env.get("W9_DATABASE_MODE") or "").strip().lower() == "external"
-        metadata = self._read_compose_metadata(app_id)
-        raw_selections = metadata.get("database_selections") if isinstance(metadata, dict) else None
-        database_selections = {
-            str(service): selection for service, selection in (raw_selections or {}).items()
-            if isinstance(service, str) and isinstance(selection, dict)
-        } if isinstance(raw_selections, dict) else {}
+        legacy_external = (project_env.get("W9_DATABASE_MODE") or "").strip().lower() == "external"
         dictionary = self._type_dictionary()
         compose_services = self._compose_services(app_id)
         if variables and variables.get("name") == "wordpress" and "services" in variables:
-            external_active = "wordpress" in compose_services and "mysql" not in compose_services
-        external_active = external_active or bool(database_selections)
+            legacy_external = "wordpress" in compose_services and "mysql" not in compose_services
         probe = ContainerProbe(app_id, endpoint_id)
 
         components: list[AppDatabaseComponent] = []
+        any_external = False
         for item in declaration:
             component_id = str(item.get("id") or "").strip()
-            selection = database_selections.get(component_id)
             providers = [provider for provider in item.get("providers") or [] if isinstance(provider, dict)]
-            has_external = any(provider.get("type") == "external" for provider in providers)
+            external_provider = next((provider for provider in providers if provider.get("type") == "external"), None)
             internal = next((provider for provider in providers if provider.get("type") == "internal"), None)
             internal_service = str(internal.get("service") or component_id).strip() if internal else ""
-            component_external = bool(selection) or (
-                has_external and internal_service and internal_service not in compose_services
+            component_external = bool(
+                external_provider is not None and (
+                    (internal_service and internal_service not in compose_services)
+                    or (internal is None and self._external_bindings_present(item, project_env))
+                    or legacy_external
+                )
             )
+            any_external = any_external or component_external
             component = self._resolve_component(
                 app_id=app_id,
                 raw=item,
                 dictionary=dictionary,
                 compose_services=compose_services,
                 project_env=project_env,
-                external_active=external_active or component_external,
-                external_driver=str(selection.get("driver") or "").strip() if selection else None,
+                external_active=component_external,
+                external_driver=self._external_driver(item, project_env) if component_external else None,
                 probe=probe,
             )
             if component is not None:
@@ -261,24 +259,56 @@ class AppDatabaseManager:
         return AppDatabasesResponse(
             app_id=app_id,
             declaration="v2",
-            external_active=external_active,
+            external_active=any_external or legacy_external,
             components=components,
         )
 
     # ── declaration ──────────────────────────────────────────────────────
 
-    def _read_compose_metadata(self, app_id: str) -> dict[str, Any] | None:
-        try:
-            raw = GiteaManager().get_file_raw_from_repo(app_id, ".websoft9/compose-metadata.json")
-        except Exception:
-            return None
-        if not raw:
-            return None
-        try:
-            payload = json.loads(raw)
-        except json.JSONDecodeError:
-            return None
-        return payload if isinstance(payload, dict) else None
+    @staticmethod
+    def _external_bindings_present(component: dict[str, Any], project_env: dict[str, str]) -> bool:
+        for binding in component.get("bindings") or []:
+            if not isinstance(binding, dict):
+                continue
+            name = binding.get("name")
+            if isinstance(name, str) and name and str(project_env.get(name) or "").strip():
+                return True
+        datasource = component.get("datasource")
+        if isinstance(datasource, dict):
+            sources = datasource.get("variables") if isinstance(datasource.get("variables"), dict) else datasource
+            for key, raw in sources.items():
+                if isinstance(raw, str) and str(project_env.get(raw) or "").strip():
+                    if key in {"host", "port", "database", "name", "user", "password", "url", "name_key"}:
+                        return True
+        return False
+
+    @staticmethod
+    def _external_driver(component: dict[str, Any], project_env: dict[str, str]) -> str | None:
+        providers = [item for item in component.get("providers") or [] if isinstance(item, dict)]
+        external = next((item for item in providers if item.get("type") == "external"), None)
+        drivers = [str(item).strip() for item in (external or {}).get("drivers") or [] if isinstance(item, str) and item.strip()]
+        for binding in component.get("bindings") or []:
+            if not isinstance(binding, dict):
+                continue
+            name, expression = binding.get("name"), binding.get("value")
+            if not isinstance(name, str) or not isinstance(expression, str) or "{url}" not in expression:
+                continue
+            value = str(project_env.get(name) or "").strip()
+            scheme = urlsplit(value).scheme.lower() if "://" in value else ""
+            if scheme in {"postgres", "postgresql"}:
+                return "postgresql"
+            if scheme == "mysql":
+                return "mysql"
+            if scheme == "mariadb":
+                return "mariadb"
+        if len(drivers) == 1:
+            return drivers[0]
+        if drivers:
+            return "external"
+        internal = next((item for item in providers if item.get("type") == "internal"), None)
+        if isinstance(internal, dict) and isinstance(internal.get("driver"), str):
+            return internal["driver"]
+        return None
 
     def _read_variables(self, app_id: str) -> dict[str, Any] | None:
         try:
