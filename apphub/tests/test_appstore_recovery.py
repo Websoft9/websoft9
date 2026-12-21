@@ -518,6 +518,7 @@ def test_unavailable_official_assets_do_not_gate_local_library_validation(monkey
 def test_v3_install_entrypoints_validate_and_deploy_the_accepted_package(monkeypatch, tmp_path, local):
     from src.api.v1.routers import app as routes
     from src.schemas.appInstall import appInstall
+    from src.services import app_install_service
     from src.services.service_package import prepare_service_package, service_package_revision
 
     library = tmp_path / "apps"
@@ -543,15 +544,15 @@ def test_v3_install_entrypoints_validate_and_deploy_the_accepted_package(monkeyp
 
     manager = SimpleNamespace(create_installation_tracking=lambda *_: ("oracle-demo", "tracking"),
                               install_app=lambda payload, endpoint, app_id, tracking, root: read_plan(payload, endpoint, root))
-    monkeypatch.setattr(routes, "ConfigManager", lambda *_: SimpleNamespace(get_value=lambda *_: str(library)))
-    monkeypatch.setattr(routes, "require_appstore_assets", lambda: None)
+    monkeypatch.setattr(app_install_service, "ConfigManager", lambda *_: SimpleNamespace(get_value=lambda *_: str(library)))
+    monkeypatch.setattr(app_install_service, "require_appstore_assets", lambda: None)
     monkeypatch.setattr(routes, "resolve_local_app_store_root", lambda: tmp_path)
     monkeypatch.setattr(routes, "get_local_app_store_apps", lambda: [
         {"key": "oracle", "distribution": [{"key": "enterprise", "value": ["latest"]}]},
     ])
-    monkeypatch.setattr(routes, "install_validate", read_plan)
-    monkeypatch.setattr(routes, "AppManger", lambda: manager)
-    monkeypatch.setattr(routes, "Thread", lambda **kwargs: SimpleNamespace(start=lambda: workers.append(kwargs["target"])))
+    monkeypatch.setattr(app_install_service, "install_validate", read_plan)
+    monkeypatch.setattr(app_install_service, "AppManger", lambda: manager)
+    monkeypatch.setattr(app_install_service, "Thread", lambda **kwargs: SimpleNamespace(start=lambda: workers.append(kwargs["target"])))
     endpoint = routes.local_apps_install if local else routes.apps_install
     assert asyncio.run(endpoint(request, None)).tracking_id == "tracking"
     compose.write_text("services:\n  oracle:\n    image: oracle:updated\n")
@@ -649,6 +650,59 @@ def test_entrypoint_recovers_before_starting_consumers_even_when_recovery_fails(
     recovery = tmp_path / "recover.sh"
     recovery.write_text('#!/bin/bash\necho "recover:$1" >> "$TRACE"\nexit 1\n')
     recovery.chmod(0o700)
+    harness = tmp_path / "entrypoint.sh"
+    harness.write_text(
+        text[: -len('main "$@"')]
+        + """
+ensure_data_managed_paths() { :; }
+log_event() { :; }
+write_status() { :; }
+sync_runtime_config() { :; }
+ensure_product_runtime_state() { :; }
+write_appstore_startup_state() { :; }
+start_supervisor() { echo supervisor >> "$TRACE"; }
+sync_appstore_assets() { echo remote >> "$TRACE"; }
+ensure_platform_network() { :; }
+start_apphub_core() { :; }
+prepull_volume_backup_image() { :; }
+bootstrap_product_auth() { :; }
+bootstrap_platform_gateway() { :; }
+bootstrap_gitea() { :; }
+bootstrap_portainer() { :; }
+bootstrap_nginx_proxy_manager() { :; }
+update_runtime_status() { :; }
+monitor_runtime() { :; }
+shutdown_supervisor() { :; }
+main
+"""
+    )
+    result = subprocess.run(
+        ["bash", str(harness)],
+        env={
+            **os.environ,
+            "TRACE": str(trace),
+            "WEBSOFT9_PLATFORM_ASSET_SYNC_SCRIPT": str(recovery),
+            "WEBSOFT9_DATA_ROOT": str(tmp_path / "data"),
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert trace.read_text().splitlines() == ["recover:--recover-only", "supervisor", "remote"]
+
+
+def test_entrypoint_runs_a_non_executable_python_appstore_script(tmp_path):
+    script = Path(__file__).resolve().parents[2] / "docker/scripts/platform-entrypoint.sh"
+    text = script.read_text().rstrip()
+    trace = tmp_path / "trace"
+    recovery = tmp_path / "recover.py"
+    recovery.write_text(
+        "import os, sys\n"
+        "from pathlib import Path\n"
+        "Path(os.environ['TRACE']).open('a', encoding='utf-8').write('recover:' + ' '.join(sys.argv[1:]) + '\\n')\n"
+        "raise SystemExit(1)\n"
+    )
+    recovery.chmod(0o644)
     harness = tmp_path / "entrypoint.sh"
     harness.write_text(
         text[: -len('main "$@"')]

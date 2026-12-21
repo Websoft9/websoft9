@@ -357,6 +357,7 @@ export function MyAppAccessPanel({ appId, appName, showAccessTables = false, dat
     const [deleteReplacementDomain, setDeleteReplacementDomain] = useState<string | null>(null)
     const [deleteDialogError, setDeleteDialogError] = useState<string | null>(null)
     const [showCredentialsDialog, setShowCredentialsDialog] = useState(false)
+    const [credentialsDialogRoles, setCredentialsDialogRoles] = useState<string[] | null>(null)
     const [visibleCredKeys, setVisibleCredKeys] = useState<Set<string>>(new Set())
     const customCertKeyFileRef = useRef<HTMLInputElement | null>(null)
     const customCertPemFileRef = useRef<HTMLInputElement | null>(null)
@@ -448,11 +449,18 @@ export function MyAppAccessPanel({ appId, appName, showAccessTables = false, dat
         return () => controller.abort()
     }, [isBindDialogOpen, bindDialogProxyId, appId])
     const canOpenCredentials = Boolean(data?.credentials?.length || data?.cli_commands?.length)
-    const renderCredentialsTrigger = () => <button type="button" className="myapps-access-cred-link" aria-haspopup="dialog"
+    const renderCredentialsTrigger = (roles?: string[]) => <button type="button" className="myapps-access-cred-link" aria-haspopup="dialog"
         aria-label={t('myAppsDetailPage.accessPanel.openCredentials')} title={t('myAppsDetailPage.accessPanel.openCredentials')}
-        onClick={() => setShowCredentialsDialog(true)}>{t('myAppsDetailPage.accessPanel.viewCredentials')}</button>
-    const initialCredentials = data?.credentials?.filter(credential => credential.kind === 'initial') ?? []
-    const loginCredentials = data?.credentials?.filter(credential => credential.kind !== 'initial') ?? []
+        onClick={() => {
+            setCredentialsDialogRoles(roles?.length ? roles : null)
+            setShowCredentialsDialog(true)
+        }}>{t('myAppsDetailPage.accessPanel.viewCredentials')}</button>
+    const dialogCredentialRoles = credentialsDialogRoles ?? []
+    const dialogCredentials = data?.credentials?.filter(credential =>
+        !dialogCredentialRoles.length || !credential.roles?.length
+        || credential.roles.some(role => dialogCredentialRoles.includes(role))) ?? []
+    const initialCredentials = dialogCredentials.filter(credential => credential.kind === 'initial')
+    const loginCredentials = dialogCredentials.filter(credential => credential.kind !== 'initial')
     const hasRoleCredentials = (role: string) => (data?.credentials ?? []).some(
         credential => !credential.roles?.length || credential.roles.includes(role))
     const credentialNote = (items: Array<{ note?: string | null }>) => {
@@ -1704,7 +1712,7 @@ ${customCertIntermediate.trim()}`
                                                     {showResultNetwork && (entry || address ? (
                                                         <td>{network ? <code>{network}</code> : null}</td>
                                                     ) : null)}
-                                                    {canOpenCredentials && <td>{showCredentials ? renderCredentialsTrigger() : null}</td>}
+                                                    {canOpenCredentials && <td>{showCredentials ? renderCredentialsTrigger(credentialRoles) : null}</td>}
                                                     <td className="myapps-access-more-cell">
                                                         {primaryAddress && (
                                                             <IconButton size="small" aria-haspopup="menu"
@@ -2812,7 +2820,7 @@ ${customCertIntermediate.trim()}`
 
             {showAccessTables && showCredentialsDialog && canOpenCredentials && <SurfaceDialog
                 open
-                onClose={() => setShowCredentialsDialog(false)}
+                onClose={() => { setShowCredentialsDialog(false); setCredentialsDialogRoles(null) }}
                 aria-labelledby={`myapps-credentials-title-${appId}`}
                 scope="content"
                 scopeRect={scopeRect ?? null}
@@ -2830,7 +2838,7 @@ ${customCertIntermediate.trim()}`
                         <Typography id={`myapps-credentials-title-${appId}`} component="h2" sx={{ fontSize: 16, fontWeight: 700, color: palette.text }}>
                             {t('myAppsDetailPage.accessPanel.credentialsViewTitle')}
                         </Typography>
-                        <IconButton aria-label={t('myAppsDetailPage.accessPanel.closeCredentials')} onClick={() => setShowCredentialsDialog(false)} size="small">
+                        <IconButton aria-label={t('myAppsDetailPage.accessPanel.closeCredentials')} onClick={() => { setShowCredentialsDialog(false); setCredentialsDialogRoles(null) }} size="small">
                             <X size={16} />
                         </IconButton>
                     </Box>
@@ -2846,7 +2854,7 @@ ${customCertIntermediate.trim()}`
                         ))}
                     </Box>
                     <Box sx={{ px: 2.25, py: 1.25, display: 'flex', justifyContent: 'flex-end', borderTop: `1px solid ${palette.divider}`, backgroundColor: palette.dialogBg }}>
-                        <Button variant="outlined" onClick={() => setShowCredentialsDialog(false)} sx={{ borderRadius: 0 }}>
+                        <Button variant="outlined" onClick={() => { setShowCredentialsDialog(false); setCredentialsDialogRoles(null) }} sx={{ borderRadius: 0 }}>
                             {t('myAppsDetailPage.accessPanel.dismissCredentials')}
                         </Button>
                     </Box>

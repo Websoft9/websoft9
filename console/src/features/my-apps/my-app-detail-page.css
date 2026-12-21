@@ -33,7 +33,7 @@
 }
 
 .myapps-access-table.is-network .myapps-access-col-service {
-    width: 162px;
+    width: 236px;
 }
 
 .myapps-access-table.is-network .myapps-access-col-port {
@@ -41,7 +41,7 @@
 }
 
 .myapps-access-table.is-network .myapps-access-col-domain {
-    min-width: 220px;
+    min-width: 160px;
 }
 
 .myapps-access-table.is-network .myapps-access-col-entry {
@@ -73,7 +73,7 @@
 }
 
 .myapps-access-table.is-result .myapps-access-col-service {
-    width: 150px;
+    width: 200px;
 }
 
 .myapps-access-table.is-result .myapps-access-col-entry {
@@ -1177,7 +1177,10 @@ button.myapps-access-chip-star:disabled {
         padding-inline: 8px;
     }
 
-    .myapps-access-table.is-result .myapps-access-col-service,
+    .myapps-access-table.is-result .myapps-access-col-service {
+        width: 112px;
+    }
+
     .myapps-access-table.is-result .myapps-access-col-entry {
         width: 80px;
     }

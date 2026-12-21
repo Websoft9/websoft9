@@ -7,12 +7,12 @@ enabled on a cloud marketplace build, and every mutating step requires an authen
 """
 
 import json
-import threading
 from types import SimpleNamespace
 
 import pytest
 
 from src.core.exception import CustomException
+from src.schemas.appInstallAcceptedResponse import AppInstallAcceptedResponse
 from src.services import setup_wizard as wizard_module
 from src.services.setup_wizard import SetupWizardService, _get_default_edition, _normalize_app_id
 
@@ -354,33 +354,25 @@ def test_marking_platform_init_complete_moves_to_ready(tmp_path):
 @pytest.fixture
 def installer(tmp_path, monkeypatch, catalog):
     calls = {}
-    threads = []
 
     class FakeAppManager:
         def get_available_apps(self, locale):
             return [_catalog_app()]
 
-        def create_installation_tracking(self, payload):
-            calls['payload'] = payload
-            return 'shop_ab123', 'tracking-1'
-
-        def install_app(self, payload, endpoint_id, tracked_app_id, tracking_id):
-            calls['installed'] = (payload, endpoint_id, tracked_app_id, tracking_id)
-
-    class FakeThread:
-        def __init__(self, target=None, args=(), daemon=None):
-            threads.append({'target': target, 'args': args, 'daemon': daemon})
-
-        def start(self):
-            threads[-1]['started'] = True
+    def fake_accept(payload, endpoint_id):
+        calls['payload'] = payload
+        calls['accepted'] = (payload, endpoint_id)
+        return AppInstallAcceptedResponse(
+            message='Success',
+            details='The app is installing and can be viewed through My Apps.',
+            app_id='shop_ab123',
+            tracking_id='tracking-1',
+        )
 
     monkeypatch.setattr(wizard_module, 'AppManger', lambda: FakeAppManager())
     monkeypatch.setattr(wizard_module, 'PortainerManager', lambda: SimpleNamespace(get_local_endpoint_id=lambda: 42))
-    monkeypatch.setattr(
-        wizard_module, 'install_validate', lambda payload, endpoint_id: calls.setdefault('validated', (payload, endpoint_id))
-    )
-    monkeypatch.setattr(threading, 'Thread', FakeThread)
-    return SimpleNamespace(service=_service(tmp_path), calls=calls, threads=threads)
+    monkeypatch.setattr(wizard_module, 'accept_store_install', fake_accept)
+    return SimpleNamespace(service=_service(tmp_path), calls=calls)
 
 
 def test_install_uses_the_wizard_defaults(installer):
@@ -393,10 +385,9 @@ def test_install_uses_the_wizard_defaults(installer):
     assert payload.edition.version == '1.2.0'
     assert payload.proxy_enabled is False
     assert payload.domain_names == ['shop.example.com']
-    assert installer.calls['validated'][1] == 42
-    # 安装在线程里跑,向导立刻返回 tracking id
-    assert installer.threads[0]['started'] is True
-    assert installer.threads[0]['daemon'] is True
+    assert installer.calls['accepted'][1] == 42
+    # 安装通过共享入口在后台线程执行,向导立刻返回 tracking id
+    assert len(installer.calls) == 2
 
 
 def test_user_inputs_override_catalog_settings(installer):
@@ -421,7 +412,7 @@ def test_a_failed_precheck_is_recorded_and_reported(installer, monkeypatch):
     def failing(payload, endpoint_id):
         raise CustomException(400, 'Invalid Request', 'port 8080 is already in use')
 
-    monkeypatch.setattr(wizard_module, 'install_validate', failing)
+    monkeypatch.setattr(wizard_module, 'accept_store_install', failing)
 
     with pytest.raises(CustomException) as error:
         installer.service.install_app({'domain_name': 'shop.example.com'}, 'token')
@@ -431,7 +422,7 @@ def test_a_failed_precheck_is_recorded_and_reported(installer, monkeypatch):
     assert state['current_step'] == 'app_init_failed'
     assert state['last_error']['code'] == 'INSTALL_VALIDATION_FAILED'
     assert state['last_error']['retryable'] is True
-    assert installer.threads == []
+    assert 'payload' not in installer.calls
 
 
 def test_the_install_state_records_the_pending_app(installer):
@@ -442,6 +433,253 @@ def test_the_install_state_records_the_pending_app(installer):
     assert state['tracking_id'] == 'tracking-1'
     assert state['pending_app_id'] == 'shop_ab123'
     assert state['installed_app_id'] is None
+
+
+# ── V3 default install payload ────────────────────────────────────────────
+
+
+def _v3_service_install(service, port, *, scheme='http', setting=None, extra_ports=None, role='web'):
+    ports = [{
+        'service': service,
+        'scope': 'public',
+        'container_port': port,
+        'protocol': 'tcp',
+        'public': True,
+        'endpoints': [{'roles': [role], 'scheme': scheme, 'path': '/'}],
+        'setting': setting or 'W9_HTTP_PORT_SET',
+    }]
+    ports.extend(extra_ports or [])
+    return {
+        'declared': True,
+        'service': service,
+        'container_port': port,
+        'protocol': 'tcp',
+        'role': role,
+        'ports': ports,
+        'inventory': [],
+        'default_scheme': 'https' if scheme == 'https' else 'http',
+        'requires_image_auth': False,
+    }
+
+
+def _v3_installer(tmp_path, monkeypatch, app, *, suggested_port=9101):
+    calls = {}
+    suggested = []
+
+    class FakeAppManager:
+        def get_available_apps(self, locale):
+            return [app]
+
+    def fake_suggest(keys, protocols, exclude=()):
+        suggested.append((keys, protocols))
+        return [{'key': key, 'port': suggested_port + index} for index, key in enumerate(keys)]
+
+    def fake_accept(payload, endpoint_id):
+        calls['payload'] = payload
+        calls['endpoint_id'] = endpoint_id
+        return AppInstallAcceptedResponse(
+            message='Success',
+            details='accepted',
+            app_id=f'{payload.app_name}_ab123',
+            tracking_id='tracking-v3',
+        )
+
+    monkeypatch.setattr(wizard_module, 'AppManger', lambda: FakeAppManager())
+    monkeypatch.setattr(wizard_module, 'PortainerManager', lambda: SimpleNamespace(get_local_endpoint_id=lambda: 42))
+    monkeypatch.setattr(wizard_module, 'suggest_ports', fake_suggest)
+    monkeypatch.setattr(wizard_module, 'accept_store_install', fake_accept)
+    service = _service(tmp_path, metadata={'app_slug': str(app['key']), 'default_locale': 'zh'})
+    return SimpleNamespace(service=service, calls=calls, suggested=suggested)
+
+
+def _v3_app(**overrides):
+    app = _catalog_app(
+        key='influxdb',
+        distribution=[{'key': 'community', 'value': ['2.9', 'latest', '3-core']}],
+        is_web_app=True,
+        settings={},
+        package_revision='a' * 64,
+        service_install_versions={
+            'community': {
+                '2.9': _v3_service_install('influxdb', 8086),
+                'latest': _v3_service_install('influxdb', 8086),
+                '3-core': _v3_service_install('influxdb', 8181, role='api'),
+            }
+        },
+    )
+    app.update(overrides)
+    return app
+
+
+def test_v3_web_app_default_install_routes_the_default_version_port(tmp_path, monkeypatch):
+    installer = _v3_installer(tmp_path, monkeypatch, _v3_app())
+
+    result = installer.service.install_app({'domain_name': 'shop.example.com'}, 'token')
+
+    assert result == {'tracking_id': 'tracking-v3', 'current_step': 'app_init_running'}
+    payload = installer.calls['payload']
+    assert payload.edition.version == '3-core'
+    assert payload.proxy_enabled is True
+    assert payload.domain_names == ['shop.example.com']
+    assert payload.direct_host == 'shop.example.com'
+    assert payload.package_revision == 'a' * 64
+    assert len(payload.port_groups) == 1
+    group = payload.port_groups[0]
+    assert group.id == 'influxdb:8181/tcp'
+    assert group.mapped_port is None
+    assert group.domains == ['shop.example.com']
+    assert group.primary_domain == 'shop.example.com'
+    assert 'W9_HTTP_PORT_SET' not in payload.settings
+    assert installer.calls['endpoint_id'] == 42
+    assert installer.service._load_state()['pending_app_id'] == 'influxdb_ab123'
+
+
+def test_v3_non_web_app_default_install_opens_declared_port(tmp_path, monkeypatch):
+    app = _v3_app(
+        key='postgresql',
+        distribution=[{'key': 'community', 'value': ['19', '18']}],
+        is_web_app=False,
+        service_install_versions={
+            'community': {
+                '19': _v3_service_install(
+                    'postgres', 5432, scheme='postgresql', setting='W9_postgres_5432_tcp_PORT_SET', role='db'
+                ),
+                '18': None,
+            }
+        },
+    )
+    installer = _v3_installer(tmp_path, monkeypatch, app, suggested_port=9101)
+
+    installer.service.install_app({'domain_name': 'db.example.com'}, 'token')
+
+    payload = installer.calls['payload']
+    assert payload.edition.version == '19'
+    assert payload.proxy_enabled is False
+    assert payload.direct_host == 'db.example.com'
+    assert payload.settings['W9_postgres_5432_tcp_PORT_SET'] == '9101'
+    assert len(payload.port_groups) == 1
+    assert payload.port_groups[0].id == 'postgres:5432/tcp'
+    assert payload.port_groups[0].mapped_port == 9101
+    assert payload.port_groups[0].domains == []
+    assert installer.suggested == [(['W9_postgres_5432_tcp_PORT_SET'], [['tcp']])]
+
+
+def test_v3_web_app_keeps_domain_route_and_opens_extra_public_port(tmp_path, monkeypatch):
+    app = _v3_app(
+        key='oracle',
+        distribution=[{'key': 'community', 'value': ['latest', '21.3.0-xe', '18.4.0-xe']}],
+        is_web_app=True,
+        service_install_versions={
+            'community': {
+                'latest': _v3_service_install(
+                    'oracleex',
+                    5500,
+                    scheme='https',
+                    role='admin',
+                    extra_ports=[{
+                        'service': 'oracleex',
+                        'scope': 'public',
+                        'container_port': 1521,
+                        'protocol': 'tcp',
+                        'public': True,
+                        'endpoints': [{'roles': ['db'], 'scheme': 'oracle'}],
+                        'setting': 'W9_oracleex_1521_tcp_PORT_SET',
+                    }],
+                ),
+                '21.3.0-xe': _v3_service_install(
+                    'oracleex',
+                    5500,
+                    scheme='https',
+                    role='admin',
+                    extra_ports=[{
+                        'service': 'oracleex',
+                        'scope': 'public',
+                        'container_port': 1521,
+                        'protocol': 'tcp',
+                        'public': True,
+                        'endpoints': [{'roles': ['db'], 'scheme': 'oracle'}],
+                        'setting': 'W9_oracleex_1521_tcp_PORT_SET',
+                    }],
+                ),
+                '18.4.0-xe': None,
+            }
+        },
+    )
+    installer = _v3_installer(tmp_path, monkeypatch, app, suggested_port=9102)
+
+    installer.service.install_app({'domain_name': 'oracle.example.com'}, 'token')
+
+    payload = installer.calls['payload']
+    assert payload.edition.version == '21.3.0-xe'
+    assert payload.proxy_enabled is True
+    groups = {group.id: group for group in payload.port_groups}
+    assert groups['oracleex:5500/tcp'].domains == ['oracle.example.com']
+    assert groups['oracleex:5500/tcp'].mapped_port is None
+    assert groups['oracleex:1521/tcp'].mapped_port == 9102
+    assert groups['oracleex:1521/tcp'].domains == []
+    assert payload.settings['W9_oracleex_1521_tcp_PORT_SET'] == '9102'
+
+
+def test_v3_web_app_with_an_ip_opens_direct_ports_without_a_proxy_domain(tmp_path, monkeypatch):
+    app = _v3_app(
+        key='jitsi',
+        distribution=[{'key': 'community', 'value': ['stable-11248']}],
+        is_web_app=True,
+        service_install_versions={
+            'community': {
+                'stable-11248': _v3_service_install(
+                    'web',
+                    8443,
+                    scheme='https',
+                    role='web',
+                    extra_ports=[{
+                        'service': 'jvb',
+                        'scope': 'public',
+                        'container_port': 10000,
+                        'protocol': 'udp',
+                        'public': True,
+                        'endpoints': [],
+                        'setting': 'W9_jvb_10000_udp_PORT_SET',
+                    }],
+                ),
+            }
+        },
+    )
+    installer = _v3_installer(tmp_path, monkeypatch, app, suggested_port=9001)
+
+    installer.service.install_app({'domain_name': '47.120.56.232'}, 'token')
+
+    payload = installer.calls['payload']
+    assert payload.proxy_enabled is False
+    assert payload.direct_host == '47.120.56.232'
+    groups = {group.id: group for group in payload.port_groups}
+    assert groups['web:8443/tcp'].mapped_port == 9001
+    assert groups['web:8443/tcp'].domains == []
+    assert groups['jvb:10000/udp'].mapped_port == 9002
+    assert groups['jvb:10000/udp'].domains == []
+    assert payload.settings == {
+        'W9_HTTP_PORT_SET': '9001',
+        'W9_jvb_10000_udp_PORT_SET': '9002',
+    }
+
+
+def test_v3_install_rejects_an_unavailable_selected_version(tmp_path, monkeypatch):
+    app = _v3_app(
+        service_install_versions={
+            'community': {
+                '2.9': _v3_service_install('influxdb', 8086),
+                'latest': _v3_service_install('influxdb', 8086),
+                '3-core': None,
+            }
+        }
+    )
+    installer = _v3_installer(tmp_path, monkeypatch, app)
+
+    with pytest.raises(CustomException) as error:
+        installer.service.install_app({'domain_name': 'shop.example.com', 'edition': '3-core'}, 'token')
+
+    assert error.value.status_code == 409
+    assert 'payload' not in installer.calls
 
 
 # ── install status ────────────────────────────────────────────────────────

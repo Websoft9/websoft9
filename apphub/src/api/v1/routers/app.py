@@ -1,9 +1,7 @@
 import asyncio
 import datetime
 import json
-import shutil
 from pathlib import Path as FilePath
-from tempfile import TemporaryDirectory
 from threading import Thread
 from typing import Any, Dict, Optional
 
@@ -46,11 +44,11 @@ from src.schemas.errorResponse import ErrorResponse
 from src.schemas.scheduledTasks import ImagePrewarmRequest
 from src.services.app_access_manager import AppAccessManager
 from src.services.app_database_manager import AppDatabaseManager
+from src.services.app_install_service import accept_store_install
 from src.services.app_manager import AppManger
 from src.services.app_status import get_app_custom_fields, request_install_cancel, save_app_custom_fields
 from src.services.apps_stream_cache import apps_stream_cache
 from src.services.appstore_availability import require_appstore_assets
-from src.services.common_check import install_validate
 from src.services.compose_install import (
     install_compose_application,
     prepare_compose_install_tracking,
@@ -75,7 +73,6 @@ from src.services.local_app_store import (
 from src.services.portainer_manager import PortainerManager
 from src.services.product_auth import ProductAuthService, get_product_session_token
 from src.services.scheduled_tasks import ScheduledTaskService
-from src.services.service_package import resolve_service_package, service_package_revision
 
 router = APIRouter()
 
@@ -578,7 +575,7 @@ async def apps_install(
     appInstall: appInstall,
     endpointId: int = Query(None, description="Endpoint ID to install app on,if not set, install on the local endpoint"),
 ):
-    return _accept_store_install(appInstall, endpointId)
+    return accept_store_install(appInstall, endpointId)
 
 
 @router.post(
@@ -607,60 +604,7 @@ async def local_apps_install(
     if requested_version not in versions:
         raise CustomException(400, "Invalid Request", f"app_version:{requested_version} not supported by the local app store")
 
-    return _accept_store_install(appInstall, endpointId, str(resolve_local_app_store_root() / "apps"))
-
-
-def _accept_store_install(app_install: appInstall, endpoint_id: int | None,
-                          library_path: str | None = None) -> AppInstallAcceptedResponse:
-    if not library_path:
-        require_appstore_assets()
-    if FilePath(app_install.app_name).name != app_install.app_name or app_install.app_name in {"", ".", ".."}:
-        raise CustomException(400, "Invalid Request", "Invalid application key.")
-    source = FilePath(library_path or ConfigManager("system.ini").get_value("docker_library", "path")) / app_install.app_name
-    workspace = None
-    from src.services.domain_check import release_install_domains, reserve_install_domains
-
-    domain_reservation = None
-    app_manager = AppManger()
-    try:
-        try:
-            resolved = resolve_service_package(source, app_install.edition.dist, app_install.edition.version)
-        except (ValueError, KeyError, TypeError, OSError) as exc:
-            raise CustomException(409, "Install Not Available", f"Invalid application package: {exc}") from exc
-        if resolved is not None:
-            workspace = TemporaryDirectory(prefix="w9-install-source-")
-            staged = FilePath(workspace.name) / app_install.app_name
-            shutil.copytree(source, staged)
-            if app_install.package_revision and service_package_revision(staged) != app_install.package_revision:
-                raise CustomException(409, "Application Package Changed", "Refresh the App Store and select the package again.")
-            library_path = workspace.name
-        install_validate(app_install, endpoint_id, library_path)
-        requested_domains = ([domain for group in app_install.port_groups for domain in group.domains]
-                     if app_install.port_groups is not None else
-                     (app_install.domain_names or []) if app_install.proxy_enabled else [])
-        domain_reservation = reserve_install_domains(requested_domains, app_install.app_id)
-        tracked_app_id, tracking_id = app_manager.create_installation_tracking(app_install, library_path)
-
-        def deploy():
-            try:
-                app_manager.install_app(app_install, endpoint_id, tracked_app_id, tracking_id, library_path)
-            finally:
-                release_install_domains(domain_reservation)
-                if workspace is not None:
-                    workspace.cleanup()
-
-        Thread(target=deploy, daemon=True).start()
-    except Exception:
-        release_install_domains(domain_reservation)
-        if workspace is not None:
-            workspace.cleanup()
-        raise
-    return AppInstallAcceptedResponse(
-        message="Success",
-        details="The app is installing and can be viewed through 'My Apps.'",
-        app_id=tracked_app_id,
-        tracking_id=tracking_id,
-    )
+    return accept_store_install(appInstall, endpointId, str(resolve_local_app_store_root() / "apps"))
 
 
 @router.post("/apps/{app_id}/install/cancel", status_code=202, responses={409: {"model": ErrorResponse}})

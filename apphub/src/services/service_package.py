@@ -995,6 +995,7 @@ def _prepare_declared_service(template: Path, variables: dict, compose: dict, re
     rows = {f"{row['service']}:{row['container_port']}/{row['protocol']}": (setting, row)
             for setting, row in port_settings.items()}
     web_rows = [row for _, row in rows.values() if _is_web_install_port(row)]
+    web_port_keys: list[tuple[str, int, str]] = []
     groups = {group.id: group for group in request.port_groups or []}
     if len(groups) != len(request.port_groups or []) or groups.keys() - rows.keys():
         raise ValueError("Unknown or duplicate port group")
@@ -1056,6 +1057,8 @@ def _prepare_declared_service(template: Path, variables: dict, compose: dict, re
             if secure:
                 tls_routes.add((target, port))
         port_urls[(service_key, port, protocol)] = url
+        if _is_web_install_port(row):
+            web_port_keys.append((service_key, port, protocol))
     if request.proxy_enabled and (not routes or used_domains != set(request.domain_names or [])):
         raise ValueError("Each proxy domain must belong to exactly one declared HTTP port")
     rendered = render_service_topology(compose, topology, published)
@@ -1148,9 +1151,9 @@ def _prepare_declared_service(template: Path, variables: dict, compose: dict, re
             requires_image_auth=bool(topology.get("requires_image_auth")),
             image_auth_registry=topology.get("image_auth_registry"),
         )
-        if len(web_rows) == 1:
+        if len(web_rows) == 1 and len(web_port_keys) == 1:
             row = web_rows[0]
-            key = row["service"], row["container_port"], row["protocol"]
+            key = web_port_keys[0]
             if url := port_urls[key]:
                 runtime["service_access"] = {
                     "service": key[0], "forward_host": topology["container_names"][key[0]],

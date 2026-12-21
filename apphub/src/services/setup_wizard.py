@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import re
@@ -10,10 +11,11 @@ from typing import Any
 
 from src.core.exception import CustomException
 from src.schemas.appInstall import Edition, appInstall
+from src.services.app_install_service import accept_store_install
 from src.services.app_manager import AppManger
 from src.services.app_status import appInstalling, appInstallingError
-from src.services.common_check import install_validate
 from src.services.marketplace_bootstrap import MarketplaceBootstrapService
+from src.services.port_allocator import suggest_ports
 from src.services.portainer_manager import PortainerManager
 from src.services.product_auth import ProductAuthService
 
@@ -66,6 +68,195 @@ def _get_default_edition(distributions: object) -> str:
     if versions:
         return "latest"
     raise CustomException(400, "Invalid Request", "No community version is available for this application")
+
+
+_URL_PORT_SCHEMES = {"http", "https", "ws", "wss"}
+_SECURE_PORT_SCHEMES = {"https", "wss"}
+
+
+def _is_proxy_domain(value: str) -> bool:
+    host = str(value or "").strip().strip("[]").lower()
+    if not host or host == "localhost":
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return False
+    except ValueError:
+        return "." in host
+
+
+def _port_schemes(port: dict[str, Any]) -> set[str]:
+    return {
+        str(endpoint.get("scheme") or "").strip().lower()
+        for endpoint in port.get("endpoints") or []
+        if isinstance(endpoint, dict)
+    }
+
+
+def _is_bindable_domain_port(port: dict[str, Any]) -> bool:
+    return (
+        port.get("scope") == "public"
+        and str(port.get("protocol") or "tcp").lower() == "tcp"
+        and port.get("requireDomain") is not False
+        and bool(_port_schemes(port) & _URL_PORT_SCHEMES)
+    )
+
+
+def _allows_direct_port(port: dict[str, Any]) -> bool:
+    if port.get("public") is not True or port.get("requireDomain") is True:
+        return False
+    if port.get("requireHttps") is True:
+        return bool(_port_schemes(port) & _SECURE_PORT_SCHEMES)
+    return True
+
+
+def _port_identity(port: dict[str, Any]) -> str:
+    protocol = str(port.get("protocol") or "tcp").lower()
+    return f"{port.get('service')}:{port.get('container_port')}/{protocol}"
+
+
+def _primary_bindable_port(ports: list[dict[str, Any]], entry: dict[str, Any]) -> dict[str, Any] | None:
+    primary_service = entry.get("service")
+    primary_port = entry.get("container_port")
+    primary_protocol = str(entry.get("protocol") or "tcp").lower()
+    for port in ports:
+        if not _is_bindable_domain_port(port):
+            continue
+        if (
+            port.get("service") == primary_service
+            and port.get("container_port") == primary_port
+            and str(port.get("protocol") or "tcp").lower() == primary_protocol
+        ):
+            return port
+    return next((port for port in ports if _is_bindable_domain_port(port)), None)
+
+
+def _service_install_entry(app: dict[str, Any], dist: str, version: str) -> dict[str, Any] | None:
+    versions = app.get("service_install_versions")
+    if isinstance(versions, dict) and versions:
+        dist_versions = versions.get(dist)
+        entry = dist_versions.get(version) if isinstance(dist_versions, dict) else None
+        if isinstance(entry, dict):
+            return entry
+        raise CustomException(409, "Install Not Available", "This application version cannot be installed.")
+    entry = app.get("service_install")
+    if isinstance(entry, dict) and entry.get("declared"):
+        return entry
+    return None
+
+
+def _existing_host_port(settings: dict[str, str], setting: str) -> int | None:
+    existing = str(settings.get(setting) or "").strip()
+    if not existing:
+        return None
+    if not re.fullmatch(r"[0-9]{1,5}", existing) or not 1 <= int(existing) <= 65535:
+        raise CustomException(400, "Invalid Request", "Invalid host port.")
+    return int(existing)
+
+
+def _suggest_host_ports(
+    settings: dict[str, str],
+    pending: list[tuple[str, str, dict[str, Any]]],
+    *,
+    excluded: list[int] | None = None,
+) -> None:
+    suggestions = suggest_ports(
+        [setting for setting, _, _ in pending],
+        [[protocol] for _, protocol, _ in pending],
+        exclude=excluded or [],
+    )
+    for (setting, _, group), suggestion in zip(pending, suggestions):
+        suggested = suggestion.get("port") if isinstance(suggestion, dict) else None
+        if suggested is None:
+            raise CustomException(409, "Install Not Available", "No free host port is available for this application.")
+        settings[setting] = str(suggested)
+        group["mapped_port"] = int(suggested)
+
+
+def _build_install_payload(
+    *,
+    app_slug: str,
+    app: dict[str, Any],
+    dist: str,
+    version: str,
+    app_id: str,
+    domain_name: str,
+    settings: dict[str, str],
+) -> appInstall:
+    entry = _service_install_entry(app, dist, version)
+    if entry is None:
+        return appInstall(
+            app_name=app_slug,
+            edition=Edition(dist=dist, version=version),
+            app_id=app_id,
+            proxy_enabled=False,
+            domain_names=[domain_name],
+            settings=settings,
+        )
+
+    ports = [port for port in entry.get("ports") or [] if isinstance(port, dict)]
+    primary = _primary_bindable_port(ports, entry)
+    proxy_domain = domain_name if _is_proxy_domain(domain_name) else ""
+    proxy_enabled = bool(proxy_domain and primary is not None)
+    request_settings = dict(settings)
+    port_groups: list[dict[str, Any]] = []
+    pending_direct: list[tuple[str, str, dict[str, Any]]] = []
+    existing_ports: list[int] = []
+    for port in ports:
+        if port.get("scope") != "public":
+            continue
+        group_id = _port_identity(port)
+        if proxy_enabled and primary is not None and _port_identity(primary) == group_id:
+            port_groups.append(
+                {
+                    "id": group_id,
+                    "mapped_port": None,
+                    "domains": [proxy_domain],
+                    "primary_domain": proxy_domain,
+                }
+            )
+            continue
+        if _allows_direct_port(port):
+            setting = str(port.get("setting") or "").strip()
+            if not setting:
+                continue
+            protocol = str(port.get("protocol") or "tcp").lower()
+            existing = _existing_host_port(request_settings, setting)
+            group = {
+                "id": group_id,
+                "mapped_port": existing,
+                "domains": [],
+                "primary_domain": None,
+            }
+            port_groups.append(group)
+            if existing is not None:
+                existing_ports.append(existing)
+            else:
+                pending_direct.append((setting, protocol, group))
+            continue
+        port_groups.append(
+            {
+                "id": group_id,
+                "mapped_port": None,
+                "domains": [],
+                "primary_domain": None,
+            }
+        )
+    if pending_direct:
+        _suggest_host_ports(request_settings, pending_direct, excluded=existing_ports)
+
+    package_revision = app.get("package_revision")
+    return appInstall(
+        app_name=app_slug,
+        edition=Edition(dist=dist, version=version),
+        app_id=app_id,
+        proxy_enabled=proxy_enabled,
+        domain_names=[domain_name] if domain_name else [],
+        settings=request_settings,
+        port_groups=port_groups,
+        direct_host=domain_name or None,
+        package_revision=str(package_revision) if package_revision else None,
+    )
 
 
 class SetupWizardService:
@@ -150,21 +341,19 @@ class SetupWizardService:
             "completed_at": None,
         }
 
-    def get_app(self, locale: str | None = None) -> dict[str, Any]:
-        self.require_enabled()
+    def _find_catalog_app(self, locale: str | None = None) -> tuple[str, dict[str, Any]]:
         app_slug = self.get_app_slug()
         if not app_slug:
             raise CustomException(404, "Marketplace App Not Found", "The marketplace app metadata is unavailable")
 
-        app = None
         for catalog_locale in self._resolve_catalog_locales(locale):
             apps = AppManger().get_available_apps(catalog_locale)
             app = next((item for item in apps if str(item.get("key") or "").strip().lower() == app_slug), None)
             if app is not None:
-                break
-        if app is None:
-            raise CustomException(404, "Marketplace App Not Found", f"The app '{app_slug}' was not found in the app catalog")
+                return app_slug, app
+        raise CustomException(404, "Marketplace App Not Found", f"The app '{app_slug}' was not found in the app catalog")
 
+    def _build_app_info(self, app_slug: str, app: dict[str, Any]) -> dict[str, Any]:
         settings = {
             str(key): "" if value is None else str(value)
             for key, value in (app.get("settings") or {}).items()
@@ -198,6 +387,11 @@ class SetupWizardService:
             "settings": settings,
         }
 
+    def get_app(self, locale: str | None = None) -> dict[str, Any]:
+        self.require_enabled()
+        app_slug, app = self._find_catalog_app(locale)
+        return self._build_app_info(app_slug, app)
+
     def mark_platform_init_complete(self, session_token: str | None = None) -> dict[str, Any]:
         self.require_enabled()
         self._require_authenticated(session_token)
@@ -212,31 +406,34 @@ class SetupWizardService:
     ) -> dict[str, Any]:
         self.require_enabled()
         self._require_authenticated(session_token)
-        app_info = self.get_app()
+        app_slug, app = self._find_catalog_app()
+        app_info = self._build_app_info(app_slug, app)
         settings = dict(app_info.get("settings") or {})
         for key, value in (payload.get("user_inputs") or {}).items():
             settings[str(key)] = str(value)
 
-        install_payload = appInstall(
-            app_name=app_info["app_slug"],
-            edition=Edition(dist="community", version=str(payload.get("edition") or app_info["edition"])),
-            app_id=str(payload.get("app_id") or app_info["default_app_id"]),
-            proxy_enabled=False,
-            domain_names=[str(payload.get("domain_name"))],
+        dist = "community"
+        version = str(payload.get("edition") or app_info["edition"])
+        app_id = str(payload.get("app_id") or app_info["default_app_id"])
+        domain_name = str(payload.get("domain_name") or "").strip()
+        install_payload = _build_install_payload(
+            app_slug=app_slug,
+            app=app,
+            dist=dist,
+            version=version,
+            app_id=app_id,
+            domain_name=domain_name,
             settings=settings,
         )
 
-        # Reuse the same precheck pipeline as /apps/install to fail fast
-        # before long-running image pull and stack creation steps. Callers that do not pin an
-        # endpoint mean the local one.
         resolved_endpoint_id = endpoint_id if endpoint_id is not None else PortainerManager().get_local_endpoint_id()
         try:
-            install_validate(install_payload, resolved_endpoint_id)
+            accepted = accept_store_install(install_payload, resolved_endpoint_id)
         except CustomException as e:
             self._update_state(
                 current_step="app_init_failed",
                 last_error={
-                    "code": "INSTALL_VALIDATION_FAILED",
+                    "code": e.code or "INSTALL_VALIDATION_FAILED",
                     "message": str(e.details or e.message),
                     "retryable": True,
                     "field_names": [],
@@ -244,23 +441,15 @@ class SetupWizardService:
             )
             raise
 
-        app_manager = AppManger()
-        tracked_app_id, tracking_id = app_manager.create_installation_tracking(install_payload)
-
-        from threading import Thread
-
-        Thread(
-            target=app_manager.install_app, args=(install_payload, endpoint_id, tracked_app_id, tracking_id), daemon=True
-        ).start()
         self._update_state(
             current_step="app_init_running",
-            tracking_id=tracking_id,
-            pending_app_id=tracked_app_id,
+            tracking_id=accepted.tracking_id,
+            pending_app_id=accepted.app_id,
             installed_app_id=None,
             last_error=None,
         )
         return {
-            "tracking_id": tracking_id,
+            "tracking_id": accepted.tracking_id,
             "current_step": "app_init_running",
         }
 

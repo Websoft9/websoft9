@@ -790,6 +790,38 @@ def test_https_web_port_requires_image_auth_and_creates_service_access(tmp_path)
     assert runtime["route_schemes"][(runtime["service_access"]["forward_host"], 5500)] == "https"
 
 
+def test_placeholder_web_port_reports_effective_service_access_port(tmp_path):
+    variables = {
+        "name": "demo",
+        "edition": [{"dist": "community", "version": ["1.0"]}],
+        "services": {"demo": {
+            "scope": "public",
+            "ports": [{
+                "port": "${PORT}", "public": True,
+                "endpoints": [{"scheme": "http", "roles": ["web"], "path": "/"}],
+            }],
+        }},
+    }
+    (tmp_path / "variables.json").write_text(json.dumps(variables))
+    (tmp_path / ".env").write_text("PORT=3000\n")
+    (tmp_path / "docker-compose.yml").write_text(
+        "services:\n  demo:\n    image: demo:1.0\n    environment:\n      PORT: ${PORT}\n"
+    )
+    request = appInstall(
+        app_name="demo", app_id="demo1", proxy_enabled=False, domain_names=["192.0.2.10"],
+        edition={"dist": "community", "version": "1.0"},
+        settings={"W9_HTTP_PORT_SET": "19001"}, direct_host="192.0.2.10",
+        port_groups=[{"id": "demo:3000/tcp", "mapped_port": 19001, "domains": [], "primary_domain": None}],
+    )
+    runtime = {}
+    rendered = prepare_service_package(str(tmp_path), request, request.app_id, runtime=runtime)
+
+    assert runtime["environment"]["PORT"] == "19001"
+    assert rendered["services"]["demo"]["ports"] == ["19001:19001/tcp"]
+    assert runtime["service_access"]["container_port"] == 19001
+    assert runtime["service_access"]["base_url"] == "http://192.0.2.10:19001"
+
+
 def test_catalog_ignores_profile_services_and_keeps_package_installable(tmp_path):
     variables = {
         "name": "demo",
