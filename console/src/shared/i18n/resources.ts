@@ -1510,6 +1510,7 @@ const rawShellResources = {
                 },
                 feedback: {
                     genericError: 'The lifecycle action failed.',
+                    lifecycleTimeout: 'The lifecycle action timed out. The operation may still be running in the background; refresh the application status later.',
                     startSuccess: '{{appId}} start request accepted.',
                     stopSuccess: '{{appId}} stop request accepted.',
                     restartSuccess: '{{appId}} restart request accepted.',
@@ -4467,6 +4468,7 @@ const rawShellResources = {
                 },
                 feedback: {
                     genericError: '生命周期动作执行失败。',
+                    lifecycleTimeout: '生命周期操作等待超时，操作可能仍在后台继续执行，请稍后刷新应用状态。',
                     startSuccess: '{{appId}} 已受理启动请求。',
                     stopSuccess: '{{appId}} 已受理停止请求。',
                     restartSuccess: '{{appId}} 已受理重启请求。',

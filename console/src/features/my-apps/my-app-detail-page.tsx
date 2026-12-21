@@ -961,14 +961,8 @@ export function MyAppDetailPage() {
     const showsDatabaseAccess = isDatabaseApp
     const detailTabs = useMemo(() => (data ? getDetailTabs(data, resolvedRows.length > 0, showsDatabaseAccess) : ['overview' as const]), [data, resolvedRows.length, showsDatabaseAccess])
     // Warm the access overview as soon as the route is known so opening the tab is instant.
-    const { data: accessOverview } = useMyAppAccess(appId)
-    const appContainers = useMemo(() => (data?.containers ?? []).filter((container) => {
-        if (Array.isArray(container.Ports) && container.Ports.some(port => Number.isInteger(port?.PrivatePort))) return true
-        const service = (container.Labels as Record<string, unknown> | undefined)?.['com.docker.compose.service']
-        const name = getContainerName(container)
-        return Boolean(accessOverview?.service_groups?.some(group => (group.service === service || group.forward_host === name)
-            && (group.container_port != null || group.domain_scheme || group.bindings.length)))
-    }), [data?.containers, accessOverview?.service_groups])
+    useMyAppAccess(appId)
+    const appContainers = data?.containers ?? []
     const portEntries = useMemo(() => getPortEntries(data?.env), [data?.env])
     const databaseRows = useMemo(() => {
         // The declaration owns the database section. Once it exists the flat table
@@ -978,7 +972,7 @@ export function MyAppDetailPage() {
         if (!databasesSettled || databasesAreV2) return []
         return data ? getDatabaseRows(data) : []
     }, [data, databasesAreV2, databasesSettled])
-    const containerStateSummary = useMemo(() => getContainerStateSummary(appContainers), [appContainers])
+    const containerStateSummary = useMemo(() => getContainerStateSummary(data?.containers), [data?.containers])
     const sortedVolumes = useMemo(() => {
         const volumes = [...(data?.volumes ?? [])]
         return volumes.sort((a, b) => getVolumeLabel(a).localeCompare(getVolumeLabel(b)))
@@ -1147,7 +1141,13 @@ export function MyAppDetailPage() {
             await refreshAfterAction()
             setFeedback({ severity: 'success', message: cfg.msg })
         } catch (err) {
-            setFeedback({ severity: 'error', message: err instanceof Error ? err.message : t('myAppsDetailPage.feedback.genericError') })
+            const timedOut = typeof err === 'object' && err !== null && (err as { name?: string }).name === 'AbortError'
+            setFeedback({
+                severity: 'error',
+                message: timedOut
+                    ? t('myAppsDetailPage.feedback.lifecycleTimeout')
+                    : err instanceof Error ? err.message : t('myAppsDetailPage.feedback.genericError'),
+            })
         } finally {
             setActionInProgress(null)
         }
