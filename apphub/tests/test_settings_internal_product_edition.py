@@ -99,6 +99,7 @@ def create_test_app() -> FastAPI:
         )
 
     app.include_router(settings_router.router)
+    app.include_router(settings_router.internal_router)
     return app
 
 

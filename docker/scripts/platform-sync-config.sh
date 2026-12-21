@@ -128,6 +128,40 @@ except OSError as error:
 PY
 }
 
+ensure_api_key() {
+  python3 - "$runtime_config_path" <<'PY'
+import configparser
+import os
+import secrets
+import sys
+import tempfile
+
+config_path = sys.argv[1]
+config = configparser.ConfigParser(interpolation=None)
+config.read(config_path, encoding="utf-8")
+
+if not config.has_section("api_key"):
+    config.add_section("api_key")
+if config.get("api_key", "key", fallback="").strip():
+    sys.exit(0)
+
+config.set("api_key", "key", secrets.token_hex(32))
+directory = os.path.dirname(os.path.abspath(config_path)) or "."
+descriptor, temporary = tempfile.mkstemp(dir=directory, prefix=".config-", suffix=".ini")
+try:
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        config.write(handle)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(temporary, config_path)
+    os.chmod(config_path, 0o600)
+except Exception:
+    if os.path.exists(temporary):
+        os.unlink(temporary)
+    raise
+PY
+}
+
 write_apphub_gateway_auth() {
   local trust_key=""
   local internal_gateway_auth_dir="${WEBSOFT9_INTERNAL_GATEWAY_AUTH_DIR:-$data_root/config/internal-gateway-auth}"
@@ -157,6 +191,7 @@ EOF
 
 sync_base() {
   ensure_runtime_config_files
+  ensure_api_key
 
   # Ensure marketplace section exists for upgrades from older versions
   set_config_if_missing marketplace app_slug ""

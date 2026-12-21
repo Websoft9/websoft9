@@ -37,6 +37,7 @@ from src.services.smtp_service import SmtpService
 from src.services.upgrade_manager import UpgradeManager
 
 router = APIRouter()
+internal_router = APIRouter()
 
 UPGRADE_DISPATCH_SECRET_HEADER = "x-websoft9-upgrade-dispatch-secret"
 
@@ -148,6 +149,8 @@ def get_setting_by_section(
 ):
     if section in {"gitea", "portainer", "nginx_proxy_manager"}:
         return {}
+    if section == "api_key":
+        return {"key": "********"}
     return SettingsManager().read_section(section)
 
 
@@ -309,7 +312,7 @@ def check_upgrade(
     return _upgrade_status_payload(refresh_latest=True)
 
 
-@router.post(
+@internal_router.post(
     "/settings/internal/upgrade/auto-prepare",
     status_code=202,
     include_in_schema=False,
@@ -324,7 +327,7 @@ def dispatch_auto_prepare(request: Request):
     return {"started": upgrade_manager.maybe_start_auto_download(latest_version=latest_version)}
 
 
-@router.post(
+@internal_router.post(
     "/settings/internal/upgrade/prepare",
     status_code=202,
     include_in_schema=False,
