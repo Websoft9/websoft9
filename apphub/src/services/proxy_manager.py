@@ -9,7 +9,7 @@ from typing import Any
 import jwt
 import keyring
 
-from src.core.exception import CustomException
+from src.core.exception import CustomException, is_disk_full_error, remote_service_error
 from src.core.logger import logger
 from src.external.nginx_proxy_manager_api import NginxProxyManagerAPI
 from src.services.integration_credentials import IntegrationCredentialProvider
@@ -140,6 +140,9 @@ class ProxyManager:
             details = response_text.strip()
 
         logger.access(f"Extracted error details: {details}")
+
+        if is_disk_full_error(details):
+            raise remote_service_error(details)
 
         if response.status_code >= 500:
             logger.error(f"Nginx Proxy Manager API Error:{response.status_code}:{details}")

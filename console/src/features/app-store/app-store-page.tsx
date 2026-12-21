@@ -40,6 +40,7 @@ import { PrewarmResumeDialog } from '../../shared/design-system/prewarm-resume-d
 import { SurfaceFeedbackToast, SurfaceNoticeAlert, SurfaceStateCard } from '../../shared/design-system/standard-surfaces'
 import { getSurfacePalette } from '../../shared/design-system/surface-theme'
 import { UnifiedAppCard } from '../../shared/design-system/unified-app-card'
+import { resolveApiErrorMessage } from '../../shared/lib/api-error'
 import { getContentScopeContainer, useContentScopeRect, type ContentScopeRect } from '../../shared/hooks/useContentScopeRect'
 import { useAppColorMode } from '../../app/providers/color-mode'
 import {
@@ -494,7 +495,7 @@ async function installApp(
         let code: string | undefined
         try {
             const body = (await response.json()) as { details?: string; message?: string; code?: string }
-            detail = body.details || body.message || detail
+            detail = resolveApiErrorMessage(body, detail)
             code = body.code
         } catch {
             // Ignore response parsing failures and fall back to status text.

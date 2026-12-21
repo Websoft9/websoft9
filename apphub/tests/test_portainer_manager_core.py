@@ -562,6 +562,33 @@ def test_stop_failures_carry_the_container_error(portainer):
     assert error.value.details == 'container is paused'
 
 
+def test_disk_full_stack_removal_is_reported_as_insufficient_storage(portainer):
+    portainer.api.returns(
+        'remove_stack',
+        FakeResponse(500, text=json.dumps({'message': 'no space left on device'})),
+    )
+
+    with pytest.raises(CustomException) as error:
+        portainer.manager.remove_stack(8, 1)
+
+    assert error.value.status_code == 507
+    assert error.value.code == 'DISK_FULL'
+
+
+def test_disk_full_container_stop_is_reported_as_insufficient_storage(portainer):
+    portainer.api.returns('get_containers_by_stackName', FakeResponse(200, [{'Id': 'c1'}]))
+    portainer.api.returns(
+        'stop_container',
+        FakeResponse(500, text=json.dumps({'details': 'no space left on device'})),
+    )
+
+    with pytest.raises(CustomException) as error:
+        portainer.manager.stop_stack('wordpress_abc', 1)
+
+    assert error.value.status_code == 507
+    assert error.value.code == 'DISK_FULL'
+
+
 def test_a_container_listing_failure_aborts_the_lifecycle_action(portainer):
     portainer.api.returns('get_containers_by_stackName', FakeResponse(500, text='down'))
 

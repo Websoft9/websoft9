@@ -26,7 +26,7 @@ import { SurfaceDialog, SurfaceFeedbackToast } from '../../shared/design-system/
 import { getSurfacePalette } from '../../shared/design-system/surface-theme'
 import { useContentScopeRect, getContentScopeContainer, type ContentScopeRect } from '../../shared/hooks/useContentScopeRect'
 import { useConnectionUnavailable } from '../../shared/connection/connection-provider'
-import { isPlatformUnavailableError } from '../../shared/lib/api-error'
+import { isPlatformUnavailableError, resolveApiErrorMessage } from '../../shared/lib/api-error'
 import { clearMyAppsDetailOverlayIntent, markMyAppsDetailOverlayIntent } from './my-app-detail-overlay-intent'
 import { useMyApps, type MyApp } from './use-my-apps'
 import { fetchMyAppDetail } from './use-my-app-detail'
@@ -108,8 +108,8 @@ function IconTrash() {
 // =====================
 async function parseJsonError(response: Response, fallback: string) {
     try {
-        const body = (await response.json()) as { details?: string; message?: string }
-        return body.details || body.message || fallback
+        const body = (await response.json()) as { code?: string; details?: string; message?: string }
+        return resolveApiErrorMessage(body, fallback)
     } catch {
         return fallback
     }

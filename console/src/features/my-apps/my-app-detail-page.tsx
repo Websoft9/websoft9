@@ -21,7 +21,7 @@ import { SurfaceDialog, SurfaceFeedbackToast } from '../../shared/design-system/
 import { getSurfacePalette } from '../../shared/design-system/surface-theme'
 import { getContentScopeContainer, useContentScopeRect } from '../../shared/hooks/useContentScopeRect'
 import { useConnectionUnavailable } from '../../shared/connection/connection-provider'
-import { isPlatformUnavailableError } from '../../shared/lib/api-error'
+import { isPlatformUnavailableError, resolveApiErrorMessage } from '../../shared/lib/api-error'
 import { LegacyMyAppLogo } from './my-app-media'
 import { canOpenMyAppsDetailOverlay, clearMyAppsDetailOverlayIntent, hasMyAppsDetailOverlayIntent, markPendingComposeReturn, rememberMyAppsDetailRoute } from './my-app-detail-overlay-intent'
 import { VolumeFileBrowserDialog } from './volume-file-browser-dialog'
@@ -485,8 +485,8 @@ function formatBackupRows(snapshots: BackupSnapshot[], locale: string): VolumeBa
 // =====================
 async function parseJsonError(response: Response, fallback: string) {
     try {
-        const body = (await response.json()) as { details?: string; message?: string }
-        return body.details || body.message || fallback
+        const body = (await response.json()) as { code?: string; details?: string; message?: string }
+        return resolveApiErrorMessage(body, fallback)
     } catch {
         return fallback
     }

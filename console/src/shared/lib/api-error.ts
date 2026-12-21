@@ -1,5 +1,20 @@
+import { i18n } from '../i18n/i18n'
+
 const PLATFORM_UNAVAILABLE_STATUS_PATTERN = /\b(?:500|502|503|504)\b/
 const PLATFORM_UNAVAILABLE_MESSAGE_PATTERN = /(?:failed to fetch|networkerror|network request failed|load failed|request timed out|timeout)/i
+
+export type ApiErrorBody = {
+    code?: string | null
+    details?: string
+    message?: string
+}
+
+export function resolveApiErrorMessage(body: ApiErrorBody | null | undefined, fallback: string) {
+    if (body?.code === 'DISK_FULL') {
+        return i18n.t('apiErrors.diskFull')
+    }
+    return body?.details || body?.message || fallback
+}
 
 export function isPlatformUnavailableError(error: unknown) {
     if (!(error instanceof Error)) {

@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next'
 import { SurfaceDialog, SurfaceFeedbackToast } from '../../shared/design-system/standard-surfaces'
 import { getSurfacePalette } from '../../shared/design-system/surface-theme'
 import { useConnectionUnavailable } from '../../shared/connection/connection-provider'
-import { isPlatformUnavailableError } from '../../shared/lib/api-error'
+import { isPlatformUnavailableError, resolveApiErrorMessage } from '../../shared/lib/api-error'
 import { checkPortAvailability, recommendPortForGroup, type PortProtocol } from '../app-store/app-store-ports'
 import { checkDomains, domainRecommendationBase, domainRecommendationCandidates, firstAvailableDomain, type DomainCheckResult } from '../app-store/domain-check'
 import { DomainCheckIndicator } from '../app-store/domain-check-indicator'
@@ -226,8 +226,8 @@ async function copyTextWithFallback(value: string) {
 
 async function parseJsonError(response: Response, fallbackMessage: string) {
     try {
-        const payload = await response.json() as { details?: string; message?: string }
-        return payload.details || payload.message || fallbackMessage
+        const payload = await response.json() as { code?: string; details?: string; message?: string }
+        return resolveApiErrorMessage(payload, fallbackMessage)
     } catch {
         return fallbackMessage
     }

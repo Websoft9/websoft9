@@ -26,6 +26,9 @@ const rawShellResources = {
                 title: 'Websoft9',
             },
             upgradeCompleted: 'Platform upgraded to {{version}}',
+            apiErrors: {
+                diskFull: 'Insufficient disk space. Free up disk space and try again.',
+            },
             hero: {
                 kicker: 'Story 1.2 baseline',
                 title: 'One shell for product-wide routing and bilingual entry.',
@@ -2984,6 +2987,9 @@ const rawShellResources = {
                 title: 'Websoft9',
             },
             upgradeCompleted: '平台已升级到 {{version}}',
+            apiErrors: {
+                diskFull: '磁盘空间不足，请清理磁盘空间后重试。',
+            },
             hero: {
                 kicker: 'Story 1.2 基线',
                 title: '为全产品路由和双语入口建立统一壳层。',
