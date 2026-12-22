@@ -123,6 +123,7 @@ def load_service_secret_rules() -> dict[str, dict[str, Any]]:
         "hex": {"type": "random_bytes", "encoding": "hex", "bytes": 16},
         "base64": {"type": "random_bytes", "encoding": "base64", "bytes": 32},
         "fernet": {"type": "random_bytes", "encoding": "base64url", "bytes": 32},
+        "base64url": {"type": "random_bytes", "encoding": "base64url", "bytes": 32, "padding": False},
         "jwt": {"type": "jwt", "algorithm": "HS256"},
         "sha256": {"type": "hash", "algorithm": "sha256"},
     }

@@ -726,9 +726,14 @@ def test_install_generates_dictionary_bytes_and_signs_jwt(caddy_package, tmp_pat
         {"name": "SIGNING_KEY", "generator": "hex", "bytes": 7},
         {"name": "ENCODED", "generator": "base64"},
         {"name": "FERNET", "generator": "fernet"},
+        {"name": "URLSAFE", "generator": "base64url"},
     ]
     published = tmp_path / "secret-rules.v3.json"
-    published.write_text(json.dumps({**RULES, "base64": {**RULES["base64"], "bytes": 11}}))
+    published.write_text(json.dumps({
+        **RULES,
+        "base64": {**RULES["base64"], "bytes": 11},
+        "base64url": {"type": "random_bytes", "encoding": "base64url", "bytes": 32, "padding": False},
+    }))
     monkeypatch.setenv("WEBSOFT9_V3_SECRET_RULES_PATH", str(published))
     (tmp_path / "variables.json").write_text(json.dumps(variables))
     (tmp_path / "docker-compose.yml").write_text(yaml.safe_dump(compose))
@@ -741,6 +746,10 @@ def test_install_generates_dictionary_bytes_and_signs_jwt(caddy_package, tmp_pat
     assert len(bytes.fromhex(env["SIGNING_KEY"])) == 7
     assert len(base64.b64decode(env["ENCODED"], validate=True)) == 11
     assert len(base64.urlsafe_b64decode(env["FERNET"])) == 32
+    assert env["FERNET"].endswith("=")
+    assert len(env["URLSAFE"]) == 43
+    assert "=" not in env["URLSAFE"]
+    assert len(base64.urlsafe_b64decode(env["URLSAFE"] + "=")) == 32
     message, signature = env["TOKEN"].rsplit(".", 1)
     digest = hmac.digest(env["SIGNING_KEY"].encode(), message.encode(), "sha256")
     assert signature == base64.urlsafe_b64encode(digest).decode().rstrip("=")

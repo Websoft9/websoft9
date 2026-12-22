@@ -609,6 +609,10 @@ def _secret_task(name: str, entry: dict, rules: dict) -> dict:
     elif kind == "random_bytes" and rule.get("encoding") in ("hex", "base64", "base64url"):
         allowed.update(("bytes", "prefix"))
         task.update(encoding=rule["encoding"], bytes=entry.get("bytes", rule.get("bytes")))
+        if "padding" in rule:
+            if not isinstance(rule["padding"], bool):
+                raise ValueError(f"Invalid secret padding for {name}")
+            task["padding"] = rule["padding"]
         size = task["bytes"]
         if generator == "fernet" and (size != 32 or task["encoding"] != "base64url" or "prefix" in entry):
             raise ValueError(f"Invalid Fernet rule for {name}")
@@ -792,6 +796,8 @@ def _declared_environment(variables: dict, topology: dict, env: dict, inputs: di
             else:
                 encode = base64.urlsafe_b64encode if task["encoding"] == "base64url" else base64.b64encode
                 value = encode(raw).decode("ascii")
+                if task.get("padding", True) is False:
+                    value = value.rstrip("=")
         else:
             value = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(task["length"]))
         updates[name] = prefix + value
