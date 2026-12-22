@@ -97,6 +97,21 @@ class AppStoreTransientError(RuntimeError):
     """
 
 
+def classify_sync_failure(exc: Exception) -> str:
+    """Map a sync failure to a stable code the console can translate for operators."""
+
+    if isinstance(exc, AppStoreCompatibilityError) or isinstance(exc.__cause__, AppStoreCompatibilityError):
+        return "schema"
+    if isinstance(exc, AppStoreManifestNotFoundError) or isinstance(exc.__cause__, AppStoreManifestNotFoundError):
+        return "unavailable"
+    if isinstance(exc, AppStoreTransientError):
+        message = str(exc).lower()
+        if "checksum" in message or "invalid manifest payload" in message:
+            return "integrity"
+        return "network"
+    return "unknown"
+
+
 def _parse_version(value: object, label: str) -> tuple[int, ...]:
     if not isinstance(value, str) or not value.strip():
         raise AppStoreCompatibilityError(f"invalid {label}: {value!r}")
@@ -3416,6 +3431,7 @@ def main() -> int:
         ):
             unchanged_state = dict(previous_state)
             unchanged_state.pop("lastSyncError", None)
+            unchanged_state.pop("lastSyncErrorCode", None)
             unchanged_state.pop("incompatibility", None)
             unchanged_state.update(
                 syncStatus="ready",
@@ -3684,6 +3700,7 @@ def main() -> int:
             restore_runtime_assets_status(previous_availability, rollback_ok)
         incompatible_state = dict(previous_state)
         incompatible_state.pop("lastSyncError", None)
+        incompatible_state.pop("lastSyncErrorCode", None)
         incompatible_state.update(
             {
                 "syncStatus": "incompatible",
@@ -3712,6 +3729,7 @@ def main() -> int:
             syncStatus="failed",
             lastSyncAttemptAt=datetime.datetime.now(datetime.timezone.utc).isoformat(),
             lastSyncError=str(exc),
+            lastSyncErrorCode=classify_sync_failure(exc),
         )
         try:
             write_sync_state(sync_state_path, failure_state)

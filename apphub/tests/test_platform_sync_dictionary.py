@@ -31,6 +31,21 @@ def no_retry_waits(monkeypatch):
     monkeypatch.setattr(runtime_assets, "_APPSTORE_SYNC_RETRY_DELAY_SECONDS", 0)
 
 
+@pytest.mark.parametrize(
+    "error,expected",
+    [
+        (runtime_assets.AppStoreCompatibilityError("unsupported"), "schema"),
+        (runtime_assets.AppStoreManifestNotFoundError("missing"), "unavailable"),
+        (runtime_assets.AppStoreTransientError("checksum mismatch"), "integrity"),
+        (runtime_assets.AppStoreTransientError("invalid manifest payload: bad"), "integrity"),
+        (runtime_assets.AppStoreTransientError("download failed"), "network"),
+        (RuntimeError("unexpected"), "unknown"),
+    ],
+)
+def test_sync_failures_map_to_stable_console_codes(error, expected):
+    assert runtime_assets.classify_sync_failure(error) == expected
+
+
 def _bundle(sha256: str = DICTIONARY_SHA256) -> dict[str, object]:
     return {
         "library_manifest_url": "https://artifact.example/appstore/dev/library/manifest.json",
@@ -1469,6 +1484,7 @@ def test_v2_checksum_404_is_not_an_optional_legacy_checksum(tmp_path, monkeypatc
     assert runtime_assets.main() == 1
     state = json.loads((tmp_path / "state.json").read_bytes())
     assert state["syncStatus"] == "failed"
+    assert state["lastSyncErrorCode"] == "integrity"
     assert "datasetVersion" not in state
     assert not (tmp_path / "library/apps").exists()
 
@@ -1482,6 +1498,7 @@ def test_a_successful_retry_clears_failed_attempt_status_and_preserves_no_change
     previous.update(
         syncStatus=status,
         lastSyncError="previous checksum failure",
+        lastSyncErrorCode="integrity",
         incompatibility={"message": "previous unsupported contract"},
     )
     state_path.write_text(json.dumps(previous))
@@ -1491,6 +1508,7 @@ def test_a_successful_retry_clears_failed_attempt_status_and_preserves_no_change
     state = json.loads(state_path.read_bytes())
     assert state["syncStatus"] == "ready"
     assert "lastSyncError" not in state
+    assert "lastSyncErrorCode" not in state
     assert "incompatibility" not in state
     assert requests == [f"{base}/manifests/appstore-manifest.json", f"{base}/manifests/appstore-manifest.json.sha256"]
     assert downloads == []
@@ -1505,7 +1523,9 @@ def test_root_404_never_uses_legacy_zip_fallback(tmp_path, monkeypatch, contract
     monkeypatch.setattr(runtime_assets, "download_verified_json", absent)
     monkeypatch.setattr(runtime_assets, "download_file", lambda *args: pytest.fail("must not download legacy ZIPs"))
     assert runtime_assets.main() == 1
-    assert json.loads((tmp_path / "state.json").read_bytes())["syncStatus"] == "failed"
+    state = json.loads((tmp_path / "state.json").read_bytes())
+    assert state["syncStatus"] == "failed"
+    assert state["lastSyncErrorCode"] == "unavailable"
 
 
 @pytest.mark.parametrize(

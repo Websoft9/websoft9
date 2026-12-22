@@ -81,6 +81,7 @@ def test_get_state_reports_failed_attempt_without_changing_active_dataset(tmp_pa
                 "lastSyncedAt": "previous-success-time",
                 "lastSyncAttemptAt": "latest-attempt-time",
                 "lastSyncError": "checksum mismatch",
+                "lastSyncErrorCode": "integrity",
                 "catalogSchemaVersion": "1",
                 "librarySchemaVersion": "2",
             }
@@ -93,5 +94,6 @@ def test_get_state_reports_failed_attempt_without_changing_active_dataset(tmp_pa
     assert state["lastSyncedAt"] == "previous-success-time"
     assert state["lastSyncAttemptAt"] == "latest-attempt-time"
     assert state["lastSyncError"] == "checksum mismatch"
+    assert state["lastSyncErrorCode"] == "integrity"
     assert state["catalogSchemaVersion"] == "1"
     assert state["librarySchemaVersion"] == "2"
