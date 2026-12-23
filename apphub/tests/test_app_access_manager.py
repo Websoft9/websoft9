@@ -1010,7 +1010,7 @@ def test_endpoint_log_lines_rule_is_discovered_without_regex_value(monkeypatch):
     assert rules["token"]["roles"] == ["web"]
 
 
-def test_runtime_log_lines_use_current_start_window_and_tail(monkeypatch):
+def test_runtime_log_lines_read_from_start_and_limit_to_declared_lines(monkeypatch):
     app = SimpleNamespace(app_name="dsh", endpointId=7, containers=[
         {"Id": "owned", "Names": ["/dsh_demo"], "Labels": {"com.docker.compose.service": "dsh"}},
     ])
@@ -1045,9 +1045,9 @@ def test_runtime_log_lines_use_current_start_window_and_tail(monkeypatch):
     result = manager.resolve_credential("dsh_demo", "token", 7)
 
     assert result.status == "ready"
-    assert result.content == "line-2\nline-3"
+    assert result.content == "line-1\nline-2"
     assert calls[0][0:2] == (7, "owned")
-    assert calls[0][2]["tail"] == "2"
+    assert calls[0][2]["tail"] == "all"
     assert calls[0][2]["since"] == "1797926942.194684"
 
 

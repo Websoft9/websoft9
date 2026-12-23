@@ -820,7 +820,7 @@ class AppAccessManager:
                         started_at = api.get_container_started_at(resolved_endpoint, container_id)
                     except Exception:
                         started_at = None
-                params = {"stdout": "true", "stderr": "true", "follow": "false", "tail": str(lines)}
+                params = {"stdout": "true", "stderr": "true", "follow": "false", "tail": "all"}
                 if since := self._container_log_since(started_at):
                     params["since"] = since
                 raw, truncated = api.read_container_logs_bounded(
@@ -833,7 +833,7 @@ class AppAccessManager:
                 if raw is None:
                     return result("unavailable", "credential_unavailable")
                 entries = self.decode_container_log_entries(raw, allow_partial_frame=truncated)
-                content = "\n".join(entry["text"] for entry in entries[-lines:])
+                content = "\n".join(entry["text"] for entry in entries[:lines])
             else:
                 pattern = rule.get("pattern")
                 if rule.get("match") != "regex" or not isinstance(pattern, str) or not pattern or len(pattern) > 1024:

@@ -11,7 +11,7 @@ import {
     Typography,
 } from '@mui/material'
 import { useQueryClient } from '@tanstack/react-query'
-import { Globe, Network, Plug } from 'lucide-react'
+import { Plug } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useBlocker, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
@@ -1953,41 +1953,40 @@ export function MyAppDetailPage() {
                                                                                 const revealed = Boolean(showPasswords[passwordKey])
                                                                                 return (
                                                                                     <tr key={row.key}>
-                                                                                        {row.groupStart ? (
-                                                                                            <>
-                                                                                                <td className={`myapps-db-type-cell${row.mode === 'external' ? ' myapps-db-type-cell-external' : ''}`} rowSpan={row.groupSize}>
-                                                                                                    <span className="myapps-db-type">
-                                                                                                        {row.mode === 'external' ? (
-                                                                                                            <Tooltip title={t('myAppsDetailPage.tabs.database.externalHint')} slotProps={{ tooltip: { sx: { borderRadius: 0 } } }}>
-                                                                                                                <Plug className="myapps-db-mode" size={14} role="img" tabIndex={0} />
-                                                                                                            </Tooltip>
-                                                                                                        ) : null}
-                                                                                                        {formatDatabaseTypeLabel(row.driver)}
-                                                                                                    </span>
-                                                                                                </td>
-                                                                                                <td className="myapps-db-host-cell" rowSpan={row.groupSize}>
-                                                                                                    {row.host ? (
-                                                                                                        <Tooltip slotProps={{ tooltip: { sx: { borderRadius: 0 } } }} title={row.mode === 'external' ? t('myAppsDetailPage.accessPanel.networkExternalHint') : t('myAppsDetailPage.accessPanel.networkInternalHint')}>
-                                                                                                            <span className="myapps-db-host-value">
-                                                                                                                {row.mode === 'external' ? <Globe size={15} /> : <Network size={15} />}
-                                                                                                                <span className="myapps-db-host-text">{row.host}</span>
-                                                                                                            </span>
+                                                                                        {row.typeSpan > 0 ? (
+                                                                                            <td className={`myapps-db-type-cell${row.mode === 'external' ? ' myapps-db-type-cell-external' : ''}`} rowSpan={row.typeSpan}>
+                                                                                                <span className="myapps-db-type">
+                                                                                                    {row.mode === 'external' ? (
+                                                                                                        <Tooltip title={t('myAppsDetailPage.tabs.database.externalHint')} slotProps={{ tooltip: { sx: { borderRadius: 0 } } }}>
+                                                                                                            <Plug className="myapps-db-mode" size={14} role="img" tabIndex={0} />
                                                                                                         </Tooltip>
-                                                                                                    ) : <span className="myapps-db-empty">—</span>}
-                                                                                                </td>
-                                                                                                <td rowSpan={row.groupSize}>{row.port ?? <span className="myapps-db-empty">—</span>}</td>
-                                                                                                <td rowSpan={row.groupSize}>
-                                                                                                    {row.names.length > 0 ? (
-                                                                                                        <span className="myapps-db-tags">
-                                                                                                            {formatDatabaseNames(row.driver, row.names).map((name) => (
-                                                                                                                <span key={name} className="myapps-db-tag">{name}</span>
-                                                                                                            ))}
-                                                                                                        </span>
-                                                                                                    ) : (
-                                                                                                        <span className="myapps-db-empty">—</span>
-                                                                                                    )}
-                                                                                                </td>
-                                                                                            </>
+                                                                                                    ) : null}
+                                                                                                    {formatDatabaseTypeLabel(row.driver)}
+                                                                                                </span>
+                                                                                            </td>
+                                                                                        ) : null}
+                                                                                        {row.groupStart ? (
+                                                                                            <td className="myapps-db-host-cell" rowSpan={row.groupSize}>
+                                                                                                {row.host ? (
+                                                                                                    <span className="myapps-db-host-text">{row.host}</span>
+                                                                                                ) : <span className="myapps-db-empty">—</span>}
+                                                                                            </td>
+                                                                                        ) : null}
+                                                                                        {row.portSpan > 0 ? (
+                                                                                            <td rowSpan={row.portSpan}>{row.port ?? <span className="myapps-db-empty">—</span>}</td>
+                                                                                        ) : null}
+                                                                                        {row.groupStart ? (
+                                                                                            <td rowSpan={row.groupSize}>
+                                                                                                {row.names.length > 0 ? (
+                                                                                                    <span className="myapps-db-tags">
+                                                                                                        {formatDatabaseNames(row.driver, row.names).map((name) => (
+                                                                                                            <span key={name} className="myapps-db-tag">{name}</span>
+                                                                                                        ))}
+                                                                                                    </span>
+                                                                                                ) : (
+                                                                                                    <span className="myapps-db-empty">—</span>
+                                                                                                )}
+                                                                                            </td>
                                                                                         ) : null}
                                                                                         <td>
                                                                                             {row.user ? (
@@ -2033,8 +2032,8 @@ export function MyAppDetailPage() {
                                                                                                 <span className="myapps-db-empty">—</span>
                                                                                             )}
                                                                                         </td>
-                                                                                        {row.groupStart ? (
-                                                                                            <td rowSpan={row.groupSize}>
+                                                                                        {row.toolsSpan > 0 ? (
+                                                                                            <td rowSpan={row.toolsSpan}>
                                                                                                 {row.tools.length > 0 ? (
                                                                                                     <div className="myapps-table-actions-text">
                                                                                                         {row.tools.map((tool) => (

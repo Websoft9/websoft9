@@ -2393,24 +2393,7 @@ button.myapps-access-chip-star:disabled {
     text-align: center;
 }
 
-.myapps-db-host-value {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    max-width: 100%;
-    min-width: 0;
-}
-
-.myapps-db-host-value svg {
-    flex: 0 0 15px;
-    width: 15px;
-    height: 15px;
-    color: var(--myapps-detail-subtle);
-}
-
 .myapps-db-host-text {
-    min-width: 0;
     overflow-wrap: anywhere;
 }
 
