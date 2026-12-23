@@ -157,14 +157,27 @@ def wiring(monkeypatch):
 # ── remove_app ─────────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize('scheme, role, expected', [
-    ('amqp', 'messaging', False), ('kafka', 'broker', False), ('mysql', 'tcp', True), ('tcp', 'db', True),
-])
+@pytest.mark.parametrize(
+    'scheme, role, expected',
+    [
+        ('amqp', 'messaging', False),
+        ('kafka', 'broker', False),
+        ('mysql', 'tcp', True),
+        ('tcp', 'db', True),
+    ],
+)
 def test_database_capability_does_not_treat_every_non_http_endpoint_as_a_database(scheme, role, expected):
-    template = {'name': 'sample', 'services': {'sample': {'ports': [
-        {'endpoints': [{'scheme': 'http', 'roles': ['admin']}]},
-        {'endpoints': [{'scheme': scheme, 'roles': [role]}]},
-    ]}}}
+    template = {
+        'name': 'sample',
+        'services': {
+            'sample': {
+                'ports': [
+                    {'endpoints': [{'scheme': 'http', 'roles': ['admin']}]},
+                    {'endpoints': [{'scheme': scheme, 'roles': [role]}]},
+                ]
+            }
+        },
+    }
     assert AppManger._app_is_database(template) is expected
 
 
@@ -606,11 +619,13 @@ def test_create_proxy_rejects_without_a_forward_port(wiring):
 def test_legacy_env_fallback_backfills_missing_database_marker():
     """An old container env may omit W9_DB_EXPOSE, but the repository .env keeps it."""
     manager = AppManger()
-    snapshot = SimpleNamespace(env={
-        'W9_DATABASE_MODE': 'internal',
-        'W9_DB_EXPOSE': 'mysql',
-        'WORDPRESS_DB_PASSWORD': 'repo-secret',
-    })
+    snapshot = SimpleNamespace(
+        env={
+            'W9_DATABASE_MODE': 'internal',
+            'W9_DB_EXPOSE': 'mysql',
+            'WORDPRESS_DB_PASSWORD': 'repo-secret',
+        }
+    )
 
     merged = manager._merge_repo_env_fallback(
         {'W9_DATABASE_MODE': 'external', 'W9_DB_EXPOSE': ''},
@@ -621,4 +636,3 @@ def test_legacy_env_fallback_backfills_missing_database_marker():
     assert merged['W9_DATABASE_MODE'] == 'external'  # runtime value wins
     assert merged['W9_DB_EXPOSE'] == 'mysql'
     assert merged['WORDPRESS_DB_PASSWORD'] == 'repo-secret'
-

@@ -18,9 +18,9 @@ from src.services.install_profile import (
     validate_external_database_connection,
     validate_profile_settings,
 )
-from src.services.portainer_manager import PortainerManager
 from src.services.port_allocator import collect_port_binding_sources
 from src.services.port_claims import declared_port_claims, expand_port_claim
+from src.services.portainer_manager import PortainerManager
 from src.services.product_metadata import read_product_edition
 from src.services.proxy_manager import ProxyManager
 from src.services.service_package import prepare_service_package
@@ -107,8 +107,7 @@ def check_port_conflicts(settings: dict, app_name: str | None = None):
     # Ports claimed by apps currently being installed (not yet Docker-bound)
     installing_ports: set = set()
     for entry in appInstalling.values():
-        installing_ports.update(port for claim in entry.get('reserved_ports') or set()
-                    for port, _ in expand_port_claim(claim))
+        installing_ports.update(port for claim in entry.get('reserved_ports') or set() for port, _ in expand_port_claim(claim))
 
     docker_ports = _get_host_bound_ports()
     all_used = docker_ports | installing_ports
@@ -163,7 +162,7 @@ def check_appName_and_appVersion(app_name: str, app_version: str, library_path: 
         raise CustomException() from e
 
 
-def check_appId(app_id: str, endpointId: int, giteaManager: GiteaManager, portainerManager: PortainerManager):
+def check_appId(app_id: str, endpointId: int | None, giteaManager: GiteaManager, portainerManager: PortainerManager):
     """
     Check the app_id is exists in gitea and portainer
 
@@ -215,7 +214,7 @@ def check_domain_names(domain_names: list[str]):
     ProxyManager().check_proxy_host_exists(domain_names)
 
 
-def check_endpointId(endpointId: int, portainerManager):
+def check_endpointId(endpointId: int | None, portainerManager):
     """
     Check the endpointId is exists
 
@@ -258,7 +257,7 @@ def check_apps_number(endpointId: int):
             raise CustomException(status_code=400, message="Invalid Request", details="Exceed the maximum number of apps")
 
 
-def install_validate(appInstall: appInstall, endpointId: int, library_path: str | None = None):
+def install_validate(appInstall: appInstall, endpointId: int | None, library_path: str | None = None):
     """
     before install app, check the appInstall is valid
 
@@ -294,8 +293,10 @@ def install_validate(appInstall: appInstall, endpointId: int, library_path: str 
                 settings = appInstall.settings or {}
                 validate_external_database_connection(
                     get_external_database_type(app_directory),
-                    settings.get("W9_DB_HOST_SET", ""), settings.get("W9_DB_PORT_SET", ""),
-                    settings.get("W9_DB_NAME_SET"), settings.get("W9_DB_USER_SET", ""),
+                    settings.get("W9_DB_HOST_SET", ""),
+                    settings.get("W9_DB_PORT_SET", ""),
+                    settings.get("W9_DB_NAME_SET"),
+                    settings.get("W9_DB_USER_SET", ""),
                     settings.get("W9_DB_PASSWORD_SET", ""),
                 )
             for selection in (appInstall.external_databases or {}).values():

@@ -18,12 +18,8 @@ def format_env_assignment(key: str, value: str) -> str:
     return f'{key}="{escaped}"\n'
 
 
-_COMPOSE_ENV_REFERENCE = re.compile(
-    r"\$\{[A-Za-z_][A-Za-z0-9_]*(?::?[+\-?][^}]*)?\}|\$[A-Za-z_][A-Za-z0-9_]*"
-)
-_COMPOSE_ENV_REFERENCE_OR_DOLLAR = re.compile(
-    r"\$\$|\$\{[A-Za-z_][A-Za-z0-9_]*(?::?[+\-?][^}]*)?\}|\$[A-Za-z_][A-Za-z0-9_]*"
-)
+_COMPOSE_ENV_REFERENCE = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*(?::?[+\-?][^}]*)?\}|\$[A-Za-z_][A-Za-z0-9_]*")
+_COMPOSE_ENV_REFERENCE_OR_DOLLAR = re.compile(r"\$\$|\$\{[A-Za-z_][A-Za-z0-9_]*(?::?[+\-?][^}]*)?\}|\$[A-Za-z_][A-Za-z0-9_]*")
 
 
 def has_compose_env_reference(value: str) -> bool:
@@ -35,18 +31,12 @@ def quote_compose_interpolated_env_value(value: str) -> str:
     parts: list[str] = []
     index = 0
     for match in _COMPOSE_ENV_REFERENCE_OR_DOLLAR.finditer(value):
-        parts.append(value[index:match.start()].replace("$", "$$"))
+        parts.append(value[index : match.start()].replace("$", "$$"))
         parts.append(match.group(0))
         index = match.end()
     parts.append(value[index:].replace("$", "$$"))
     escaped = "".join(parts)
-    escaped = (
-        escaped.replace("\\", "\\\\")
-        .replace('"', '\\"')
-        .replace("\r", "\\r")
-        .replace("\n", "\\n")
-        .replace("\t", "\\t")
-    )
+    escaped = escaped.replace("\\", "\\\\").replace('"', '\\"').replace("\r", "\\r").replace("\n", "\\n").replace("\t", "\\t")
     return f'"{escaped}"'
 
 

@@ -37,13 +37,13 @@ def _read_name(data: bytes, offset: int) -> tuple[str, int]:
             offset += 1
             break
         if length & 0xC0 == 0xC0:
-            pointer = struct.unpack('!H', data[offset:offset + 2])[0] & 0x3FFF
+            pointer = struct.unpack('!H', data[offset : offset + 2])[0] & 0x3FFF
             if not jumped:
                 resume = offset + 2
                 jumped = True
             offset = pointer
             continue
-        labels.append(data[offset + 1:offset + 1 + length].decode('utf-8', 'ignore'))
+        labels.append(data[offset + 1 : offset + 1 + length].decode('utf-8', 'ignore'))
         offset += 1 + length
     return '.'.join(labels), (resume if jumped else offset)
 
@@ -75,9 +75,9 @@ def query(domain: str, qtype: int, resolver: str, timeout: float = 2.0) -> tuple
     records: list[tuple[str, str, str]] = []
     for _ in range(answer_count):
         name, offset = _read_name(data, offset)
-        record_type, _, _, length = struct.unpack('!HHIH', data[offset:offset + 10])
+        record_type, _, _, length = struct.unpack('!HHIH', data[offset : offset + 10])
         offset += 10
-        rdata = data[offset:offset + length]
+        rdata = data[offset : offset + length]
         if record_type == TYPE_A and length == 4:
             records.append((name, 'A', socket.inet_ntoa(rdata)))
         elif record_type == TYPE_AAAA and length == 16:

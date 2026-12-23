@@ -14,8 +14,6 @@ from src.schemas.appComposeInstall import (
     ComposeValidationResponse,
 )
 from src.services.app_manager import AppManger
-from src.services.apps_stream_cache import apps_stream_cache
-from src.services.compose_format import format_compose_text
 from src.services.app_status import (
     add_installing_logs,
     modify_app_information,
@@ -23,6 +21,8 @@ from src.services.app_status import (
     remove_installation_logs,
     start_app_installation,
 )
+from src.services.apps_stream_cache import apps_stream_cache
+from src.services.compose_format import format_compose_text
 from src.services.gitea_manager import GiteaManager
 from src.services.integration_credentials import IntegrationCredentialProvider
 from src.services.portainer_manager import PortainerManager
@@ -238,9 +238,7 @@ def install_compose_application(
 
         FileHelper.write_file(
             os.path.join(workspace_path, "docker-compose.yml"),
-            format_compose_text(
-                yaml.dump(compose_document, default_flow_style=False, allow_unicode=True, sort_keys=False)
-            ),
+            format_compose_text(yaml.dump(compose_document, default_flow_style=False, allow_unicode=True, sort_keys=False)),
         )
 
         env_content = "".join(format_env_assignment(entry.key, entry.value) for entry in payload.env)

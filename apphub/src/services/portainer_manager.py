@@ -121,7 +121,7 @@ class PortainerManager:
             logger.error(f"Check endpoint:{endpoint_id} exists error: {response.status_code}:{response.text}")
             raise CustomException()
 
-    def check_stack_exists(self, stack_name: str, endpoint_id: int):
+    def check_stack_exists(self, stack_name: str, endpoint_id: int | None):
         """
         Check stack exists
 

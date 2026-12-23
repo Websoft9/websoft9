@@ -15,5 +15,8 @@ def expand_port_claim(value: int | str) -> set[PortBinding]:
 
 
 def declared_port_claims(compose: dict) -> set[str]:
-    return {mapping.rsplit(":", 2)[-2] + "/" + mapping.rsplit("/", 1)[-1]
-            for service in compose["services"].values() for mapping in service.get("ports", [])}
+    return {
+        mapping.rsplit(":", 2)[-2] + "/" + mapping.rsplit("/", 1)[-1]
+        for service in compose["services"].values()
+        for mapping in service.get("ports", [])
+    }

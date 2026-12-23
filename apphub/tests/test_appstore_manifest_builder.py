@@ -143,16 +143,31 @@ def test_official_manifest_projects_versions_of_a_distribution_index(tmp_path):
     editions = [{"dist": "community", "version": ["21.3.0-xe", "latest"]}, {"dist": "enterprise", "version": ["latest"]}]
     index.mkdir(parents=True)
     (index / "variables.json").write_text(json.dumps({"name": "oracle", "edition": editions}))
-    for edition, service in zip(editions, ("oracleex", "oracle")):
+    for edition, service in zip(editions, ("oracleex", "oracle"), strict=True):
         root = index / edition["dist"]
         root.mkdir()
         (root / ".env").write_text("")
-        (root / "variables.json").write_text(json.dumps({"name": "oracle", "edition": [edition], "services": {
-            service: {"scope": "public", "ports": [
-                {"port": 5500, "public": True, "endpoints": [{"scheme": "https", "roles": ["admin"], "path": "/em/"}]},
-                {"port": 1521, "public": True, "endpoints": [{"scheme": "oracle", "roles": ["db"]}]},
-            ]},
-        }}))
+        (root / "variables.json").write_text(
+            json.dumps(
+                {
+                    "name": "oracle",
+                    "edition": [edition],
+                    "services": {
+                        service: {
+                            "scope": "public",
+                            "ports": [
+                                {
+                                    "port": 5500,
+                                    "public": True,
+                                    "endpoints": [{"scheme": "https", "roles": ["admin"], "path": "/em/"}],
+                                },
+                                {"port": 1521, "public": True, "endpoints": [{"scheme": "oracle", "roles": ["db"]}]},
+                            ],
+                        },
+                    },
+                }
+            )
+        )
         (root / "docker-compose.yml").write_text(f"services:\n  {service}:\n    image: {service}:latest\n")
 
     runtime_assets.build_and_publish_app_store_manifests(media_root, library)
@@ -165,9 +180,15 @@ def test_official_manifest_projects_versions_of_a_distribution_index(tmp_path):
     assert selections["enterprise"]["latest"]["ports"][0]["service"] == "oracle"
 
 
-@pytest.mark.parametrize("schema, access_content, valid", [
-    ("2", None, True), ("3", None, False), ("3", b"verified", True), ("3", b"tampered", False),
-])
+@pytest.mark.parametrize(
+    "schema, access_content, valid",
+    [
+        ("2", None, True),
+        ("3", None, False),
+        ("3", b"verified", True),
+        ("3", b"tampered", False),
+    ],
+)
 def test_library_schema_three_verifies_access_types(tmp_path, monkeypatch, schema, access_content, valid):
     metadata_folder = tmp_path / "metadata"
     metadata_folder.mkdir()
@@ -200,16 +221,25 @@ def test_official_services_preview_does_not_require_legacy_env(tmp_path):
     _write_wordpress_library(library_root)
     app_dir = library_root / "apps" / "wordpress"
     (app_dir / ".env").write_text("")
-    (app_dir / "variables.json").write_text(json.dumps({
-        "edition": [{"dist": "community", "version": ["6.6"]}],
-        "services": {"wordpress": {"scope": "public", "ports": [
-            {"port": 443, "public": False, "endpoints": [{"scheme": "https", "path": "/"}]},
-        ]}},
-    }))
+    (app_dir / "variables.json").write_text(
+        json.dumps(
+            {
+                "edition": [{"dist": "community", "version": ["6.6"]}],
+                "services": {
+                    "wordpress": {
+                        "scope": "public",
+                        "ports": [
+                            {"port": 443, "public": False, "endpoints": [{"scheme": "https", "path": "/"}]},
+                        ],
+                    }
+                },
+            }
+        )
+    )
 
     preview = runtime_assets.build_app_store_manifest(media_root / "json", library_root / "apps", "en")
 
-    app, = preview["apps"]
+    (app,) = preview["apps"]
     assert app["is_web_app"] is True
     assert app["default_scheme"] == "https"
 

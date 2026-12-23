@@ -165,7 +165,7 @@ def _suggest_host_ports(
         [[protocol] for _, protocol, _ in pending],
         exclude=excluded or [],
     )
-    for (setting, _, group), suggestion in zip(pending, suggestions):
+    for (setting, _, group), suggestion in zip(pending, suggestions, strict=True):
         suggested = suggestion.get("port") if isinstance(suggestion, dict) else None
         if suggested is None:
             raise CustomException(409, "Install Not Available", "No free host port is available for this application.")
@@ -222,7 +222,7 @@ def _build_install_payload(
                 continue
             protocol = str(port.get("protocol") or "tcp").lower()
             existing = _existing_host_port(request_settings, setting)
-            group = {
+            group: dict[str, Any] = {
                 "id": group_id,
                 "mapped_port": existing,
                 "domains": [],

@@ -62,6 +62,7 @@ def _tool_labels() -> dict[str, str]:
             continue
         signature = (stat.st_mtime_ns, stat.st_size)
         cached = _TOOL_LABEL_CACHE.get(str(path))
+        labels: dict[str, str]
         if cached and cached[0] == signature:
             labels = cached[1]
         else:
@@ -69,7 +70,7 @@ def _tool_labels() -> dict[str, str]:
                 payload = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 continue
-            labels: dict[str, str] = {}
+            labels = {}
             if isinstance(payload, list):
                 for item in payload:
                     if not isinstance(item, dict):
@@ -249,10 +250,13 @@ class ContainerProbe:
 class AppDatabaseManager:
     """Read ``database[]`` from the app repository and resolve it for display."""
 
-    def get_databases(self, app_id: str, endpoint_id: int | None = None, *,
-                      snapshot: InstalledAppSnapshot | None = None) -> AppDatabasesResponse:
-        snapshot = snapshot if snapshot is not None else load_installed_app_snapshot(
-            app_id, prefetch=False, repository_factory=GiteaManager
+    def get_databases(
+        self, app_id: str, endpoint_id: int | None = None, *, snapshot: InstalledAppSnapshot | None = None
+    ) -> AppDatabasesResponse:
+        snapshot = (
+            snapshot
+            if snapshot is not None
+            else load_installed_app_snapshot(app_id, prefetch=False, repository_factory=GiteaManager)
         )
         variables = self._read_variables(app_id, snapshot)
         declaration, mode = self._extract_declaration(variables)
@@ -277,7 +281,8 @@ class AppDatabaseManager:
             internal = next((provider for provider in providers if provider.get("type") == "internal"), None)
             internal_service = str(internal.get("service") or component_id).strip() if internal else ""
             component_external = bool(
-                external_provider is not None and (
+                external_provider is not None
+                and (
                     (internal_service and internal_service not in compose_services)
                     or (internal is None and self._external_bindings_present(item, project_env))
                     or legacy_external
@@ -318,18 +323,24 @@ class AppDatabaseManager:
                 return True
         datasource = component.get("datasource")
         if isinstance(datasource, dict):
-            sources = datasource.get("variables") if isinstance(datasource.get("variables"), dict) else datasource
+            variables = datasource.get("variables")
+            sources = variables if isinstance(variables, dict) else datasource
             for key, raw in sources.items():
-                if isinstance(raw, str) and str(project_env.get(raw) or "").strip():
-                    if key in {"host", "port", "database", "name", "user", "password", "url", "name_key"}:
-                        return True
+                if (
+                    isinstance(raw, str)
+                    and str(project_env.get(raw) or "").strip()
+                    and key in {"host", "port", "database", "name", "user", "password", "url", "name_key"}
+                ):
+                    return True
         return False
 
     @staticmethod
     def _external_driver(component: dict[str, Any], project_env: dict[str, str]) -> str | None:
         providers = [item for item in component.get("providers") or [] if isinstance(item, dict)]
         external = next((item for item in providers if item.get("type") == "external"), None)
-        drivers = [str(item).strip() for item in (external or {}).get("drivers") or [] if isinstance(item, str) and item.strip()]
+        drivers = [
+            str(item).strip() for item in (external or {}).get("drivers") or [] if isinstance(item, str) and item.strip()
+        ]
         for binding in component.get("bindings") or []:
             if not isinstance(binding, dict):
                 continue
@@ -349,12 +360,10 @@ class AppDatabaseManager:
         if drivers:
             return "external"
         internal = next((item for item in providers if item.get("type") == "internal"), None)
-        if isinstance(internal, dict) and isinstance(internal.get("driver"), str):
-            return internal["driver"]
-        return None
+        driver = internal.get("driver") if isinstance(internal, dict) else None
+        return driver if isinstance(driver, str) else None
 
-    def _read_variables(self, app_id: str,
-                        snapshot: InstalledAppSnapshot | None = None) -> dict[str, Any] | None:
+    def _read_variables(self, app_id: str, snapshot: InstalledAppSnapshot | None = None) -> dict[str, Any] | None:
         if snapshot is not None:
             return snapshot.template or None
         try:
@@ -377,20 +386,33 @@ class AppDatabaseManager:
             service = variables["services"].get("mysql")
             if isinstance(service, dict) and any(
                 endpoint.get("scheme") == "mysql" and "db" in endpoint.get("roles", [])
-                for port in service.get("ports", []) if isinstance(port, dict) and port.get("port") == 3306
-                for endpoint in port.get("endpoints", []) if isinstance(endpoint, dict)
+                for port in service.get("ports", [])
+                if isinstance(port, dict) and port.get("port") == 3306
+                for endpoint in port.get("endpoints", [])
+                if isinstance(endpoint, dict)
             ):
-                return [{"id": "mysql", "type": "mysql", "names": [],
-                         "users": [{"user": "root", "password": "${MYSQL_ROOT_PASSWORD}"}],
-                         "providers": [{"type": "internal", "service": "mysql", "driver": "mysql"}]}], "v2"
+                return [
+                    {
+                        "id": "mysql",
+                        "type": "mysql",
+                        "names": [],
+                        "users": [{"user": "root", "password": "${MYSQL_ROOT_PASSWORD}"}],
+                        "providers": [{"type": "internal", "service": "mysql", "driver": "mysql"}],
+                    }
+                ], "v2"
         if variables and variables.get("name") == "wordpress" and "services" in variables:
             from src.services.external_database import external_database_declaration_from_variables
 
             external = external_database_declaration_from_variables(variables)
             if external:
-                return [{"id": "mysql", "type": "mysql", "datasource": external["datasource"],
-                         "providers": [{"type": "internal", "service": "mysql"},
-                                       {"type": "external", "drivers": ["mysql"]}]}], "v2"
+                return [
+                    {
+                        "id": "mysql",
+                        "type": "mysql",
+                        "datasource": external["datasource"],
+                        "providers": [{"type": "internal", "service": "mysql"}, {"type": "external", "drivers": ["mysql"]}],
+                    }
+                ], "v2"
         services = variables.get("services") if isinstance(variables, dict) else None
         if isinstance(services, dict):
             # Services packages declare their bundled datastores per service. Any service with an
@@ -401,28 +423,43 @@ class AppDatabaseManager:
                     continue
                 providers = service.get("providers")
                 provider_items = providers if isinstance(providers, list) else []
-                internal = next((provider for provider in provider_items
-                                 if isinstance(provider, dict) and provider.get("type") == "internal"
-                                 and isinstance(provider.get("driver"), str)),
-                                None)
-                external = next((provider for provider in provider_items
-                                 if isinstance(provider, dict) and provider.get("type") == "external"),
-                                None)
+                internal = next(
+                    (
+                        provider
+                        for provider in provider_items
+                        if isinstance(provider, dict)
+                        and provider.get("type") == "internal"
+                        and isinstance(provider.get("driver"), str)
+                    ),
+                    None,
+                )
+                external = next(
+                    (
+                        provider
+                        for provider in provider_items
+                        if isinstance(provider, dict) and provider.get("type") == "external"
+                    ),
+                    None,
+                )
                 if internal is None and external is None:
                     continue
                 driver = (internal or {}).get("driver") if isinstance(internal, dict) else None
                 if not isinstance(driver, str) or not driver:
                     drivers = (external or {}).get("drivers") if isinstance(external, dict) else None
                     driver = str(drivers[0]).strip() if isinstance(drivers, list) and drivers else "unknown"
-                component = {"id": name, "type": driver, "providers": []}
+                component: dict[str, Any] = {"id": name, "type": driver, "providers": []}
                 if internal is not None:
                     component["providers"].append({"type": "internal", "service": name, "driver": driver})
                 if external is not None:
-                    external_drivers = external.get("drivers") if isinstance(external.get("drivers"), list) else []
-                    component["providers"].append({
-                        "type": "external",
-                        "drivers": [item for item in external_drivers if isinstance(item, str)],
-                    })
+                    external_drivers = external.get("drivers")
+                    component["providers"].append(
+                        {
+                            "type": "external",
+                            "drivers": [item for item in external_drivers if isinstance(item, str)]
+                            if isinstance(external_drivers, list)
+                            else [],
+                        }
+                    )
                 databases = service.get("databases")
                 if isinstance(databases, list) and databases:
                     component["name"] = [item for item in databases if isinstance(item, (str, dict))]
@@ -445,8 +482,7 @@ class AppDatabaseManager:
 
     # ── instance configuration ───────────────────────────────────────────
 
-    def _project_env(self, app_id: str,
-                     snapshot: InstalledAppSnapshot | None = None) -> dict[str, str]:
+    def _project_env(self, app_id: str, snapshot: InstalledAppSnapshot | None = None) -> dict[str, str]:
         if snapshot is not None:
             return snapshot.env
         try:
@@ -455,8 +491,7 @@ class AppDatabaseManager:
             logger.warning(f"Failed to read .env for {app_id}: {exc}")
             return {}
 
-    def _repo_file(self, app_id: str, path: str,
-                   snapshot: InstalledAppSnapshot | None = None) -> str:
+    def _repo_file(self, app_id: str, path: str, snapshot: InstalledAppSnapshot | None = None) -> str:
         if snapshot is not None:
             return snapshot.raw(path)
         try:
@@ -464,8 +499,7 @@ class AppDatabaseManager:
         except Exception:
             return ""
 
-    def _compose_services(self, app_id: str,
-                          snapshot: InstalledAppSnapshot | None = None) -> dict[str, Any]:
+    def _compose_services(self, app_id: str, snapshot: InstalledAppSnapshot | None = None) -> dict[str, Any]:
         if snapshot is not None:
             document = snapshot.compose
             services = document.get("services") if isinstance(document, dict) else None
@@ -595,8 +629,13 @@ class AppDatabaseManager:
 
         if has_external and external_active:
             return _resolve_external_component(
-                raw=raw, component_id=component_id, driver=external_driver or driver, service=service,
-                project_env=project_env, dictionary=dictionary, tool_labels=tool_labels,
+                raw=raw,
+                component_id=component_id,
+                driver=external_driver or driver,
+                service=service,
+                project_env=project_env,
+                dictionary=dictionary,
+                tool_labels=tool_labels,
             )
         if internal is None:
             # External-only component that the instance has not configured yet.
@@ -683,7 +722,7 @@ def _tools_for(
 _V3_BINDING_TOKEN = re.compile(r"(?<!\$)\{([^{}]+)\}")
 
 
-def _read_v3_bindings(bindings: list[dict[str, Any]], project_env: dict[str, str]) -> dict[str, str]:
+def _read_v3_bindings(bindings: list[Any], project_env: dict[str, str]) -> dict[str, str]:
     values: dict[str, str] = {}
     for binding in bindings:
         if not isinstance(binding, dict):
@@ -869,10 +908,9 @@ def _resolve_accounts(
         if not user:
             continue
         password = _resolve_source(item.get("password"), resolver) if item.get("password") is not None else None
-        usage = list(dict.fromkeys(
-            value.strip() for value in item.get("usage") or []
-            if isinstance(value, str) and value.strip()
-        ))
+        usage = list(
+            dict.fromkeys(value.strip() for value in item.get("usage") or [] if isinstance(value, str) and value.strip())
+        )
         accounts.append(AppDatabaseAccount(user=user, usage=usage, password=password))
 
     if not declared:

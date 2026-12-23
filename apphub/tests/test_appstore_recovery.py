@@ -569,8 +569,13 @@ def test_external_database_precheck_selects_the_requested_catalog(tmp_path, monk
     from src.schemas.appInstall import ExternalDatabaseConnectionTestRequest
 
     request = ExternalDatabaseConnectionTestRequest(
-        app_name="wordpress", app_version="7.1", profile="external-db",
-        host="database.example.test", port=3306, username="test-user", password="test-password",
+        app_name="wordpress",
+        app_version="7.1",
+        profile="external-db",
+        host="database.example.test",
+        port=3306,
+        username="test-user",
+        password="test-password",
     )
     runtime_assets.write_runtime_assets_status("unavailable")
     with pytest.raises(CustomException) as error:
@@ -579,14 +584,20 @@ def test_external_database_precheck_selects_the_requested_catalog(tmp_path, monk
 
     monkeypatch.setattr(app_router, "get_local_app_store_apps", lambda: [{"key": "wordpress"}])
     monkeypatch.setattr(app_router, "resolve_local_app_store_root", lambda: tmp_path)
-    monkeypatch.setattr(app_router, "is_external_database_profile", lambda path, profile: (
-        path == str(tmp_path / "apps" / "wordpress") and profile == "external-db"
-    ))
+    monkeypatch.setattr(
+        app_router,
+        "is_external_database_profile",
+        lambda path, profile: path == str(tmp_path / "apps" / "wordpress") and profile == "external-db",
+    )
     monkeypatch.setattr(app_router, "get_external_database_type", lambda path: "mysql")
-    monkeypatch.setattr(app_router, "validate_external_database_connection",
-                        lambda database_type, *_: SimpleNamespace(database_type=database_type))
+    monkeypatch.setattr(
+        app_router,
+        "validate_external_database_connection",
+        lambda database_type, *_: SimpleNamespace(database_type=database_type),
+    )
     assert app_router.test_external_database_install_connection(request.model_copy(update={"app_origin": "local"})) == {
-        "status": "success", "database_type": "mysql",
+        "status": "success",
+        "database_type": "mysql",
     }
 
 
@@ -625,7 +636,11 @@ def test_unavailable_official_assets_do_not_gate_local_library_validation(monkey
     monkeypatch.setattr(common_check, "GiteaManager", lambda: None)
     monkeypatch.setattr(common_check, "check_appName_and_appVersion", local_validation)
     app = SimpleNamespace(
-        app_name="custom", edition=SimpleNamespace(dist="community", version="1"), proxy_enabled=False, domain_names=[], app_id="custom"
+        app_name="custom",
+        edition=SimpleNamespace(dist="community", version="1"),
+        proxy_enabled=False,
+        domain_names=[],
+        app_id="custom",
     )
     with pytest.raises(CustomException) as error:
         install_validate(app, None, str(tmp_path))
@@ -645,14 +660,20 @@ def test_v3_install_entrypoints_validate_and_deploy_the_accepted_package(monkeyp
     child.mkdir(parents=True)
     editions = [{"dist": "enterprise", "version": ["latest"]}]
     (package / "variables.json").write_text(json.dumps({"name": "oracle", "edition": editions}))
-    (child / "variables.json").write_text(json.dumps({"name": "oracle", "edition": editions,
-        "services": {"oracle": {"scope": "none"}}}))
+    (child / "variables.json").write_text(
+        json.dumps({"name": "oracle", "edition": editions, "services": {"oracle": {"scope": "none"}}})
+    )
     compose = child / "docker-compose.yml"
     compose.write_text("services:\n  oracle:\n    image: oracle:accepted\n")
     (child / ".env").write_text("")
-    request = appInstall(app_name="oracle", app_id="oracle1", proxy_enabled=False, domain_names=[],
-                         edition={"dist": "enterprise", "version": "latest"},
-                         package_revision=service_package_revision(package))
+    request = appInstall(
+        app_name="oracle",
+        app_id="oracle1",
+        proxy_enabled=False,
+        domain_names=[],
+        edition={"dist": "enterprise", "version": "latest"},
+        package_revision=service_package_revision(package),
+    )
     observed = []
     workers = []
 
@@ -660,17 +681,25 @@ def test_v3_install_entrypoints_validate_and_deploy_the_accepted_package(monkeyp
         plan = prepare_service_package(str(Path(library_path) / payload.app_name), payload, payload.app_id)
         observed.append(plan["services"]["oracle"]["image"])
 
-    manager = SimpleNamespace(create_installation_tracking=lambda *_: ("oracle-demo", "tracking"),
-                              install_app=lambda payload, endpoint, app_id, tracking, root: read_plan(payload, endpoint, root))
+    manager = SimpleNamespace(
+        create_installation_tracking=lambda *_: ("oracle-demo", "tracking"),
+        install_app=lambda payload, endpoint, app_id, tracking, root: read_plan(payload, endpoint, root),
+    )
     monkeypatch.setattr(app_install_service, "ConfigManager", lambda *_: SimpleNamespace(get_value=lambda *_: str(library)))
     monkeypatch.setattr(app_install_service, "require_appstore_assets", lambda: None)
     monkeypatch.setattr(routes, "resolve_local_app_store_root", lambda: tmp_path)
-    monkeypatch.setattr(routes, "get_local_app_store_apps", lambda: [
-        {"key": "oracle", "distribution": [{"key": "enterprise", "value": ["latest"]}]},
-    ])
+    monkeypatch.setattr(
+        routes,
+        "get_local_app_store_apps",
+        lambda: [
+            {"key": "oracle", "distribution": [{"key": "enterprise", "value": ["latest"]}]},
+        ],
+    )
     monkeypatch.setattr(app_install_service, "install_validate", read_plan)
     monkeypatch.setattr(app_install_service, "AppManger", lambda: manager)
-    monkeypatch.setattr(app_install_service, "Thread", lambda **kwargs: SimpleNamespace(start=lambda: workers.append(kwargs["target"])))
+    monkeypatch.setattr(
+        app_install_service, "Thread", lambda **kwargs: SimpleNamespace(start=lambda: workers.append(kwargs["target"]))
+    )
     endpoint = routes.local_apps_install if local else routes.apps_install
     assert asyncio.run(endpoint(request, None)).tracking_id == "tracking"
     compose.write_text("services:\n  oracle:\n    image: oracle:updated\n")
@@ -1011,29 +1040,42 @@ def test_v3_external_database_precheck_uses_the_declared_service_and_driver(tmp_
 
     app_dir = tmp_path / "apps" / "wordpress"
     app_dir.mkdir(parents=True)
-    (app_dir / "variables.json").write_text(json.dumps({
-        "name": "wordpress",
-        "services": {
-            "mysql": {
-                "scope": "internal",
-                "providers": [
-                    {"type": "internal", "driver": "mysql"},
-                    {"type": "external", "drivers": ["mysql", "mariadb"]},
-                ],
-            },
-        },
-    }))
+    (app_dir / "variables.json").write_text(
+        json.dumps(
+            {
+                "name": "wordpress",
+                "services": {
+                    "mysql": {
+                        "scope": "internal",
+                        "providers": [
+                            {"type": "internal", "driver": "mysql"},
+                            {"type": "external", "drivers": ["mysql", "mariadb"]},
+                        ],
+                    },
+                },
+            }
+        )
+    )
     monkeypatch.setattr(app_router, "get_local_app_store_apps", lambda: [{"key": "wordpress"}])
     monkeypatch.setattr(app_router, "resolve_local_app_store_root", lambda: tmp_path)
     monkeypatch.setattr(
-        app_router, "validate_external_database_connection",
+        app_router,
+        "validate_external_database_connection",
         lambda database_type, *_: SimpleNamespace(database_type=database_type),
     )
     request = ExternalDatabaseConnectionTestRequest(
-        app_name="wordpress", app_origin="local", app_version="1.0",
-        service="mysql", driver="mariadb", database="wordpress",
-        host="database.example.test", port=3307, username="wp", password="secret",
+        app_name="wordpress",
+        app_origin="local",
+        app_version="1.0",
+        service="mysql",
+        driver="mariadb",
+        database="wordpress",
+        host="database.example.test",
+        port=3307,
+        username="wp",
+        password="secret",
     )
     assert app_router.test_external_database_install_connection(request) == {
-        "status": "success", "database_type": "mariadb",
+        "status": "success",
+        "database_type": "mariadb",
     }

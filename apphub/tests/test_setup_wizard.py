@@ -439,15 +439,17 @@ def test_the_install_state_records_the_pending_app(installer):
 
 
 def _v3_service_install(service, port, *, scheme='http', setting=None, extra_ports=None, role='web'):
-    ports = [{
-        'service': service,
-        'scope': 'public',
-        'container_port': port,
-        'protocol': 'tcp',
-        'public': True,
-        'endpoints': [{'roles': [role], 'scheme': scheme, 'path': '/'}],
-        'setting': setting or 'W9_HTTP_PORT_SET',
-    }]
+    ports = [
+        {
+            'service': service,
+            'scope': 'public',
+            'container_port': port,
+            'protocol': 'tcp',
+            'public': True,
+            'endpoints': [{'roles': [role], 'scheme': scheme, 'path': '/'}],
+            'setting': setting or 'W9_HTTP_PORT_SET',
+        }
+    ]
     ports.extend(extra_ports or [])
     return {
         'declared': True,
@@ -576,30 +578,34 @@ def test_v3_web_app_keeps_domain_route_and_opens_extra_public_port(tmp_path, mon
                     5500,
                     scheme='https',
                     role='admin',
-                    extra_ports=[{
-                        'service': 'oracleex',
-                        'scope': 'public',
-                        'container_port': 1521,
-                        'protocol': 'tcp',
-                        'public': True,
-                        'endpoints': [{'roles': ['db'], 'scheme': 'oracle'}],
-                        'setting': 'W9_oracleex_1521_tcp_PORT_SET',
-                    }],
+                    extra_ports=[
+                        {
+                            'service': 'oracleex',
+                            'scope': 'public',
+                            'container_port': 1521,
+                            'protocol': 'tcp',
+                            'public': True,
+                            'endpoints': [{'roles': ['db'], 'scheme': 'oracle'}],
+                            'setting': 'W9_oracleex_1521_tcp_PORT_SET',
+                        }
+                    ],
                 ),
                 '21.3.0-xe': _v3_service_install(
                     'oracleex',
                     5500,
                     scheme='https',
                     role='admin',
-                    extra_ports=[{
-                        'service': 'oracleex',
-                        'scope': 'public',
-                        'container_port': 1521,
-                        'protocol': 'tcp',
-                        'public': True,
-                        'endpoints': [{'roles': ['db'], 'scheme': 'oracle'}],
-                        'setting': 'W9_oracleex_1521_tcp_PORT_SET',
-                    }],
+                    extra_ports=[
+                        {
+                            'service': 'oracleex',
+                            'scope': 'public',
+                            'container_port': 1521,
+                            'protocol': 'tcp',
+                            'public': True,
+                            'endpoints': [{'roles': ['db'], 'scheme': 'oracle'}],
+                            'setting': 'W9_oracleex_1521_tcp_PORT_SET',
+                        }
+                    ],
                 ),
                 '18.4.0-xe': None,
             }
@@ -632,15 +638,17 @@ def test_v3_web_app_with_an_ip_opens_direct_ports_without_a_proxy_domain(tmp_pat
                     8443,
                     scheme='https',
                     role='web',
-                    extra_ports=[{
-                        'service': 'jvb',
-                        'scope': 'public',
-                        'container_port': 10000,
-                        'protocol': 'udp',
-                        'public': True,
-                        'endpoints': [],
-                        'setting': 'W9_jvb_10000_udp_PORT_SET',
-                    }],
+                    extra_ports=[
+                        {
+                            'service': 'jvb',
+                            'scope': 'public',
+                            'container_port': 10000,
+                            'protocol': 'udp',
+                            'public': True,
+                            'endpoints': [],
+                            'setting': 'W9_jvb_10000_udp_PORT_SET',
+                        }
+                    ],
                 ),
             }
         },

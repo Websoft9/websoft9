@@ -4,7 +4,7 @@ from src.services import port_allocator
 def test_suggest_ports_honors_protocol_and_exclusions(monkeypatch):
     monkeypatch.setattr(port_allocator, "read_port_range", lambda: (9001, 9003))
     monkeypatch.setattr(port_allocator, "_container_port_sources", lambda: {(9001, "tcp"): "container"})
-    monkeypatch.setattr(port_allocator, "_installing_port_sources", lambda: {})
+    monkeypatch.setattr(port_allocator, "_installing_port_sources", dict)
 
     results = port_allocator.suggest_ports(["media", "web", "extra"], [["udp"], ["tcp"], ["tcp"]], [9002])
 
@@ -21,7 +21,7 @@ def test_check_ports_accepts_legacy_install_claims(monkeypatch):
 
 def test_same_port_can_be_suggested_for_two_protocols(monkeypatch):
     monkeypatch.setattr(port_allocator, "read_port_range", lambda: (5140, 5140))
-    monkeypatch.setattr(port_allocator, "_container_port_sources", lambda: {})
+    monkeypatch.setattr(port_allocator, "_container_port_sources", dict)
     monkeypatch.setattr(port_allocator, "list_install_tasks_readonly", lambda _: [])
     results = port_allocator.suggest_ports(["tcp", "udp", "duplicate"], [["tcp"], ["udp"], ["tcp"]])
     assert [item["port"] for item in results] == [5140, 5140, None]

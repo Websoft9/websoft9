@@ -504,7 +504,9 @@ def test_pull_plan_uses_registry_auth_only_for_matching_registry():
     unrelated = build_pull_plan("docker.io/library/demo:1.0", registry_auth=auth)
 
     assert matching[0].auth_config == {
-        "username": "u", "password": "p", "serveraddress": "registry.example.test",
+        "username": "u",
+        "password": "p",
+        "serveraddress": "registry.example.test",
     }
     assert unrelated[0].auth_config is None
 

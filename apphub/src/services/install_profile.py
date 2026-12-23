@@ -6,8 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from src.core.exception import CustomException
-from src.services.compose_format import format_compose_document
-from src.services.compose_format import load_compose_document
+from src.services.compose_format import format_compose_document, load_compose_document
 from src.services.external_database import (
     EXTERNAL_DATABASE_CONNECTION_SETTING_KEYS,
     EXTERNAL_DATABASE_PROFILE,
@@ -15,7 +14,6 @@ from src.services.external_database import (
     external_database_allowed,
     external_database_declaration,
 )
-
 
 _PROFILE_NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 _PROFILE_COMPOSE_PATTERN = re.compile(r"^docker-compose\.([a-z0-9][a-z0-9-]*)\.yml$")

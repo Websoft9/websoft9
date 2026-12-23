@@ -153,17 +153,26 @@ def external_database_declaration_from_variables(variables: dict[str, Any] | Non
 
     if variables.get("name") == "wordpress" and isinstance(variables.get("services"), dict):
         mysql = variables["services"].get("mysql") or {}
-        if any(isinstance(provider, dict) and provider.get("type") == "external" and "mysql" in provider.get("drivers", [])
-               for provider in mysql.get("providers", [])):
-            return {"id": "mysql", "drivers": ["mysql"], "internal_services": ["mysql"], "datasource": {
-                binding["name"]: re.sub(
-                    r"(?<!\$)\{(host|port|database|user|password)\}",
-                    lambda match: _SERVICE_BINDING_PLACEHOLDERS[match[1]],
-                    binding["value"],
-                )
-                for binding in mysql.get("bindings", []) if isinstance(binding, dict)
-                and isinstance(binding.get("name"), str) and isinstance(binding.get("value"), str)
-            }}
+        if any(
+            isinstance(provider, dict) and provider.get("type") == "external" and "mysql" in provider.get("drivers", [])
+            for provider in mysql.get("providers", [])
+        ):
+            return {
+                "id": "mysql",
+                "drivers": ["mysql"],
+                "internal_services": ["mysql"],
+                "datasource": {
+                    binding["name"]: re.sub(
+                        r"(?<!\$)\{(host|port|database|user|password)\}",
+                        lambda match: _SERVICE_BINDING_PLACEHOLDERS[match[1]],
+                        binding["value"],
+                    )
+                    for binding in mysql.get("bindings", [])
+                    if isinstance(binding, dict)
+                    and isinstance(binding.get("name"), str)
+                    and isinstance(binding.get("value"), str)
+                },
+            }
 
     for component in variables.get("database") or []:
         if not isinstance(component, dict):

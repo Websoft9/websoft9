@@ -334,9 +334,14 @@ def test_redeploy_forces_a_pull_when_requested(redeploy, compose_workspace):
     assert redeploy.pulls == ['websoft9dev/wordpress:6.5']
 
 
-@pytest.mark.parametrize('template, expected', [
-    (None, [(4, '9090'), (5, '9090')]), ('{"services": {"web": {}}}', []), ('invalid-json', []),
-])
+@pytest.mark.parametrize(
+    'template, expected',
+    [
+        (None, [(4, '9090'), (5, '9090')]),
+        ('{"services": {"web": {}}}', []),
+        ('invalid-json', []),
+    ],
+)
 def test_redeploy_aligns_only_legacy_proxy_ports(redeploy, compose_workspace, template, expected):
     app_id, prepare = compose_workspace
     prepare('services:\n  web:\n    image: websoft9dev/wordpress:6.5\n', template)

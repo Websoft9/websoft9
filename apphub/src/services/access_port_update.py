@@ -93,17 +93,14 @@ def rewrite_group_ports(compose_text: str, changes: Iterable[PortChange]) -> str
             raise ValueError(f"Unsupported protocol {change.protocol!r}")
         if type(change.container_port) is not int or not 1 <= change.container_port <= 65535:
             raise ValueError(f"Invalid container port {change.container_port!r}")
-        if change.mapped_port is not None and (
-            type(change.mapped_port) is not int or not 1 <= change.mapped_port <= 65535
-        ):
+        if change.mapped_port is not None and (type(change.mapped_port) is not int or not 1 <= change.mapped_port <= 65535):
             raise ValueError(f"Invalid host port {change.mapped_port!r}")
         identity = (change.service, change.container_port, protocol)
         if identity in seen:
             raise ValueError(f"Duplicate port group {change.service}:{change.container_port}/{protocol}")
         seen.add(identity)
         normalized.setdefault(change.service, []).append(
-            PortChange(change.service, change.container_port, protocol, change.mapped_port,
-                       change.container_port_after)
+            PortChange(change.service, change.container_port, protocol, change.mapped_port, change.container_port_after)
         )
 
     document = load_compose_document(compose_text) or {}
@@ -164,10 +161,12 @@ def list_published_ports(compose_text: str) -> list[dict]:
             container_port, protocol = target
             if protocol not in PORT_PROTOCOLS:
                 continue
-            published.append({
-                "service": service,
-                "container_port": container_port,
-                "protocol": protocol,
-                "host_port": host_port,
-            })
+            published.append(
+                {
+                    "service": service,
+                    "container_port": container_port,
+                    "protocol": protocol,
+                    "host_port": host_port,
+                }
+            )
     return published

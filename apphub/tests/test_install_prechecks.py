@@ -306,6 +306,7 @@ def test_an_unlimited_edition_never_checks_the_quota(monkeypatch):
 @pytest.fixture
 def orchestration(monkeypatch, tmp_path):
     library = _library(tmp_path)
+    (library / "wordpress" / "docker-compose.yml").write_text("services: {}\n")
     calls = []
 
     monkeypatch.setattr(check_module, "PortainerManager", lambda *args, **kwargs: FakePortainer())

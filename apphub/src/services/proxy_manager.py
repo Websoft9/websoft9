@@ -202,13 +202,22 @@ class ProxyManager:
             meta.pop(self._WEBSoft9_META_KEY, None)
         req_json["meta"] = meta
         for key in (
-            "id", "created_on", "modified_on", "owner_user_id", "enabled", "certificate",
-            "owner", "access_list", "use_default_location", "ipv6",
+            "id",
+            "created_on",
+            "modified_on",
+            "owner_user_id",
+            "enabled",
+            "certificate",
+            "owner",
+            "access_list",
+            "use_default_location",
+            "ipv6",
         ):
             req_json.pop(key, None)
         response = self.nginx.update_proxy_host(proxy_id=proxy_id, json=req_json)
         if response.status_code == 200:
-            return response.json()
+            payload = response.json()
+            return payload if isinstance(payload, dict) else None
         self._handler_nginx_error(response)
         return None
 

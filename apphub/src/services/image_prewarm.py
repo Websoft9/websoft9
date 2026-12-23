@@ -111,9 +111,15 @@ class ImagePrewarmService:
                 env_path = service_template_env_path(template)
                 env_values = self._read_env(env_path) if env_path.is_file() else {}
                 env_values["W9_VERSION"] = version
-                topology = plan_service_package(variables, compose, dist=dist, version=version,
-                                                instance_id="prewarm", package_paths=frozenset(),
-                                                env=env_values)
+                topology = plan_service_package(
+                    variables,
+                    compose,
+                    dist=dist,
+                    version=version,
+                    instance_id="prewarm",
+                    package_paths=frozenset(),
+                    env=env_values,
+                )
                 for name, image in topology["images"].items():
                     compose["services"][name]["image"] = image
             else:
@@ -124,7 +130,9 @@ class ImagePrewarmService:
                 env_values["W9_VERSION"] = version
                 compose = yaml.safe_load((app_directory / "docker-compose.yml").read_text(encoding="utf-8")) or {}
         except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError) as exc:
-            raise CustomException(400, "Invalid Prewarm Request", f"Unable to resolve the application template: {exc}") from exc
+            raise CustomException(
+                400, "Invalid Prewarm Request", f"Unable to resolve the application template: {exc}"
+            ) from exc
 
         images = collect_compose_images(compose, env_values)
         if not images:

@@ -117,7 +117,7 @@ def load_secret_rules() -> dict[str, dict[str, Any]]:
 
 
 def load_service_secret_rules() -> dict[str, dict[str, Any]]:
-    defaults = {
+    defaults: dict[str, dict[str, Any]] = {
         "password": {"type": "random", "charset": "alphanumeric", "length": 16},
         "secretKey": {"type": "random", "charset": "alphanumeric", "length": 32},
         "hex": {"type": "random_bytes", "encoding": "hex", "bytes": 16},
@@ -131,8 +131,9 @@ def load_service_secret_rules() -> dict[str, dict[str, Any]]:
     if override := os.getenv(SERVICE_SECRET_RULES_ENV):
         candidates.insert(0, Path(override))
     else:
-        candidates = [candidate.with_name("secret-rules.v3.json") for candidate in candidates
-                      if candidate.name == SECRET_RULES_FILENAME] + candidates
+        candidates = [
+            candidate.with_name("secret-rules.v3.json") for candidate in candidates if candidate.name == SECRET_RULES_FILENAME
+        ] + candidates
     for candidate in candidates:
         try:
             payload = json.loads(candidate.read_text(encoding="utf-8"))

@@ -97,12 +97,19 @@ def test_missing_declaration_keeps_the_caller_on_the_old_path(wiring):
 
 
 def test_services_package_datastores_become_declared_components(wiring):
-    variables = {"name": "graylog", "services": {
-        "graylog": {"scope": "public", "ports": [{"port": 9000}]},
-        "mongodb": {"scope": "internal", "providers": [{"type": "internal", "driver": "mongodb"}],
-                    "databases": [{"source": "literal", "value": "graylog"}], "users": []},
-        "datanode": {"scope": "none"},
-    }}
+    variables = {
+        "name": "graylog",
+        "services": {
+            "graylog": {"scope": "public", "ports": [{"port": 9000}]},
+            "mongodb": {
+                "scope": "internal",
+                "providers": [{"type": "internal", "driver": "mongodb"}],
+                "databases": [{"source": "literal", "value": "graylog"}],
+                "users": [],
+            },
+            "datanode": {"scope": "none"},
+        },
+    }
     manager = wiring({"variables.json": json.dumps(variables)})
 
     response = manager.get_databases("graylog-demo")
@@ -149,31 +156,51 @@ def test_wordpress_inherits_the_type_dictionary(wiring):
 
 def test_v3_metadata_dictionary_object_sources_are_resolved(wiring, monkeypatch, tmp_path):
     dictionary = tmp_path / "database-types.json"
-    dictionary.write_text(json.dumps({"mysql": {
-        "port": 3306,
-        "url": "mysql://{user}:{password}@{host}:{port}/{database}",
-        "databases": [{"source": "env", "value": "MYSQL_DATABASE"}],
-        "users": [
-            {"user": {"source": "literal", "value": "root"},
-             "password": {"source": "env", "value": "MYSQL_ROOT_PASSWORD"},
-             "usage": ["administration"]},
-            {"user": {"source": "env", "value": "MYSQL_USER"},
-             "password": {"source": "env", "value": "MYSQL_PASSWORD"},
-             "usage": ["application"]},
-        ],
-    }}))
+    dictionary.write_text(
+        json.dumps(
+            {
+                "mysql": {
+                    "port": 3306,
+                    "url": "mysql://{user}:{password}@{host}:{port}/{database}",
+                    "databases": [{"source": "env", "value": "MYSQL_DATABASE"}],
+                    "users": [
+                        {
+                            "user": {"source": "literal", "value": "root"},
+                            "password": {"source": "env", "value": "MYSQL_ROOT_PASSWORD"},
+                            "usage": ["administration"],
+                        },
+                        {
+                            "user": {"source": "env", "value": "MYSQL_USER"},
+                            "password": {"source": "env", "value": "MYSQL_PASSWORD"},
+                            "usage": ["application"],
+                        },
+                    ],
+                }
+            }
+        )
+    )
     monkeypatch.setenv("WEBSOFT9_DATABASE_TYPES_PATH", str(dictionary))
-    manager = wiring({
-        "variables.json": json.dumps({"name": "demo", "services": {"mysql": {
-            "scope": "internal", "providers": [{"type": "internal", "driver": "mysql"}],
-        }}}),
-        "docker-compose.yml": (
-            "services:\n  mysql:\n    container_name: demo-mysql\n    environment:\n"
-            "      MYSQL_DATABASE: wordpress\n      MYSQL_ROOT_PASSWORD: rootpw\n"
-            "      MYSQL_USER: wordpress\n      MYSQL_PASSWORD: wppw\n"
-        ),
-        ".env": "",
-    })
+    manager = wiring(
+        {
+            "variables.json": json.dumps(
+                {
+                    "name": "demo",
+                    "services": {
+                        "mysql": {
+                            "scope": "internal",
+                            "providers": [{"type": "internal", "driver": "mysql"}],
+                        }
+                    },
+                }
+            ),
+            "docker-compose.yml": (
+                "services:\n  mysql:\n    container_name: demo-mysql\n    environment:\n"
+                "      MYSQL_DATABASE: wordpress\n      MYSQL_ROOT_PASSWORD: rootpw\n"
+                "      MYSQL_USER: wordpress\n      MYSQL_PASSWORD: wppw\n"
+            ),
+            ".env": "",
+        }
+    )
 
     component = manager.get_databases("demo").components[0]
 
@@ -255,16 +282,26 @@ def test_empty_users_means_no_authentication(wiring):
 
 
 def test_services_database_uses_driver_environment_without_explicit_fields(wiring):
-    manager = wiring({
-        "variables.json": json.dumps({"services": {"db": {"providers": [
-            {"type": "internal", "driver": "postgresql"},
-        ]}}}),
-        "docker-compose.yml": (
-            "services:\n  db:\n    image: postgres\n    environment:\n"
-            "      POSTGRES_DB: kong\n      POSTGRES_USER: kong\n      POSTGRES_PASSWORD: '${DB_PASSWORD}'\n"
-        ),
-        ".env": "DB_PASSWORD=test-password\n",
-    })
+    manager = wiring(
+        {
+            "variables.json": json.dumps(
+                {
+                    "services": {
+                        "db": {
+                            "providers": [
+                                {"type": "internal", "driver": "postgresql"},
+                            ]
+                        }
+                    }
+                }
+            ),
+            "docker-compose.yml": (
+                "services:\n  db:\n    image: postgres\n    environment:\n"
+                "      POSTGRES_DB: kong\n      POSTGRES_USER: kong\n      POSTGRES_PASSWORD: '${DB_PASSWORD}'\n"
+            ),
+            ".env": "DB_PASSWORD=test-password\n",
+        }
+    )
 
     component = manager.get_databases("demo").components[0]
 
@@ -443,14 +480,18 @@ def test_native_external_wordpress_reads_all_fields_and_groups_matching_apps(wir
         "WORDPRESS_DB_USER": "wp",
         "WORDPRESS_DB_PASSWORD": "example-secret",
     }
-    variables = {"name": "wordpress", "services": {"mysql": {
-        "providers": [{"type": "external", "drivers": ["mysql"]}],
-        "bindings": [
-            {"name": name, "value": value} for name, value in zip(
-                connection, ("{host}:{port}", "{database}", "{user}", "{password}"), strict=True
-            )
-        ],
-    }}}
+    variables = {
+        "name": "wordpress",
+        "services": {
+            "mysql": {
+                "providers": [{"type": "external", "drivers": ["mysql"]}],
+                "bindings": [
+                    {"name": name, "value": value}
+                    for name, value in zip(connection, ("{host}:{port}", "{database}", "{user}", "{password}"), strict=True)
+                ],
+            }
+        },
+    }
     files = {
         "variables.json": json.dumps(variables),
         "docker-compose.yml": "services:\n  wordpress:\n    env_file: .env\n",
@@ -463,11 +504,14 @@ def test_native_external_wordpress_reads_all_fields_and_groups_matching_apps(wir
     assert (component.accounts[0].user, component.accounts[0].password) == ("wp", "example-secret")
 
     manager = AppManger()
-    apps = [SimpleNamespace(app_id=app_id, app_name="wordpress", has_service_access=True,
-                            env=env, gitConfig=None, status=1) for app_id, env in (
-        ("wordpress-first", connection), ("wordpress-second", connection),
-        ("wordpress-third", {**connection, "WORDPRESS_DB_PASSWORD": "other-secret"}),
-    )]
+    apps = [
+        SimpleNamespace(app_id=app_id, app_name="wordpress", has_service_access=True, env=env, gitConfig=None, status=1)
+        for app_id, env in (
+            ("wordpress-first", connection),
+            ("wordpress-second", connection),
+            ("wordpress-third", {**connection, "WORDPRESS_DB_PASSWORD": "other-secret"}),
+        )
+    ]
     monkeypatch.setattr(manager, "get_apps", lambda *args, **kwargs: apps)
     monkeypatch.setattr("src.services.app_manager.GiteaManager", lambda: FakeGitea(files))
     rows = manager.get_external_databases()
@@ -661,14 +705,18 @@ def test_v3_external_database_reads_saved_selection_and_native_bindings(wiring):
             },
         },
     }
-    manager = wiring({
-        "variables.json": json.dumps(variables),
-        "docker-compose.yml": "services:\n  odoo:\n    env_file: .env\n",
-        ".env": "HOST=db.example.test\nPORT=5433\nUSER=odoo\nPASSWORD=secret\n",
-        ".websoft9/compose-metadata.json": json.dumps({
-            "database_selections": {"postgresql": {"mode": "external", "driver": "postgresql"}},
-        }),
-    })
+    manager = wiring(
+        {
+            "variables.json": json.dumps(variables),
+            "docker-compose.yml": "services:\n  odoo:\n    env_file: .env\n",
+            ".env": "HOST=db.example.test\nPORT=5433\nUSER=odoo\nPASSWORD=secret\n",
+            ".websoft9/compose-metadata.json": json.dumps(
+                {
+                    "database_selections": {"postgresql": {"mode": "external", "driver": "postgresql"}},
+                }
+            ),
+        }
+    )
 
     response = manager.get_databases("odoo-demo")
 

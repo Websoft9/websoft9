@@ -3,7 +3,7 @@ import datetime
 import json
 from pathlib import Path as FilePath
 from threading import Thread
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, TypedDict
 
 from fastapi import APIRouter, Body, Depends, Path, Query, Request, Response
 from fastapi.responses import StreamingResponse
@@ -60,12 +60,12 @@ from src.services.external_database import (
 )
 from src.services.gitea_manager import GiteaManager
 from src.services.image_prewarm import ImagePrewarmService, prewarm_selection_key
-from src.services.installed_app_state import share_installed_app_reads
 from src.services.install_profile import (
     get_external_database_type,
     is_external_database_profile,
     validate_external_database_connection,
 )
+from src.services.installed_app_state import share_installed_app_reads
 from src.services.local_app_store import (
     get_local_app_store_apps,
     reload_app_store_catalog,
@@ -76,6 +76,11 @@ from src.services.product_auth import ProductAuthService, get_product_session_to
 from src.services.scheduled_tasks import ScheduledTaskService
 
 router = APIRouter()
+
+
+class _DomainRemovalOptions(TypedDict, total=False):
+    fallback: str
+    replacement_domain: str
 
 
 @router.post(
@@ -410,8 +415,14 @@ def save_app_access_domains(
     endpointId: int = Query(None, description="Endpoint ID to inspect app details from. If not set, use the local endpoint"),
 ):
     return AppAccessManager().save_domain_binding(
-        app_id, payload.domain_names, payload.certificate_id, payload.ssl_forced, payload.proxy_id, endpointId,
-        service=payload.service, container_port=payload.container_port,
+        app_id,
+        payload.domain_names,
+        payload.certificate_id,
+        payload.ssl_forced,
+        payload.proxy_id,
+        endpointId,
+        service=payload.service,
+        container_port=payload.container_port,
     )
 
 
@@ -456,8 +467,9 @@ def update_app_access_root_url(
     app_id: str = Path(..., description="App ID to update root URL for"),
     endpointId: int = Query(None, description="Endpoint ID to inspect app details from. If not set, use the local endpoint"),
 ):
-    return AppAccessManager().update_root_url(app_id, payload.domain_name, endpointId,
-                                             service=payload.service, container_port=payload.container_port)
+    return AppAccessManager().update_root_url(
+        app_id, payload.domain_name, endpointId, service=payload.service, container_port=payload.container_port
+    )
 
 
 @router.delete(
@@ -482,7 +494,7 @@ def delete_app_access_domain(
 ):
     manager = AppAccessManager()
     arguments = (app_id, proxy_id, request.headers.get("Host", ""), endpointId)
-    options = {}
+    options: _DomainRemovalOptions = {}
     if fallback != "existing":
         options["fallback"] = fallback
     if replacement_domain is not None:
@@ -605,9 +617,12 @@ async def local_apps_install(
     local_app = next((app for app in local_apps if app.get("key", "").lower() == requested_key), None)
     if local_app is None:
         raise CustomException(400, "Invalid Request", f"app_name:{appInstall.app_name} not supported by the local app store")
-    versions = [version for item in local_app.get("distribution") or []
-                if isinstance(item, dict) and item.get("key") == appInstall.edition.dist
-                and isinstance(item.get("value"), list) for version in item["value"]]
+    versions = [
+        version
+        for item in local_app.get("distribution") or []
+        if isinstance(item, dict) and item.get("key") == appInstall.edition.dist and isinstance(item.get("value"), list)
+        for version in item["value"]
+    ]
     if requested_version not in versions:
         raise CustomException(400, "Invalid Request", f"app_version:{requested_version} not supported by the local app store")
 
@@ -656,9 +671,13 @@ def test_external_database_install_connection(payload: ExternalDatabaseConnectio
         database_name = payload.database or payload.database_name
     else:
         if not payload.profile:
-            raise CustomException(400, "Invalid Request", "The selected installation profile does not use an external database.")
+            raise CustomException(
+                400, "Invalid Request", "The selected installation profile does not use an external database."
+            )
         if not is_external_database_profile(app_directory, payload.profile):
-            raise CustomException(400, "Invalid Request", "The selected installation profile does not use an external database.")
+            raise CustomException(
+                400, "Invalid Request", "The selected installation profile does not use an external database."
+            )
         database_type = get_external_database_type(app_directory)
         database_name = payload.database_name
 

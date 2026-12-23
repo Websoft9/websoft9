@@ -135,10 +135,7 @@ def _build_app(media_path: Path, library_root: Path) -> dict[str, object]:
     if not service_versions and (not env_path.is_file() or not compose_path.is_file()):
         raise ValueError("Library requires .env, docker-compose.yml, and variables.json")
     env_values = _load_env_values(env_path) if env_path.is_file() else {}
-    if "W9_HTTPS_PORT" in env_values and "W9_HTTP_PORT" not in env_values:
-        default_scheme = "https"
-    else:
-        default_scheme = "http"
+    default_scheme = "https" if "W9_HTTPS_PORT" in env_values and "W9_HTTP_PORT" not in env_values else "http"
     manifest = dict(media)
     manifest.pop("catalogBindings", None)
     manifest.update(

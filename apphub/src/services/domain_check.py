@@ -16,7 +16,7 @@ import socket
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Iterable
+from typing import Iterable, TypedDict
 
 from src.core.exception import CustomException
 from src.core.logger import logger
@@ -35,8 +35,19 @@ _PRIVATE_SUFFIXES = ('.local', '.lan', '.internal', '.home.arpa', '.corp', '.int
 
 # A hostname behind one of these is proxied; its addresses will never match the platform ones.
 _CDN_MARKERS = (
-    'cloudflare', 'akamai', 'fastly', 'cloudfront', 'azureedge', 'trafficmanager',
-    'kunlun', 'kunlungr', 'cdngslb', 'alicdn', 'qcloud', 'edgekey', 'edgesuite',
+    'cloudflare',
+    'akamai',
+    'fastly',
+    'cloudfront',
+    'azureedge',
+    'trafficmanager',
+    'kunlun',
+    'kunlungr',
+    'cdngslb',
+    'alicdn',
+    'qcloud',
+    'edgekey',
+    'edgesuite',
 )
 
 
@@ -87,10 +98,16 @@ def _cache_put(domain: str, addresses: list[str]) -> None:
         _CACHE[domain] = (time.monotonic() + ttl, list(addresses))
 
 
+class _SystemLookup(TypedDict, total=False):
+    a: list[str]
+    cname: list[str]
+    error: OSError
+
+
 def _lookup_system(domain: str) -> Resolved:
     """Resolve through the container resolver with a hard timeout."""
     resolved = Resolved()
-    result: dict[str, object] = {}
+    result: _SystemLookup = {}
 
     def work() -> None:
         try:
@@ -100,7 +117,6 @@ def _lookup_system(domain: str) -> Resolved:
                 result['cname'] = [normalize_domain(hostname)]
             if aliases:
                 result['cname'] = [*result.get('cname', []), *[normalize_domain(item) for item in aliases]]
-            result['source'] = 'system'
         except socket.gaierror as exc:
             result['error'] = exc
         except OSError as exc:  # pragma: no cover - platform dependent
@@ -122,7 +138,7 @@ def _lookup_system(domain: str) -> Resolved:
 
     try:
         infos = socket.getaddrinfo(domain, None, socket.AF_INET6, socket.SOCK_STREAM)
-        resolved.aaaa = sorted({info[4][0] for info in infos if info[4]})
+        resolved.aaaa = sorted({str(info[4][0]) for info in infos if info[4]})
     except (socket.gaierror, OSError):
         pass
 

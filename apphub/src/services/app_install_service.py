@@ -49,13 +49,17 @@ def accept_store_install(
             staged = Path(workspace.name) / app_install.app_name
             shutil.copytree(source, staged)
             if app_install.package_revision and service_package_revision(staged) != app_install.package_revision:
-                raise CustomException(409, "Application Package Changed", "Refresh the App Store and select the package again.")
+                raise CustomException(
+                    409, "Application Package Changed", "Refresh the App Store and select the package again."
+                )
             library_path = workspace.name
         install_validate(app_install, endpoint_id, library_path)
         requested_domains = (
             [domain for group in app_install.port_groups for domain in group.domains]
             if app_install.port_groups is not None
-            else (app_install.domain_names or []) if app_install.proxy_enabled else []
+            else (app_install.domain_names or [])
+            if app_install.proxy_enabled
+            else []
         )
         domain_reservation = reserve_install_domains(requested_domains, app_install.app_id)
         tracked_app_id, tracking_id = app_manager.create_installation_tracking(app_install, library_path)

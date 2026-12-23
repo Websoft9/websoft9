@@ -84,7 +84,7 @@ class InstalledAppSnapshot:
         try:
             factory = self.repository_factory or GiteaManager
             content = factory().get_file_raw_from_repo(self.app_id, path)
-            if content is None:
+            if not isinstance(content, str):
                 return ""
             text = content
             with self._lock:
@@ -99,10 +99,7 @@ class InstalledAppSnapshot:
 
     def prefetch(self, paths: Iterable[str]) -> None:
         with self._lock:
-            pending = [
-                path for path in dict.fromkeys(paths)
-                if path and path not in self._raw
-            ]
+            pending = [path for path in dict.fromkeys(paths) if path and path not in self._raw]
         if not pending:
             return
         if len(pending) == 1:
@@ -179,8 +176,7 @@ def _installed_snapshot(app_id: str, repository_factory: Any) -> InstalledAppSna
         return _snapshots[key][1]
 
 
-def load_installed_app_snapshot(app_id: str, *, prefetch: bool = True,
-                                repository_factory: Any = None) -> InstalledAppSnapshot:
+def load_installed_app_snapshot(app_id: str, *, prefetch: bool = True, repository_factory: Any = None) -> InstalledAppSnapshot:
     snapshot = _installed_snapshot(app_id, repository_factory)
     if prefetch:
         snapshot.prefetch(("variables.json", ".env", "docker-compose.yml"))
@@ -260,8 +256,8 @@ def _edition_entries(template: dict[str, Any]) -> list[tuple[str, list[str]]]:
 
 def _version_env_values(template: dict[str, Any], env: dict[str, str]) -> list[tuple[str, str]]:
     values: list[tuple[str, str]] = []
-    services = template.get("services") if isinstance(template.get("services"), dict) else {}
-    for declaration in services.values():
+    declarations = template.get("services")
+    for declaration in (declarations if isinstance(declarations, dict) else {}).values():
         if not isinstance(declaration, dict):
             continue
         variable = declaration.get("versionEnv")
@@ -318,14 +314,16 @@ def derive_identity(
             pending.append("docker-compose.yml")
         if pending:
             snapshot.prefetch(pending)
-    template = template if template is not None else (
-        read_installed_template(app_id, snapshot) if snapshot is not None
-        else read_installed_template(app_id)
+    template = (
+        template
+        if template is not None
+        else (read_installed_template(app_id, snapshot) if snapshot is not None else read_installed_template(app_id))
     )
-    effective_env = dict(env if env is not None else (
-        read_installed_env(app_id, snapshot) if snapshot is not None
-        else read_installed_env(app_id)
-    ))
+    effective_env = dict(
+        env
+        if env is not None
+        else (read_installed_env(app_id, snapshot) if snapshot is not None else read_installed_env(app_id))
+    )
     if container_env:
         effective_env.update({key: str(value) for key, value in container_env.items() if value is not None})
 
@@ -339,20 +337,19 @@ def derive_identity(
     editions = _edition_entries(template)
     candidates = [(dist, version) for dist, versions in editions for version in versions]
 
-    for variable, value in _version_env_values(template, effective_env):
+    for _, value in _version_env_values(template, effective_env):
         for dist, version in candidates:
             if value == version:
                 return {"app_name": name, "dist": dist, "version": version}
 
     images = _compose_images(
-        compose if compose is not None else (
-            read_installed_compose(app_id, snapshot) if snapshot is not None
-            else read_installed_compose(app_id)
-        )
+        compose
+        if compose is not None
+        else (read_installed_compose(app_id, snapshot) if snapshot is not None else read_installed_compose(app_id))
     )
     matched: set[tuple[str, str]] = set()
-    services = template.get("services") if isinstance(template.get("services"), dict) else {}
-    for service_name, declaration in services.items():
+    declarations = template.get("services")
+    for service_name, declaration in (declarations if isinstance(declarations, dict) else {}).items():
         if not isinstance(declaration, dict):
             continue
         rule = declaration.get("image")

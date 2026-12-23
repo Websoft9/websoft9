@@ -1,6 +1,6 @@
 import json
-from pathlib import Path
 import sys
+from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
@@ -9,13 +9,13 @@ if str(PROJECT_ROOT) not in sys.path:
 from src.services.installed_app_state import (
     derive_identity,
     invalidate_installed_app_reads,
-    share_installed_app_reads,
     load_installed_app_snapshot,
     parse_env_text,
     read_installed_compose,
     read_installed_env,
     read_installed_template,
     resolve_declared_port,
+    share_installed_app_reads,
 )
 
 
@@ -52,6 +52,7 @@ def test_shared_reads_coalesce_and_isolate_writes():
 
 def test_missing_file_is_retried_in_shared_snapshot():
     from unittest.mock import Mock
+
     from src.services.installed_app_state import InstalledAppSnapshot
 
     factory = Mock()
@@ -86,12 +87,18 @@ def _template(name, versions, services, dist="community"):
 
 
 def test_identity_matches_declared_edition_from_image_rule():
-    template = _template("kafka", ["4.4.0", "4.3.2", "latest"], {
-        "kafka": {"image": {"tagFrom": "edition"}},
-    })
+    template = _template(
+        "kafka",
+        ["4.4.0", "4.3.2", "latest"],
+        {
+            "kafka": {"image": {"tagFrom": "edition"}},
+        },
+    )
 
     identity = derive_identity(
-        "kafka-demo", template=template, env={},
+        "kafka-demo",
+        template=template,
+        env={},
         compose={"services": {"kafka": {"image": "apache/kafka:4.3.2"}}},
     )
 
@@ -99,12 +106,18 @@ def test_identity_matches_declared_edition_from_image_rule():
 
 
 def test_identity_supports_image_tag_template():
-    template = _template("sqlserver", ["2022"], {
-        "sqlserver": {"image": {"tagFrom": "edition", "template": "{version}-latest"}},
-    })
+    template = _template(
+        "sqlserver",
+        ["2022"],
+        {
+            "sqlserver": {"image": {"tagFrom": "edition", "template": "{version}-latest"}},
+        },
+    )
 
     identity = derive_identity(
-        "sqlserver-demo", template=template, env={},
+        "sqlserver-demo",
+        template=template,
+        env={},
         compose={"services": {"sqlserver": {"image": "mcr.microsoft.com/mssql/server:2022-latest"}}},
     )
 
@@ -112,12 +125,19 @@ def test_identity_supports_image_tag_template():
 
 
 def test_identity_reads_version_env_and_dist():
-    template = _template("django", ["5.2.17", "6.1.1"], {
-        "django": {"versionEnv": "DJANGO_VERSION"},
-    }, dist="enterprise")
+    template = _template(
+        "django",
+        ["5.2.17", "6.1.1"],
+        {
+            "django": {"versionEnv": "DJANGO_VERSION"},
+        },
+        dist="enterprise",
+    )
 
     identity = derive_identity(
-        "django-demo", template=template, env={"DJANGO_VERSION": "6.1.1"},
+        "django-demo",
+        template=template,
+        env={"DJANGO_VERSION": "6.1.1"},
         compose={"services": {"django": {"image": "alpine:3.21"}}},
     )
 
@@ -125,12 +145,18 @@ def test_identity_reads_version_env_and_dist():
 
 
 def test_identity_uses_single_declared_version_when_no_carrier_exists():
-    template = _template("supabase", ["0.8.1"], {
-        "studio": {"scope": "internal"},
-    })
+    template = _template(
+        "supabase",
+        ["0.8.1"],
+        {
+            "studio": {"scope": "internal"},
+        },
+    )
 
     identity = derive_identity(
-        "supabase-demo", template=template, env={},
+        "supabase-demo",
+        template=template,
+        env={},
         compose={"services": {"studio": {"image": "supabase/studio:2026.09.07"}}},
     )
 
@@ -138,12 +164,18 @@ def test_identity_uses_single_declared_version_when_no_carrier_exists():
 
 
 def test_identity_does_not_return_raw_image_tag_for_ambiguous_versions():
-    template = _template("demo", ["1.0", "1.1"], {
-        "app": {"scope": "public"},
-    })
+    template = _template(
+        "demo",
+        ["1.0", "1.1"],
+        {
+            "app": {"scope": "public"},
+        },
+    )
 
     identity = derive_identity(
-        "demo-ab123", template=template, env={},
+        "demo-ab123",
+        template=template,
+        env={},
         compose={"services": {"app": {"image": "example/app:latest"}}},
     )
 
@@ -196,9 +228,13 @@ def test_snapshot_reads_each_repo_file_once_across_helpers():
 
 def test_snapshot_is_shared_by_identity_derivation():
     calls = []
-    template = _template("kafka", ["4.4.0", "4.3.2"], {
-        "kafka": {"image": {"tagFrom": "edition"}},
-    })
+    template = _template(
+        "kafka",
+        ["4.4.0", "4.3.2"],
+        {
+            "kafka": {"image": {"tagFrom": "edition"}},
+        },
+    )
     files = {
         "variables.json": json.dumps(template),
         ".env": "KAFKA_VERSION=4.3.2\n",
@@ -210,8 +246,7 @@ def test_snapshot_is_shared_by_identity_derivation():
             calls.append(path)
             return files.get(path)
 
-    snapshot = load_installed_app_snapshot("kafka-demo", prefetch=False,
-                                           repository_factory=Repository)
+    snapshot = load_installed_app_snapshot("kafka-demo", prefetch=False, repository_factory=Repository)
     identity = derive_identity("kafka-demo", snapshot=snapshot)
 
     assert identity == {"app_name": "kafka", "dist": "community", "version": "4.3.2"}

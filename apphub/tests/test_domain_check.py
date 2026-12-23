@@ -115,7 +115,9 @@ def test_check_domains_deduplicates(monkeypatch):
 def test_install_domains_block_other_installs_before_proxy_creation(monkeypatch):
     monkeypatch.setattr(ProxyManager, '__init__', lambda self: None)
     monkeypatch.setattr(ProxyManager, 'get_proxy_hosts', lambda self: [])
-    monkeypatch.setattr(domain_check, 'resolve_expected', lambda *args, **kwargs: pytest.fail('Availability must not resolve DNS'))
+    monkeypatch.setattr(
+        domain_check, 'resolve_expected', lambda *args, **kwargs: pytest.fail('Availability must not resolve DNS')
+    )
     token = domain_check.reserve_install_domains(['Gateway.example.com.'], 'first-install')
     try:
         _, results = domain_check.check_domains(['gateway.example.com'], None, availability_only=True)
@@ -147,10 +149,14 @@ def test_occupancy_keeps_reservation_during_proxy_handoff(monkeypatch):
 
 def test_edit_excludes_only_its_proxy_binding(monkeypatch):
     monkeypatch.setattr(ProxyManager, '__init__', lambda self: None)
-    monkeypatch.setattr(ProxyManager, 'get_proxy_hosts', lambda self: [
-        {'id': 42, 'app_id': 'example', 'domain_names': ['current.example.com']},
-        {'id': 43, 'app_id': 'example', 'domain_names': ['another.example.com']},
-    ])
+    monkeypatch.setattr(
+        ProxyManager,
+        'get_proxy_hosts',
+        lambda self: [
+            {'id': 42, 'app_id': 'example', 'domain_names': ['current.example.com']},
+            {'id': 43, 'app_id': 'example', 'domain_names': ['another.example.com']},
+        ],
+    )
     occupied = domain_check.occupied_hosts(exclude_proxy_id=42)
     assert occupied == {'another.example.com': 'example'}
 

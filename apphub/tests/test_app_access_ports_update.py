@@ -106,9 +106,7 @@ class FakeRepository:
 def _group(service, port, protocol="tcp", *, domain=None, proxied=False, configured_port=None):
     bindings = []
     if proxied and domain:
-        bindings.append(SimpleNamespace(
-            proxy_id=1, domain_names=[domain], enabled=True, certificate_id=None
-        ))
+        bindings.append(SimpleNamespace(proxy_id=1, domain_names=[domain], enabled=True, certificate_id=None))
     return SimpleNamespace(
         service=service,
         container_port=port,
@@ -136,16 +134,16 @@ def _setup(monkeypatch, *, compose, env="", metadata=None, groups=None, sources=
     monkeypatch.setattr(access_module, "AppManger", lambda: fake_app_manager)
     overview = SimpleNamespace(service_groups=groups or [])
     monkeypatch.setattr(
-        AppAccessManager, "get_access_overview",
+        AppAccessManager,
+        "get_access_overview",
         lambda self, *args, **kwargs: overview,
     )
     monkeypatch.setattr(port_allocator, "read_port_range", lambda: (9001, 9099))
-    monkeypatch.setattr(
-        port_allocator, "collect_port_binding_sources", lambda: sources or {}
-    )
+    monkeypatch.setattr(port_allocator, "collect_port_binding_sources", lambda: sources or {})
     redeploy = Mock()
     monkeypatch.setattr(
-        AppAccessManager, "_redeploy_group_ports",
+        AppAccessManager,
+        "_redeploy_group_ports",
         lambda self, manager, app_id, endpoint_id: redeploy(app_id, endpoint_id),
     )
     return repo, redeploy
@@ -165,9 +163,7 @@ def test_batch_opens_ports_and_keeps_proxied_environment(monkeypatch):
     container_name: graylog-demo
 """
     env = "GRAYLOG_EXTERNAL_URL='http://graylog-web-access.create.websoft9.cn'\n"
-    repo, redeploy = _setup(
-        monkeypatch, compose=compose, env=env, groups=PROXIED_GROUPS
-    )
+    repo, redeploy = _setup(monkeypatch, compose=compose, env=env, groups=PROXIED_GROUPS)
 
     result = AppAccessManager().update_group_ports(
         "graylog-demo",
@@ -288,9 +284,7 @@ def test_batch_moves_direct_url_environment_and_metadata(monkeypatch):
 """
     env = "GRAYLOG_EXTERNAL_URL='http://192.0.2.10:9001'\n"
     groups = [_group("graylog", 9000, "tcp", configured_port=9001)]
-    repo, redeploy = _setup(
-        monkeypatch, compose=compose, env=env, groups=groups
-    )
+    repo, redeploy = _setup(monkeypatch, compose=compose, env=env, groups=groups)
 
     result = AppAccessManager().update_group_ports(
         "graylog-demo",
@@ -315,9 +309,7 @@ def test_batch_closing_direct_port_clears_url_and_metadata(monkeypatch):
 """
     env = "GRAYLOG_EXTERNAL_URL='http://192.0.2.10:9001'\n"
     groups = [_group("graylog", 9000, "tcp", configured_port=9001)]
-    repo, _ = _setup(
-        monkeypatch, compose=compose, env=env, groups=groups
-    )
+    repo, _ = _setup(monkeypatch, compose=compose, env=env, groups=groups)
 
     AppAccessManager().update_group_ports(
         "graylog-demo",
@@ -338,9 +330,7 @@ def test_batch_rolls_back_compose_and_env_when_env_write_fails(monkeypatch):
 """
     env = "GRAYLOG_EXTERNAL_URL='http://192.0.2.10:9001'\n"
     groups = [_group("graylog", 9000, "tcp", configured_port=9001)]
-    repo, redeploy = _setup(
-        monkeypatch, compose=compose, env=env, groups=groups
-    )
+    repo, redeploy = _setup(monkeypatch, compose=compose, env=env, groups=groups)
     repo.fail_path = ".env"
 
     with pytest.raises(RuntimeError):
@@ -379,36 +369,38 @@ def test_batch_returns_unchanged_without_writing(monkeypatch):
 def test_graylog_overview_exposes_declared_domain_actions(monkeypatch):
     manager = AppAccessManager()
     template = json.loads(json.dumps(TEMPLATE))
-    metadata = {
-        "app_name": "graylog",
-        "service_access": {
-            "service": "graylog",
-            "forward_host": "graylog-demo",
-            "container_port": 9000,
-            "protocol": "tcp",
-            "base_url": "http://graylog.example.test",
-            "proxied": True,
-            "endpoints": [{"roles": ["dashboard"], "path": "/"}],
-        },
-    }
-    containers = [{
-        "Names": ["/graylog-demo"],
-        "State": "exited",
-        "Labels": {"com.docker.compose.service": "graylog"},
-        "NetworkSettings": {"Networks": {"websoft9": {}}},
-    }]
+    containers = [
+        {
+            "Names": ["/graylog-demo"],
+            "State": "exited",
+            "Labels": {"com.docker.compose.service": "graylog"},
+            "NetworkSettings": {"Networks": {"websoft9": {}}},
+        }
+    ]
     app = SimpleNamespace(
-        app_name="graylog", app_dist="community", has_service_access=True,
-        env={}, containers=containers,
+        app_name="graylog",
+        app_dist="community",
+        has_service_access=True,
+        env={},
+        containers=containers,
     )
     profile = AppAccessProfile(
-        enabled=True, source="builtin", locked=True,
-        forward_host="graylog-demo", forward_port=9000, forward_scheme="http",
+        enabled=True,
+        source="builtin",
+        locked=True,
+        forward_host="graylog-demo",
+        forward_port=9000,
+        forward_scheme="http",
     )
-    proxy_hosts = [{
-        "id": 1, "forward_host": "graylog-demo", "forward_port": 9000,
-        "domain_names": ["graylog.example.test"], "enabled": True,
-    }]
+    proxy_hosts = [
+        {
+            "id": 1,
+            "forward_host": "graylog-demo",
+            "forward_port": 9000,
+            "domain_names": ["graylog.example.test"],
+            "enabled": True,
+        }
+    ]
     monkeypatch.setattr(manager, "_read_template", lambda *_: template)
     monkeypatch.setattr(manager, "_resolve_profile", lambda *_: profile)
     monkeypatch.setattr(manager, "_get_proxy_hosts", lambda *a, **k: proxy_hosts)
@@ -418,7 +410,8 @@ def test_graylog_overview_exposes_declared_domain_actions(monkeypatch):
     monkeypatch.setattr(access_module.AppManger, "get_app_by_id", lambda *a, **k: app)
     monkeypatch.setattr(access_module, "read_installed_env", lambda *_: {})
     monkeypatch.setattr(
-        access_module.AppDatabaseManager, "_compose_services",
+        access_module.AppDatabaseManager,
+        "_compose_services",
         lambda *a: {
             "graylog": {"container_name": "graylog-demo"},
             "mongodb": {"container_name": "graylog-demo-mongodb"},
@@ -430,7 +423,8 @@ def test_graylog_overview_exposes_declared_domain_actions(monkeypatch):
 
     overview = manager.get_access_overview("graylog-demo", public_host="192.0.2.10")
     group = next(
-        item for item in overview.service_groups
+        item
+        for item in overview.service_groups
         if item.service == "graylog" and item.container_port == 9000 and item.protocol == "tcp"
     )
     assert group.domain_scheme == "http"
@@ -441,32 +435,27 @@ def test_graylog_overview_exposes_declared_domain_actions(monkeypatch):
 def test_overview_builds_direct_entry_after_domain_removal(monkeypatch):
     manager = AppAccessManager()
     template = json.loads(json.dumps(TEMPLATE))
-    metadata = {
-        "app_name": "graylog",
-        "service_access": {
-            "service": "graylog",
-            "forward_host": "graylog-demo",
-            "container_port": 9000,
-            "protocol": "tcp",
-            "base_url": "",
-            "proxied": False,
-            "endpoints": [{"roles": ["dashboard"], "path": "/"}],
-        },
-        "service_primary_domains": {"graylog:9000/tcp": {"domain": "removed.example.test", "proxy_id": 9}},
-    }
-    containers = [{
-        "Names": ["/graylog-demo"],
-        "State": "running",
-        "Labels": {"com.docker.compose.service": "graylog"},
-        "NetworkSettings": {"Networks": {"websoft9": {}}},
-        "Ports": [{"PrivatePort": 9000, "PublicPort": 9004, "Type": "tcp"}],
-    }]
+    containers = [
+        {
+            "Names": ["/graylog-demo"],
+            "State": "running",
+            "Labels": {"com.docker.compose.service": "graylog"},
+            "NetworkSettings": {"Networks": {"websoft9": {}}},
+            "Ports": [{"PrivatePort": 9000, "PublicPort": 9004, "Type": "tcp"}],
+        }
+    ]
     app = SimpleNamespace(
-        app_name="graylog", app_dist="community", has_service_access=True,
-        env={}, containers=containers,
+        app_name="graylog",
+        app_dist="community",
+        has_service_access=True,
+        env={},
+        containers=containers,
     )
     profile = AppAccessProfile(
-        enabled=False, forward_host="graylog-demo", forward_port=9000, forward_scheme="http",
+        enabled=False,
+        forward_host="graylog-demo",
+        forward_port=9000,
+        forward_scheme="http",
     )
     monkeypatch.setattr(manager, "_read_template", lambda *_: template)
     monkeypatch.setattr(manager, "_resolve_profile", lambda *_: profile)
@@ -477,7 +466,8 @@ def test_overview_builds_direct_entry_after_domain_removal(monkeypatch):
     monkeypatch.setattr(access_module.AppManger, "get_app_by_id", lambda *a, **k: app)
     monkeypatch.setattr(access_module, "read_installed_env", lambda *_: {})
     monkeypatch.setattr(
-        access_module.AppDatabaseManager, "_compose_services",
+        access_module.AppDatabaseManager,
+        "_compose_services",
         lambda *a: {"graylog": {"container_name": "graylog-demo"}},
     )
     monkeypatch.setattr(access_module.ProxyManager, "__init__", lambda self: None)
@@ -486,7 +476,8 @@ def test_overview_builds_direct_entry_after_domain_removal(monkeypatch):
 
     overview = manager.get_access_overview("graylog-demo", public_host="192.0.2.10")
     group = next(
-        item for item in overview.service_groups
+        item
+        for item in overview.service_groups
         if item.service == "graylog" and item.container_port == 9000 and item.protocol == "tcp"
     )
     assert group.primary_domain is None
@@ -495,11 +486,13 @@ def test_overview_builds_direct_entry_after_domain_removal(monkeypatch):
 
 def test_generic_publish_fallback_updates_metadata_and_environment(monkeypatch):
     manager = AppAccessManager()
-    repo = FakeRepository({
-        "variables.json": json.dumps(TEMPLATE),
-        "docker-compose.yml": "services:\n  graylog:\n    image: graylog/graylog:7.2\n",
-        ".env": "GRAYLOG_EXTERNAL_URL='http://old.example.test'\n",
-    })
+    repo = FakeRepository(
+        {
+            "variables.json": json.dumps(TEMPLATE),
+            "docker-compose.yml": "services:\n  graylog:\n    image: graylog/graylog:7.2\n",
+            ".env": "GRAYLOG_EXTERNAL_URL='http://old.example.test'\n",
+        }
+    )
     monkeypatch.setattr(access_module, "GiteaManager", lambda: repo)
     monkeypatch.setattr(port_allocator, "suggest_ports", lambda *a, **k: [{"port": 9007}])
     group = AppAccessManager._declared_port_group(
@@ -512,18 +505,29 @@ def test_generic_publish_fallback_updates_metadata_and_environment(monkeypatch):
         [{"scheme": "http", "roles": ["dashboard"], "path": "/"}],
         {},
         "graylog-demo",
-        [{
-            "Names": ["/graylog-demo"], "State": "running",
-            "NetworkSettings": {"Networks": {"websoft9": {}}},
-        }],
-        proxy_hosts=[{
-            "id": 1, "forward_host": "graylog-demo", "forward_port": 9000,
-            "domain_names": ["old.example.test"], "enabled": True,
-        }],
+        [
+            {
+                "Names": ["/graylog-demo"],
+                "State": "running",
+                "NetworkSettings": {"Networks": {"websoft9": {}}},
+            }
+        ],
+        proxy_hosts=[
+            {
+                "id": 1,
+                "forward_host": "graylog-demo",
+                "forward_port": 9000,
+                "domain_names": ["old.example.test"],
+                "enabled": True,
+            }
+        ],
         public_host="192.0.2.10",
     )
     app = SimpleNamespace(
-        app_name="graylog", has_service_access=True, env={}, containers=[],
+        app_name="graylog",
+        has_service_access=True,
+        env={},
+        containers=[],
     )
     app_manager = Mock()
     app_manager.redeploy_app = AsyncMock()
@@ -531,7 +535,13 @@ def test_generic_publish_fallback_updates_metadata_and_environment(monkeypatch):
     monkeypatch.setattr(access_module, "ProxyManager", lambda: proxy)
 
     manager._publish_declared_fallback(
-        app_manager, "graylog-demo", app, group, 1, None, "192.0.2.10:9000",
+        app_manager,
+        "graylog-demo",
+        app,
+        group,
+        1,
+        None,
+        "192.0.2.10:9000",
     )
 
     compose_text = repo.files["docker-compose.yml"]["content"]
@@ -558,7 +568,10 @@ def test_batch_updates_placeholder_port_and_native_env(monkeypatch):
       - "10000:10000/udp"
 """
     repo, redeploy = _setup(
-        monkeypatch, template=template, compose=compose, env="JVB_PORT=10000\n",
+        monkeypatch,
+        template=template,
+        compose=compose,
+        env="JVB_PORT=10000\n",
         groups=[_group("jvb", 10000, "udp", configured_port=10000)],
     )
 
@@ -579,9 +592,8 @@ def test_update_ports_route_passes_batch_payload(monkeypatch):
     captured = {}
     fake_manager = SimpleNamespace(
         update_group_ports=lambda app_id, changes, endpoint_id, client_host="": (
-            captured.update(
-                app_id=app_id, changes=changes, endpoint_id=endpoint_id, client_host=client_host
-            ) or {"status": "redeploying"}
+            captured.update(app_id=app_id, changes=changes, endpoint_id=endpoint_id, client_host=client_host)
+            or {"status": "redeploying"}
         )
     )
     monkeypatch.setattr(app_router, "AppAccessManager", lambda: fake_manager)

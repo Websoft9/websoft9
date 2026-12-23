@@ -61,7 +61,11 @@ class AppsStreamCache:
             force_refresh = False
 
     def _get_snapshot(
-        self, endpoint_id: Optional[int], locale: str, force_refresh: bool, allow_stale: bool,
+        self,
+        endpoint_id: Optional[int],
+        locale: str,
+        force_refresh: bool,
+        allow_stale: bool,
     ) -> AppsStreamSnapshot:
         cache_key = (endpoint_id, locale)
         with self._lock:
@@ -113,7 +117,9 @@ class AppsStreamCache:
             if item.get('containers'):
                 item['containers'] = [
                     dict(container, Mounts=sorted(container['Mounts'], key=lambda mount: mount.get('Destination') or ''))
-                    if container.get('Mounts') else container for container in item['containers']
+                    if container.get('Mounts')
+                    else container
+                    for container in item['containers']
                 ]
             normalized.append(item)
         payload = json.dumps(normalized, ensure_ascii=False, separators=(',', ':'), sort_keys=True)

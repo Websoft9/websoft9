@@ -93,7 +93,9 @@ def test_internal_upgrade_dispatch_does_not_require_session(production_client, t
         start["called"] = True
         return {"state": "downloading", "run_id": "run-1"}
 
-    monkeypatch.setattr(settings, "UpgradeManager", lambda: type("M", (), {"start_prepare": staticmethod(fake_start_prepare)})())
+    monkeypatch.setattr(
+        settings, "UpgradeManager", lambda: type("M", (), {"start_prepare": staticmethod(fake_start_prepare)})()
+    )
 
     response = production_client.post(
         "/api/settings/internal/upgrade/prepare",

@@ -469,6 +469,7 @@ def test_certificate_name_falls_back_to_its_domains():
         'certificate_id': 6,
         'certificate_name': 'app.example.com, www.example.com',
         'ssl_forced': False,
+        'enabled': True,
     }
 
 

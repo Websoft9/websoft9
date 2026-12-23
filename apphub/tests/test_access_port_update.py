@@ -27,10 +27,13 @@ COMPOSE = """services:
 
 
 def test_rewrite_batch_moves_and_closes_ports():
-    result = rewrite_group_ports(COMPOSE, [
-        PortChange("app", 80, "tcp", 9100),
-        PortChange("db", 3306, "tcp", None),
-    ])
+    result = rewrite_group_ports(
+        COMPOSE,
+        [
+            PortChange("app", 80, "tcp", 9100),
+            PortChange("db", 3306, "tcp", None),
+        ],
+    )
     assert '"9100:80/tcp"' in result
     assert "9002:80" not in result
     assert "9004:3306" not in result
@@ -47,10 +50,13 @@ def test_rewrite_batch_swaps_ports_without_duplicates():
       - "9001:80/tcp"
       - "9002:443/tcp"
 """
-    result = rewrite_group_ports(compose, [
-        PortChange("app", 80, "tcp", 9002),
-        PortChange("app", 443, "tcp", 9001),
-    ])
+    result = rewrite_group_ports(
+        compose,
+        [
+            PortChange("app", 80, "tcp", 9002),
+            PortChange("app", 443, "tcp", 9001),
+        ],
+    )
     assert '"9002:80/tcp"' in result
     assert '"9001:443/tcp"' in result
     assert list_published_ports(result) == [
@@ -64,9 +70,7 @@ def test_rewrite_adds_ports_block_when_service_publishes_nothing():
   app:
     image: demo
 """
-    result = rewrite_group_ports(
-        compose, [PortChange("app", 9000, "tcp", 9001)]
-    )
+    result = rewrite_group_ports(compose, [PortChange("app", 9000, "tcp", 9001)])
     assert '"9001:9000/tcp"' in result
     assert "ports:" in result
 
@@ -85,15 +89,9 @@ volumes:
 """
     result = rewrite_group_ports(compose, [PortChange("mysql", 3306, "tcp", 9003)])
     assert (
-        "command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci "
-        "--innodb_log_buffer_size=30M\n"
+        "command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci --innodb_log_buffer_size=30M\n"
     ) in result
-    assert (
-        'container_name: demo-mysql\n'
-        '    ports:\n'
-        '      - "9003:3306/tcp"\n'
-        '    command:'
-    ) in result
+    assert ('container_name: demo-mysql\n    ports:\n      - "9003:3306/tcp"\n    command:') in result
     assert "\n\nvolumes:\n" in result
 
 
@@ -137,9 +135,7 @@ def test_rewrite_drops_empty_ports_block():
 
 
 def test_rewrite_skips_variable_mappings_of_other_ports():
-    result = rewrite_group_ports(
-        COMPOSE, [PortChange("db", 3306, "tcp", 9300)]
-    )
+    result = rewrite_group_ports(COMPOSE, [PortChange("db", 3306, "tcp", 9300)])
     assert '"9300:3306/tcp"' in result
     assert "9004" not in result
 
@@ -151,10 +147,13 @@ def test_rewrite_rejects_unknown_service():
 
 def test_rewrite_rejects_duplicate_group_in_batch():
     with pytest.raises(ValueError):
-        rewrite_group_ports(COMPOSE, [
-            PortChange("app", 80, "tcp", 9100),
-            PortChange("app", 80, "tcp", 9101),
-        ])
+        rewrite_group_ports(
+            COMPOSE,
+            [
+                PortChange("app", 80, "tcp", 9100),
+                PortChange("app", 80, "tcp", 9101),
+            ],
+        )
 
 
 def test_rewrite_keeps_comments_of_other_entries():
