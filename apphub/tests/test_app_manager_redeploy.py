@@ -93,6 +93,7 @@ class FakeGitManager:
 
     cloned = []
     compose_content = None
+    template_content = None
 
     def __init__(self, local_path):
         self.local_path = local_path
@@ -103,6 +104,8 @@ class FakeGitManager:
         if FakeGitManager.compose_content is not None:
             with open(os.path.join(self.local_path, 'docker-compose.yml'), 'w') as handle:
                 handle.write(FakeGitManager.compose_content)
+        if FakeGitManager.template_content is not None:
+            (Path(self.local_path) / 'variables.json').write_text(FakeGitManager.template_content, encoding='utf-8')
 
 
 class FakeEnvHelper:
@@ -221,12 +224,14 @@ def compose_workspace(redeploy):
     path = _workspace(app_id)
     FakeGitManager.compose_content = None
 
-    def prepare(compose_content):
+    def prepare(compose_content, template_content=None):
         FakeGitManager.compose_content = compose_content
+        FakeGitManager.template_content = template_content
 
     yield app_id, prepare
 
     FakeGitManager.compose_content = None
+    FakeGitManager.template_content = None
     if path.exists():
         shutil.rmtree(path)
 
@@ -329,18 +334,79 @@ def test_redeploy_forces_a_pull_when_requested(redeploy, compose_workspace):
     assert redeploy.pulls == ['websoft9dev/wordpress:6.5']
 
 
-def test_redeploy_aligns_proxy_ports_after_a_port_change(redeploy, compose_workspace):
+@pytest.mark.parametrize(
+    'template, expected',
+    [
+        (None, [(4, '9090'), (5, '9090')]),
+        ('{"services": {"web": {}}}', []),
+        ('invalid-json', []),
+    ],
+)
+def test_redeploy_aligns_only_legacy_proxy_ports(redeploy, compose_workspace, template, expected):
     app_id, prepare = compose_workspace
-    prepare('services:\n  web:\n    image: websoft9dev/wordpress:6.5\n')
+    prepare('services:\n  web:\n    image: websoft9dev/wordpress:6.5\n', template)
     redeploy.monkeypatch.setattr(
         AppManger,
         'get_app_by_id',
         lambda self, app_id, *args, **kwargs: SimpleNamespace(
-            domain_names=[{'id': 4, 'forward_port': '8080'}],
+            domain_names=[{'id': 4, 'forward_port': '8080'}, {'id': 5, 'forward_port': '8081'}],
             env={'W9_HTTP_PORT': '9090'},
+            has_service_access=False,
         ),
     )
 
     asyncio.run(redeploy.manager.redeploy_app(app_id, False, 21))
 
-    assert redeploy.proxy.updated == [(4, '9090')]
+    assert redeploy.proxy.updated == expected
+
+
+def _inventory_with_status(status, app_id, git_url=None):
+    """Inventory entry for the app under redeploy, in an arbitrary runtime status."""
+
+    return [
+        SimpleNamespace(
+            app_id=app_id,
+            app_official=True,
+            status=status,
+            gitConfig={'URL': git_url} if git_url else {},
+        )
+    ]
+
+
+def test_redeploy_repairs_an_active_stack_that_lost_its_containers(redeploy, compose_workspace):
+    """`No containers were created for this stack.` marks a broken app, not a missing one.
+
+    The runtime state is reported as an error (status 4) while Portainer keeps the stack Active, so
+    the app used to be filtered out of the redeploy inventory and the command died with
+    `list index out of range` instead of repairing anything.
+    """
+
+    app_id, prepare = compose_workspace
+    prepare('services:\n  web:\n    image: websoft9dev/wordpress:6.5\n')
+    redeploy.monkeypatch.setattr(
+        AppManger,
+        'get_apps',
+        lambda self, *args, **kwargs: _inventory_with_status(
+            AppManger._stack_error_status, app_id, f'http://gitea.local/git/{app_id}.git'
+        ),
+    )
+
+    asyncio.run(redeploy.manager.redeploy_app(app_id, False, 21))
+
+    assert len(redeploy.portainer.redeploy_calls) == 1
+
+
+def test_redeploy_reports_a_broken_app_without_a_git_remote(redeploy, compose_workspace):
+    app_id, prepare = compose_workspace
+    prepare('services:\n  web:\n    image: websoft9dev/wordpress:6.5\n')
+    redeploy.monkeypatch.setattr(
+        AppManger,
+        'get_apps',
+        lambda self, *args, **kwargs: _inventory_with_status(AppManger._stack_error_status, app_id),
+    )
+
+    with pytest.raises(CustomException) as error:
+        asyncio.run(redeploy.manager.redeploy_app(app_id, False, 21))
+
+    assert error.value.status_code == 400
+    assert error.value.details == f'No Git configuration found for app: {app_id}'

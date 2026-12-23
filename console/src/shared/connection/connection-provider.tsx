@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next'
 
 import { PRODUCT_AUTH_UNAUTHORIZED_EVENT, useProductAuth } from '../../features/product-auth/product-auth-provider'
 import { useUpgradeInProgress } from '../upgrade-status'
+import { getApiRequestTimeoutMs } from './request-timeout'
 
 const CONNECTION_FAILURE_EVENT = 'websoft9:connection-failure'
 const CONNECTION_UNAVAILABLE_EVENT = 'websoft9:connection-unavailable'
@@ -13,7 +14,6 @@ const HEALTH_CHECK_PATH = '/api/healthz'
 const HEARTBEAT_INTERVAL_MS = 10_000
 const RETRY_INTERVAL_MS = 2_000
 const FAILURE_THRESHOLD = 2
-const API_REQUEST_TIMEOUT_MS = 30_000
 
 type FetchInput = RequestInfo | URL
 
@@ -30,11 +30,6 @@ function getRequestPath(input: FetchInput): string | null {
     } catch {
         return null
     }
-}
-
-function isApiRequest(input: FetchInput) {
-    const pathname = getRequestPath(input)
-    return pathname?.startsWith('/api/') ?? false
 }
 
 function isExpectedAuthenticationRequest(input: FetchInput) {
@@ -71,10 +66,11 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
         const originalFetch = window.fetch.bind(window)
         originalFetchRef.current = originalFetch
         window.fetch = async (input: FetchInput, init?: RequestInit) => {
-            const isApi = isApiRequest(input)
+            const pathname = getRequestPath(input)
+            const isApi = pathname?.startsWith('/api/') ?? false
             const timeoutController = isApi ? new AbortController() : null
             const timeoutId = timeoutController
-                ? window.setTimeout(() => timeoutController.abort(), API_REQUEST_TIMEOUT_MS)
+                ? window.setTimeout(() => timeoutController.abort(), getApiRequestTimeoutMs(pathname))
                 : undefined
             const requestInit = timeoutController
                 ? {

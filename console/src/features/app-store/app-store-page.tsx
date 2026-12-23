@@ -15,6 +15,7 @@ import {
     InputAdornment,
     Link,
     MenuItem,
+    OutlinedInput,
     Stack,
     SvgIcon,
     TextField,
@@ -24,6 +25,7 @@ import {
 import { yaml as yamlLanguage } from '@codemirror/lang-yaml'
 import { useQuery } from '@tanstack/react-query'
 import CodeMirror from '@uiw/react-codemirror'
+import { ChevronDown, Plug, Unplug } from 'lucide-react'
 import { Link as RouterLink, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -38,20 +40,28 @@ import { PrewarmResumeDialog } from '../../shared/design-system/prewarm-resume-d
 import { SurfaceFeedbackToast, SurfaceNoticeAlert, SurfaceStateCard } from '../../shared/design-system/standard-surfaces'
 import { getSurfacePalette } from '../../shared/design-system/surface-theme'
 import { UnifiedAppCard } from '../../shared/design-system/unified-app-card'
+import { resolveApiErrorMessage } from '../../shared/lib/api-error'
 import { getContentScopeContainer, useContentScopeRect, type ContentScopeRect } from '../../shared/hooks/useContentScopeRect'
 import { useAppColorMode } from '../../app/providers/color-mode'
 import {
+    APP_STORE_SYNC_FAILURE_MESSAGE_KEYS,
     getAppStoreInstallDistributions,
     getAppStoreSyncFeedback,
+    getDefaultAppStoreInstallVersion,
     getPreferredAppStoreInstallDistribution,
     getPreferredAppStoreScreenshot,
     getAppStoreVersionSummary,
+    getServiceInstallPorts,
     matchesAppStoreSearch,
     resolveAppStoreNotice,
     type AppStoreCatalogItem,
     type AppStoreApp,
+    type AppStoreDatabaseOption,
+    type AppStoreServiceInstall,
 } from './app-store-model'
-import { checkPortAvailability, fetchPortSuggestions, isPortSettingKey, type PortCheckStatus, type PortSuggestion } from './app-store-ports'
+import { checkPortAvailability, fetchPortSuggestions, isPortSettingKey, recommendPortForGroup, type PortCheckStatus, type PortProtocol, type PortSuggestion } from './app-store-ports'
+import { checkDomains, domainRecommendationBase, domainRecommendationCandidates, firstAvailableDomain, type DomainCheckResult } from './domain-check'
+import { DomainCheckIndicator } from './domain-check-indicator'
 import { readAppStoreSessionState, writeAppStoreSessionState, type AppStoreSessionState } from './app-store-session-state'
 import { useAppStoreApps } from './use-app-store-apps'
 import { useAppStoreCatalogs } from './use-app-store-catalogs'
@@ -86,6 +96,25 @@ function normalizeCustomDomain(value: string) {
     return value.trim().toLowerCase()
 }
 
+/**
+ * Why a hostname cannot be used at all. These are local rules only, so a malformed domain is
+ * reported without asking the resolver; the key maps to `appStorePage.install.domainCheck.reason*`.
+ */
+function describeDomainFormatError(host: string): string | null {
+    if (!host) return 'required'
+    if (/^https?:\/\//i.test(host)) return 'reasonProtocol'
+    if (/\s/.test(host)) return 'reasonSpace'
+    if (host.includes('/')) return 'reasonPath'
+    if (host.includes('@')) return 'reasonAt'
+    if (/:\d+$/.test(host)) return 'reasonPort'
+    if (host.length > 253) return 'reasonTooLong'
+    if (!host.includes('.')) return 'reasonNeedDot'
+    const labels = host.split('.')
+    if (labels.some((label) => !/^[a-z0-9-]+$/i.test(label))) return 'reasonLabel'
+    if (/^\d+$/.test(labels[labels.length - 1] ?? '')) return 'reasonNotDomain'
+    return null
+}
+
 function DatabasePasswordVisibilityIcon({ visible }: { visible: boolean }) {
     return visible ? (
         <SvgIcon fontSize="small" viewBox="0 0 24 24">
@@ -98,34 +127,39 @@ function DatabasePasswordVisibilityIcon({ visible }: { visible: boolean }) {
     )
 }
 
-function PortCheckIcon({ status }: { status?: PortCheckStatus }) {
+function PortCheckIcon({ status, size = 18 }: { status?: PortCheckStatus; size?: number }) {
+    // Outline icons only: they sit next to the port switch and must read as one family.
+    const outline = {
+        fontSize: size,
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.8,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+    } as const
+
     if (status === 'available') {
         return (
-            <SvgIcon sx={{ color: 'success.main', fontSize: 18 }} viewBox="0 0 24 24">
-                <path d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" />
+            <SvgIcon sx={{ ...outline, color: 'success.main' }} viewBox="0 0 24 24">
+                <path d="M5 13l4.5 4.5L19 7" />
             </SvgIcon>
         )
     }
 
-    if (status === 'occupied' || status === 'invalid') {
+    if (status === 'occupied' || status === 'invalid' || status === 'failed') {
         return (
-            <SvgIcon sx={{ color: 'error.main', fontSize: 18 }} viewBox="0 0 24 24">
-                <path d="M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z" />
-            </SvgIcon>
-        )
-    }
-
-    if (status === 'failed') {
-        return (
-            <SvgIcon sx={{ color: 'warning.main', fontSize: 18 }} viewBox="0 0 24 24">
-                <path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1 15h-2v-2h2v2zm0-4h-2V7h2v6z" />
+            <SvgIcon sx={{ ...outline, color: 'error.main' }} viewBox="0 0 24 24">
+                <circle cx="12" cy="12" r="9" />
+                <path d="M12 8v5" />
+                <path d="M12 16.4h.01" />
             </SvgIcon>
         )
     }
 
     return (
-        <SvgIcon sx={{ fontSize: 18 }} viewBox="0 0 24 24">
-            <path d="M15.5 14h-.79l-.28-.27a6.5 6.5 0 1 0-.7.7l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0A4.5 4.5 0 1 1 14 9.5 4.5 4.5 0 0 1 9.5 14z" />
+        <SvgIcon sx={{ ...outline, color: 'inherit' }} viewBox="0 0 24 24">
+            <circle cx="10.5" cy="10.5" r="6" />
+            <path d="M15.2 15.2 20 20" />
         </SvgIcon>
     )
 }
@@ -189,11 +223,50 @@ type InstallFeedback = {
 type InstallFieldErrors = {
     appId?: string
     customDomain?: string
+    registryAuth?: string
     settings?: Record<string, string | undefined>
+    externalDatabases?: Record<string, string | undefined>
+}
+
+type ExternalDatabaseFormValue = {
+    driver: string
+    host: string
+    port: string
+    database: string
+    user: string
+    password: string
+}
+
+type ExternalDatabaseSelectionPayload = {
+    driver: string
+    host: string
+    port: number
+    database?: string
+    user: string
+    password: string
+}
+
+function defaultExternalDatabaseForm(option: AppStoreDatabaseOption): ExternalDatabaseFormValue {
+    const driver = option.internal_driver ?? option.drivers?.[0]?.driver ?? ''
+    const driverOption = option.drivers?.find((item) => item.driver === driver) ?? option.drivers?.[0]
+    return {
+        driver,
+        host: '',
+        port: driverOption?.default_port ? String(driverOption.default_port) : '',
+        database: '',
+        user: '',
+        password: '',
+    }
+}
+
+function externalDatabaseFormSignature(service: string, form: ExternalDatabaseFormValue) {
+    return [service, form.driver, form.host.trim(), form.port.trim(), form.database.trim(), form.user.trim(), form.password]
+        .join('\u0000')
 }
 
 type InstallError = Error & {
     statusCode?: number
+    code?: string
 }
 
 type InstallTaskAcceptedResponse = {
@@ -216,6 +289,7 @@ type ImagePrewarmTask = {
 
 /** The chip label keys reuse the existing prewarm copy instead of duplicating the same wording. */
 const PREWARM_LABEL_KEYS: Record<PrewarmStatusState, string> = {
+    idle: 'action',
     success: 'ready',
     running: 'running',
     queued: 'queued',
@@ -238,6 +312,7 @@ type AppStoreStateResponse = {
     syncStatus?: 'ready' | 'incompatible' | 'failed'
     incompatibility?: { message?: string; upgradeRequired?: boolean } | null
     lastSyncError?: string | null
+    lastSyncErrorCode?: string | null
     channel?: string
     datasetVersion?: string
     catalogDatasetVersion?: string
@@ -346,16 +421,40 @@ async function installComposeApp(payload: {
     })
 }
 
+/** One declared access group of an Access V2 template, as the install API accepts it. */
+type InstallPortGroup = {
+    id: string
+    public: boolean
+    mapped_port: number | null
+    domains: string[]
+    primary_domain: string | null
+}
+
 async function installApp(
     app: AppStoreApp,
     appId: string,
+    dist: string,
     version: string,
+    serviceInstall: AppStoreServiceInstall | null | undefined,
     settings: Record<string, string>,
     domainNames: string[],
     proxyEnabled: boolean,
     profile: string | null,
+    portGroups: InstallPortGroup[] | null,
+    registryAuth: { username: string; password: string } | null = null,
+    externalDatabases: Record<string, ExternalDatabaseSelectionPayload> | null = null,
 ) {
-    const distribution = getPreferredAppStoreInstallDistribution(app)
+    const installPorts = getServiceInstallPorts(serviceInstall)
+    const requestSettings = serviceInstall
+        ? {
+            ...(profile === 'external-db' ? Object.fromEntries(Object.entries(settings).filter(([key]) =>
+                ['W9_DB_HOST_SET', 'W9_DB_PORT_SET', 'W9_DB_NAME_SET', 'W9_DB_USER_SET', 'W9_DB_PASSWORD_SET'].includes(key),
+            )) : {}), ...Object.fromEntries((portGroups ?? []).flatMap(({ id, mapped_port }) => {
+                const setting = installPorts?.find((group) => group.id === id)?.port_setting
+                return setting && mapped_port != null ? [[setting, String(mapped_port)]] : []
+            }))
+        }
+        : settings
     const response = await fetch(app.app_origin === 'local' ? '/api/apps/local/install' : '/api/apps/install', {
         method: 'POST',
         credentials: 'include',
@@ -366,29 +465,35 @@ async function installApp(
         body: JSON.stringify({
             app_name: app.key,
             edition: {
-                dist: distribution.dist,
+                dist,
                 version,
             },
             app_id: appId,
             proxy_enabled: proxyEnabled,
             domain_names: domainNames,
-            settings,
+            settings: requestSettings,
+            ...(serviceInstall?.declared ? { port_groups: portGroups, direct_host: window.location.hostname, package_revision: app.package_revision } : {}),
             ...(profile ? { profile } : {}),
+            ...(externalDatabases ? { external_databases: externalDatabases } : {}),
+            ...(registryAuth ? { registry_auth: registryAuth } : {}),
         }),
     })
 
     if (!response.ok) {
         let detail = `Failed to install app: ${response.status}`
 
+        let code: string | undefined
         try {
-            const body = (await response.json()) as { details?: string; message?: string }
-            detail = body.details || body.message || detail
+            const body = (await response.json()) as { details?: string; message?: string; code?: string }
+            detail = resolveApiErrorMessage(body, detail)
+            code = body.code
         } catch {
             // Ignore response parsing failures and fall back to status text.
         }
 
         const error = new Error(detail) as InstallError
         error.statusCode = response.status
+        error.code = code
         throw error
     }
 
@@ -400,6 +505,7 @@ async function testExternalDatabaseConnection(app: AppStoreApp, version: string,
         method: 'POST',
         body: JSON.stringify({
             app_name: app.key,
+            ...(app.app_origin === 'local' ? { app_origin: 'local' } : {}),
             app_version: version,
             profile,
             host: settings.W9_DB_HOST_SET,
@@ -407,6 +513,30 @@ async function testExternalDatabaseConnection(app: AppStoreApp, version: string,
             ...(settings.W9_DB_NAME_SET ? { database_name: settings.W9_DB_NAME_SET } : {}),
             username: settings.W9_DB_USER_SET,
             password: settings.W9_DB_PASSWORD_SET,
+        }),
+    })
+}
+
+async function testV3ExternalDatabaseConnection(
+    app: AppStoreApp,
+    version: string,
+    service: string,
+    form: ExternalDatabaseFormValue,
+) {
+    const database = form.database.trim()
+    return requestJson<{ status: string; database_type: string }>('/api/apps/install/external-db/test-connection', {
+        method: 'POST',
+        body: JSON.stringify({
+            app_name: app.key,
+            ...(app.app_origin === 'local' ? { app_origin: 'local' } : {}),
+            app_version: version,
+            service,
+            driver: form.driver,
+            host: form.host.trim(),
+            port: Number(form.port.trim()),
+            ...(database ? { database } : {}),
+            username: form.user.trim(),
+            password: form.password,
         }),
     })
 }
@@ -596,18 +726,20 @@ function CloseIcon() {
     )
 }
 
-function RemoveIcon() {
-    return (
-        <SvgIcon viewBox="0 0 24 24" fontSize="small">
-            <path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z" />
-        </SvgIcon>
-    )
-}
-
 function FavoriteIcon() {
     return (
         <SvgIcon viewBox="0 0 24 24">
             <path d="m12 21.35-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09A5.96 5.96 0 0 1 16.5 3C19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35Z" />
+        </SvgIcon>
+    )
+}
+
+function StarIcon({ filled }: { filled: boolean }) {
+    return (
+        <SvgIcon viewBox="0 0 24 24">
+            {filled
+                ? <path d="M12 17.27 18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z" />
+                : <path d="m22 9.24-7.19-.62L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21 12 17.27 18.18 21l-1.63-7.03L22 9.24zM12 15.4l-3.76 2.27 1-4.28-3.32-2.88 4.38-.38L12 6.1l1.71 4.04 4.38.38-3.32 2.88 1 4.28L12 15.4z" />}
         </SvgIcon>
     )
 }
@@ -879,6 +1011,9 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
     const [selectedSubCatalogKey, setSelectedSubCatalogKey] = useState('all')
     const [selectedApp, setSelectedApp] = useState<AppStoreApp | null>(null)
     const [isInstallMode, setIsInstallMode] = useState(false)
+    const [installStep, setInstallStep] = useState(0)
+    const [showOtherServices, setShowOtherServices] = useState(false)
+    const installAccessGrid = 'minmax(112px, .85fr) minmax(260px, 1.65fr) minmax(200px, 2fr)'
     const [installSeedAppKey, setInstallSeedAppKey] = useState<string | null>(null)
     // The page unmounts on navigation, so the surface the operator left behind is kept outside the
     // component and read back on mount.
@@ -886,21 +1021,54 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
     const sessionSettledRef = useRef(false)
     const skipInstallSeedRef = useRef(false)
     const [installName, setInstallName] = useState(() => appStoreSessionRef.current?.installName ?? '')
-    const [selectedVersion, setSelectedVersion] = useState(() => appStoreSessionRef.current?.selectedVersion ?? 'latest')
+    const [selectedDist, setSelectedDist] = useState(() => appStoreSessionRef.current?.selectedDist ?? '')
+    const [selectedVersion, setSelectedVersion] = useState(() => appStoreSessionRef.current?.selectedVersion ?? '')
+    const installDistributions = selectedApp ? getAppStoreInstallDistributions(selectedApp) : []
+    const selectedServiceInstall = selectedApp?.service_install_versions
+        ? selectedApp.service_install_versions[selectedDist]?.[selectedVersion]
+        : selectedApp?.service_install
+    const selectedPorts = useMemo(() => getServiceInstallPorts(selectedServiceInstall), [selectedServiceInstall])
+    const requiresImageAuth = Boolean(selectedServiceInstall?.requires_image_auth)
+    const imageAuthRegistry = selectedServiceInstall?.image_auth_registry ?? ''
+    const serviceInstallErrorCode = selectedApp?.service_install_versions
+        ? selectedApp.service_install_errors?.[selectedDist]?.[selectedVersion]
+        ?? (selectedServiceInstall ? null : 'unsupported_package')
+        : null
+    const serviceInstallErrorMessage = serviceInstallErrorCode
+        ? t('appStorePage.install.serviceInstallError.unsupported_package')
+        : null
+    const [registryUsername, setRegistryUsername] = useState('')
+    const [registryPassword, setRegistryPassword] = useState('')
+    const [isRegistryPasswordVisible, setIsRegistryPasswordVisible] = useState(false)
     const [installSettings, setInstallSettings] = useState<Record<string, string>>(() => appStoreSessionRef.current?.installSettings ?? {})
     const [portCheckStates, setPortCheckStates] = useState<Record<string, PortCheckStatus>>({})
+    const portInputRefs = useRef<Record<string, HTMLInputElement | null>>({})
     const [portRangeExhausted, setPortRangeExhausted] = useState(false)
     const [showPortSuggestionSpinner, setShowPortSuggestionSpinner] = useState(false)
     const [isPortSuggestionPending, setIsPortSuggestionPending] = useState(false)
+    // Access-table ports arrive from the platform range a moment after a row opens. Until that
+    // answer lands the field is legitimately empty, so it must not flash an error state.
+    const [accessPortPending, setAccessPortPending] = useState<Record<string, boolean>>({})
+    // Empty ports and hosts are only an error once the operator tried to install.
+    const [installSubmitAttempted, setInstallSubmitAttempted] = useState(false)
     const [selectedInstallProfile, setSelectedInstallProfile] = useState<string | null>(() => appStoreSessionRef.current?.selectedInstallProfile ?? null)
     const [profileInstallSettings, setProfileInstallSettings] = useState<Record<string, Record<string, string>>>(() => appStoreSessionRef.current?.profileInstallSettings ?? {})
     const [isTestingDatabase, setIsTestingDatabase] = useState(false)
     const [isDatabasePasswordVisible, setIsDatabasePasswordVisible] = useState(false)
     const [installError, setInstallError] = useState<string | null>(null)
+    // Hostname resolution is advisory: it never blocks an install on its own, only on `conflict`.
+    const [domainCheck, setDomainCheck] = useState<DomainCheckResult>({})
+    const [domainCheckBusy, setDomainCheckBusy] = useState<string[]>([])
+    const [domainWarningDomains, setDomainWarningDomains] = useState<Array<{ domain: string; status: string }> | null>(null)
+    const domainWarningAcceptedRef = useRef(false)
     const [installToastRevision, setInstallToastRevision] = useState(0)
     const [installFieldErrors, setInstallFieldErrors] = useState<InstallFieldErrors>({})
     const [installFeedback, setInstallFeedback] = useState<InstallFeedback | null>(null)
     const [testedDatabaseConnectionSignature, setTestedDatabaseConnectionSignature] = useState<string | null>(null)
+    const [externalDatabaseModes, setExternalDatabaseModes] = useState<Record<string, 'internal' | 'external'>>({})
+    const [externalDatabaseForms, setExternalDatabaseForms] = useState<Record<string, ExternalDatabaseFormValue>>({})
+    const [externalDatabaseTestingService, setExternalDatabaseTestingService] = useState<string | null>(null)
+    const [testedExternalDatabaseSignatures, setTestedExternalDatabaseSignatures] = useState<Record<string, string>>({})
     const [isSubmittingInstall, setIsSubmittingInstall] = useState(false)
     const [isSubmittingPrewarm, setIsSubmittingPrewarm] = useState(false)
     const [installConfirmOpen, setInstallConfirmOpen] = useState(false)
@@ -919,7 +1087,29 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
     const [isDomainEnabled, setIsDomainEnabled] = useState(() => appStoreSessionRef.current?.isDomainEnabled ?? true)
     const MAX_CUSTOM_DOMAINS = 5
     const [customDomains, setCustomDomains] = useState<string[]>(() => appStoreSessionRef.current?.customDomains ?? [])
-    const [customDomainErrorIndex, setCustomDomainErrorIndex] = useState<number | null>(null)
+    // Domains belong to a single access group: adding one for Kong's gateway must never add it to
+    // the admin row as well.
+    const [serviceDomains, setServiceDomains] = useState<Record<string, { open: boolean; port: string; platformHost: string | null; customs: string[] }>>({})
+    // Async port suggestions need the freshest table without re-running their closures.
+    const serviceDomainsRef = useRef(serviceDomains)
+    serviceDomainsRef.current = serviceDomains
+    // A port the platform picked may turn out to be busy; remembering it lets us swap it out
+    // without ever overwriting a value the operator typed.
+    const autoSuggestedPortsRef = useRef<Record<string, string>>({})
+    // Every hostname the access step currently shows, so one resolver round covers the whole table.
+    const domainCheckTargets = useMemo(() => {
+        const hosts = new Set<string>()
+        for (const entry of Object.values(serviceDomains)) {
+            const platformHost = normalizeCustomDomain(entry.platformHost ?? '')
+            if (platformHost) hosts.add(platformHost)
+            for (const raw of entry.customs) {
+                const host = normalizeCustomDomain(raw)
+                if (host) hosts.add(host)
+            }
+        }
+        return [...hosts]
+    }, [serviceDomains])
+    const domainExpectedHost = typeof window !== 'undefined' ? window.location.hostname : ''
     const [composeAppId, setComposeAppId] = useState('customapp')
     const [composeDomain, setComposeDomain] = useState('')
     const [composeContent, setComposeContent] = useState(DEFAULT_COMPOSE_TEMPLATE)
@@ -934,7 +1124,6 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
     const [detailDialogSource, setDetailDialogSource] = useState<DetailDialogSource>('catalog')
     const previousSyncStatusRef = useRef<AppStoreSyncStatusResponse['status'] | null>(null)
     const appIdInputRef = useRef<HTMLInputElement | null>(null)
-    const customDomainInputRefs = useRef<Record<number, HTMLInputElement | null>>({})
     const composeFileInputRef = useRef<HTMLInputElement | null>(null)
     const composeEnvFileInputRef = useRef<HTMLInputElement | null>(null)
     const composeMountFileInputRef = useRef<HTMLInputElement | null>(null)
@@ -992,7 +1181,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
     const effectiveIsSyncRunning = isRefreshingStore || appStoreSyncStatus?.status === 'running'
     const lastSyncedAt = appStoreSyncStatus?.lastSyncedAt ?? appStoreState?.lastSyncedAt
     const areAppStoreAssetsUnavailable = appStoreState?.assetsStatus === 'unavailable' || appStoreState?.assetsStatus === 'updating'
-    const appStoreNotice = resolveAppStoreNotice(appStoreState?.syncStatus, appStoreState?.assetsStatus)
+    const appStoreNotice = resolveAppStoreNotice(appStoreState?.syncStatus, appStoreState?.assetsStatus, appStoreState?.lastSyncErrorCode)
     const appStoreIncompatibilityDetail = appStoreState?.incompatibility?.upgradeRequired ? (
         <>
             {t('appStorePage.incompatibility.detailPrefix')}
@@ -1006,11 +1195,29 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
             {t('appStorePage.incompatibility.detailSuffix')}
         </>
     ) : t('appStorePage.incompatibility.unsupportedContract')
+    const syncFailureMessage = appStoreNotice?.failureKind
+        ? t(APP_STORE_SYNC_FAILURE_MESSAGE_KEYS[appStoreNotice.failureKind])
+        : null
     const appStoreNoticeDetail = appStoreNotice?.detailKind === 'incompatible'
         ? appStoreIncompatibilityDetail
         : appStoreNotice?.detailKind === 'assetsUnavailable'
             ? t('appStorePage.feedback.assetsUnavailable')
-            : t('appStorePage.feedback.refreshFailed')
+            : syncFailureMessage ?? t(APP_STORE_SYNC_FAILURE_MESSAGE_KEYS.unknown)
+    const appStoreNoticeContent = (
+        <>
+            <Box component="span">{appStoreNoticeDetail}</Box>
+            {appStoreNotice?.detailKind === 'assetsUnavailable' && syncFailureMessage ? (
+                <Box component="span" sx={{ display: 'block', mt: 0.5 }}>
+                    {syncFailureMessage}
+                </Box>
+            ) : null}
+        </>
+    )
+    const appStoreNoticeAction = syncFailureMessage ? (
+        <Button color="inherit" size="small" disabled={effectiveIsSyncRunning} onClick={() => void handleRefreshStore()}>
+            {t('appStorePage.states.retry')}
+        </Button>
+    ) : undefined
 
     const [isRelatedSectionCollapsed, setIsRelatedSectionCollapsed] = useState(false)
     const [isAllAppsSectionCollapsed, setIsAllAppsSectionCollapsed] = useState(false)
@@ -1026,35 +1233,27 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
     // follow every layout change instead of being captured once when a dialog opens.
     const { rect: contentViewportRect, refresh: refreshContentViewport } = useContentScopeRect(contentScopeContainer)
     const favoriteSet = useMemo(() => new Set((favoritesData?.favorites ?? []).map((item) => item.toLowerCase())), [favoritesData?.favorites])
-    const selectedAppSettings = useMemo(() => {
+    const canonicalSelectedApp = useMemo(() => {
         const selectedAppKey = (selectedApp?.key ?? '').toLowerCase()
-        if (!selectedAppKey) {
-            return selectedApp?.settings ?? {}
-        }
-
-        const canonicalSelectedApp = apps.find((app) => (app.key ?? '').toLowerCase() === selectedAppKey)
-        return canonicalSelectedApp?.settings ?? selectedApp?.settings ?? {}
-    }, [apps, selectedApp])
-    const selectedAppProfiles = useMemo(() => {
-        const selectedAppKey = (selectedApp?.key ?? '').toLowerCase()
-        const canonicalSelectedApp = selectedAppKey
-            ? apps.find((app) => (app.key ?? '').toLowerCase() === selectedAppKey)
+        return selectedAppKey
+            ? apps.find((app) => app.app_origin === selectedApp?.app_origin && (app.key ?? '').toLowerCase() === selectedAppKey)
             : undefined
-        return canonicalSelectedApp?.profiles ?? selectedApp?.profiles ?? {}
     }, [apps, selectedApp])
+    const selectedAppSettings = canonicalSelectedApp?.settings ?? selectedApp?.settings ?? {}
+    const selectedAppProfiles = canonicalSelectedApp?.profiles ?? selectedApp?.profiles ?? {}
     const selectedProfileTemplateSettings = selectedInstallProfile
         ? selectedAppProfiles[selectedInstallProfile]?.settings ?? {}
         : {}
-    const externalDatabaseHelp = useMemo(() => {
-        const selectedAppKey = (selectedApp?.key ?? '').toLowerCase()
-        const canonicalSelectedApp = selectedAppKey
-            ? apps.find((app) => (app.key ?? '').toLowerCase() === selectedAppKey)
-            : undefined
-        return canonicalSelectedApp?.help?.db ?? selectedApp?.help?.db ?? ''
-    }, [apps, selectedApp])
+    const externalDatabaseHelp = canonicalSelectedApp?.help?.db ?? selectedApp?.help?.db ?? ''
     const isExternalDatabaseProfile = Boolean(
         selectedInstallProfile && selectedAppProfiles[selectedInstallProfile]?.is_external_database,
     )
+    const replacedServices = isExternalDatabaseProfile && selectedInstallProfile
+        ? selectedAppProfiles[selectedInstallProfile]?.replaced_services ?? []
+        : []
+    const activeAccess = selectedPorts?.filter((group) => !replacedServices.includes(group.service))
+    const hasAccessStep = selectedServiceInstall ? (activeAccess?.length ?? 0) > 0 : true
+    const hasBindableAccess = selectedServiceInstall ? Boolean(activeAccess?.some((group) => group.can_bind_domain)) : true
     const externalDatabaseSettingKeys = [
         'W9_DB_HOST_SET',
         'W9_DB_PORT_SET',
@@ -1108,6 +1307,159 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
     function getDatabaseConnectionSignature(profile: string, settings: Record<string, string>, settingKeys: string[]) {
         return [profile, ...settingKeys.map((key) => settings[key] ?? '')].join('\u0000')
     }
+
+    const databaseOptions = selectedServiceInstall?.database_options ?? []
+    const externalDatabaseModeOf = (option: AppStoreDatabaseOption) => (
+        externalDatabaseModes[option.service] ?? (option.external_only ? 'external' : 'internal')
+    )
+    const externalDatabaseFormOf = (option: AppStoreDatabaseOption) => (
+        externalDatabaseForms[option.service] ?? defaultExternalDatabaseForm(option)
+    )
+    const hasExternalDatabaseSelection = databaseOptions.some(option => externalDatabaseModeOf(option) === 'external')
+    const externalDatabaseFieldLabel = (option: AppStoreDatabaseOption, field: 'host' | 'port' | 'database' | 'user' | 'password') => {
+        if (field === 'database' && !option.database_required) return t('appStorePage.install.databaseOptions.optionalName')
+        const keys = {
+            host: 'W9_DB_HOST_SET',
+            port: 'W9_DB_PORT_SET',
+            database: 'W9_DB_NAME_SET',
+            user: 'W9_DB_USER_SET',
+            password: 'W9_DB_PASSWORD_SET',
+        } as const
+        return t(`appStorePage.install.databaseFields.${keys[field]}`)
+    }
+    const validateExternalDatabaseForm = (option: AppStoreDatabaseOption, form: ExternalDatabaseFormValue) => {
+        const errors: Record<string, string> = {}
+        const required = (field: 'host' | 'port' | 'database' | 'user' | 'password') => (
+            t('appStorePage.install.databaseValidation.required', { name: externalDatabaseFieldLabel(option, field) })
+        )
+        const host = form.host.trim()
+        if (!host) errors.host = required('host')
+        else if (host.includes('://') || /\s/.test(host)) errors.host = t('appStorePage.install.databaseValidation.hostInvalid')
+        const rawPort = form.port.trim()
+        if (!rawPort) errors.port = required('port')
+        else if (!/^\d{1,5}$/.test(rawPort) || Number(rawPort) < 1 || Number(rawPort) > 65535) {
+            errors.port = t('appStorePage.install.databaseValidation.portInvalid')
+        }
+        if (option.database_required && !form.database.trim()) errors.database = required('database')
+        if (!form.user.trim()) errors.user = required('user')
+        if (!form.password) errors.password = required('password')
+        return errors
+    }
+    const getV3ExternalDatabaseSelections = () => {
+        const selections: Record<string, ExternalDatabaseSelectionPayload> = {}
+        for (const option of databaseOptions) {
+            if (externalDatabaseModeOf(option) !== 'external') continue
+            const form = externalDatabaseFormOf(option)
+            const errors = validateExternalDatabaseForm(option, form)
+            if (Object.keys(errors).length > 0) {
+                setInstallFieldErrors({
+                    externalDatabases: Object.fromEntries(Object.entries(errors).map(([field, message]) => (
+                        [`${option.service}.${field}`, message]
+                    ))),
+                })
+                setInstallError(Object.values(errors)[0] ?? null)
+                return null
+            }
+            const signature = externalDatabaseFormSignature(option.service, form)
+            if (testedExternalDatabaseSignatures[option.service] !== signature) {
+                setInstallError(t('appStorePage.install.databaseConnection.testRequired'))
+                return null
+            }
+            const database = form.database.trim()
+            selections[option.service] = {
+                driver: form.driver,
+                host: form.host.trim(),
+                port: Number(form.port.trim()),
+                ...(database ? { database } : {}),
+                user: form.user.trim(),
+                password: form.password,
+            }
+        }
+        return selections
+    }
+    const updateExternalDatabaseMode = (service: string, mode: 'internal' | 'external') => {
+        setExternalDatabaseModes(currentValue => ({ ...currentValue, [service]: mode }))
+        setTestedExternalDatabaseSignatures(currentValue => {
+            if (!(service in currentValue)) return currentValue
+            const next = { ...currentValue }
+            delete next[service]
+            return next
+        })
+        setInstallError(null)
+        setInstallFeedback(null)
+        setInstallFieldErrors(currentValue => ({ ...currentValue, externalDatabases: undefined }))
+    }
+    const updateExternalDatabaseForm = (service: string, patch: Partial<ExternalDatabaseFormValue>) => {
+        setExternalDatabaseForms(currentValue => ({
+            ...currentValue,
+            [service]: { ...(currentValue[service] ?? defaultExternalDatabaseForm({ service })), ...patch },
+        }))
+        setTestedExternalDatabaseSignatures(currentValue => {
+            if (!(service in currentValue)) return currentValue
+            const next = { ...currentValue }
+            delete next[service]
+            return next
+        })
+        setInstallError(null)
+        setInstallFieldErrors(currentValue => ({ ...currentValue, externalDatabases: undefined }))
+    }
+    const handleTestExternalDatabase = async (option: AppStoreDatabaseOption) => {
+        if (!selectedApp) return
+        const form = externalDatabaseFormOf(option)
+        const errors = validateExternalDatabaseForm(option, form)
+        if (Object.keys(errors).length > 0) {
+            setInstallFieldErrors(currentValue => ({
+                ...currentValue,
+                externalDatabases: Object.fromEntries(Object.entries(errors).map(([field, message]) => (
+                    [`${option.service}.${field}`, message]
+                ))),
+            }))
+            setInstallError(Object.values(errors)[0] ?? null)
+            return
+        }
+        setExternalDatabaseTestingService(option.service)
+        setTestedExternalDatabaseSignatures(currentValue => {
+            if (!(option.service in currentValue)) return currentValue
+            const next = { ...currentValue }
+            delete next[option.service]
+            return next
+        })
+        setInstallError(null)
+        setInstallFeedback(null)
+        try {
+            await testV3ExternalDatabaseConnection(selectedApp, selectedVersion, option.service, form)
+            setTestedExternalDatabaseSignatures(currentValue => ({
+                ...currentValue,
+                [option.service]: externalDatabaseFormSignature(option.service, form),
+            }))
+            setInstallFeedback({ severity: 'success', message: t('appStorePage.install.databaseConnection.success') })
+        } catch (error) {
+            const message = error instanceof Error ? error.message : t('appStorePage.install.databaseConnection.failed')
+            setInstallToastRevision(currentValue => currentValue + 1)
+            setInstallError(
+                /Unable to connect to the specified database\.?/i.test(message)
+                    ? t('appStorePage.install.databaseConnection.failed')
+                    : /The connected database version is not supported/i.test(message)
+                        ? t('appStorePage.install.databaseConnection.versionUnsupported')
+                        : message,
+            )
+        } finally {
+            setExternalDatabaseTestingService(null)
+        }
+    }
+
+    useEffect(() => {
+        const modes: Record<string, 'internal' | 'external'> = {}
+        const forms: Record<string, ExternalDatabaseFormValue> = {}
+        for (const option of selectedServiceInstall?.database_options ?? []) {
+            modes[option.service] = option.external_only ? 'external' : 'internal'
+            forms[option.service] = defaultExternalDatabaseForm(option)
+        }
+        setExternalDatabaseModes(modes)
+        setExternalDatabaseForms(forms)
+        setTestedExternalDatabaseSignatures({})
+        setExternalDatabaseTestingService(null)
+    }, [selectedServiceInstall])
 
     const installedOfficialAppNames = useMemo(() => {
         const myApps = myAppsData ?? []
@@ -1175,6 +1527,14 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
         },
     }
     const installDialogFieldSx = getSurfaceFieldSx(palette, { helperErrorColor: palette.danger })
+    const externalDatabaseFieldSx = {
+        ...installDialogFieldSx,
+        '& .MuiInputBase-input': {
+            ...appStoreControlTextSx,
+            color: palette.text,
+            WebkitTextFillColor: palette.text,
+        },
+    }
     const installDialogSelectMenuProps = {
         disablePortal: true,
         slotProps: {
@@ -1192,11 +1552,301 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
         },
     } as const
     const domainSuffix = wildcardDomain ? `.${wildcardDomain}` : ''
-    const normalizedCustomDomains = useMemo(
-        () => customDomains.map((d) => normalizeCustomDomain(d)).filter(Boolean),
-        [customDomains],
-    )
-    const availableVersions = selectedApp ? getAppStoreInstallDistributions(selectedApp).flatMap((distribution) => distribution.versions) : []
+    const usageOfGroup = (groupId: string) => {
+        const group = (selectedPorts ?? []).find((item) => item.id === groupId)
+        return group?.usage?.trim() || group?.endpoints?.find(endpoint => endpoint.roles?.length)?.roles?.[0] || groupId
+    }
+    const platformPrefixFor = (groupId: string, name = installName) => {
+        const groups = (selectedPorts ?? []).map(group => ({ id: group.id, usage: usageOfGroup(group.id) }))
+        return domainRecommendationBase(name || selectedApp?.key || 'app', groups.find(group => group.id === groupId), groups)
+    }
+    /** A port that has no value yet is only an error once the operator tried to install. */
+    const accessPortFieldError = (groupId: string) => {
+        const entry = serviceDomains[groupId]
+        if (!entry?.open) return false
+        if (accessPortPending[groupId]) return false
+        const status = portCheckStates[`access-table:${groupId}`]
+        if (status === 'invalid' || status === 'occupied') return true
+        return installSubmitAttempted && !(entry.port ?? '').trim()
+    }
+    /**
+     * Ask the platform range for a host port that no other row uses and that is actually free.
+     * Nothing is bumped by hand: an occupied or duplicated answer is dropped and the next candidate
+     * is requested, and when the range has nothing left the service's container port is tried.
+     */
+    const suggestAccessPort = async (groupId: string) => {
+        const groups = selectedPorts ?? []
+        const protocol: PortProtocol = groups.find((group) => group.id === groupId)?.protocol === 'udp' ? 'udp' : 'tcp'
+        const usedPorts = (table = serviceDomainsRef.current, forProtocol: PortProtocol = protocol) => new Set(groups
+            .filter((group) => group.id !== groupId && group.protocol === forProtocol && table[group.id]?.open)
+            .map((group) => Number(table[group.id]?.port))
+            .filter((port) => Number.isInteger(port) && port > 0))
+        const assignPort = (port: number) => {
+            const latest = serviceDomainsRef.current
+            const target = latest[groupId]
+            if (!target?.open || target.port) return
+            if (usedPorts().has(port)) return
+            autoSuggestedPortsRef.current[groupId] = String(port)
+            // Updated eagerly: the next request in this batch reads the ref, not the state.
+            serviceDomainsRef.current = { ...latest, [groupId]: { ...target, port: String(port) } }
+            setServiceDomains((current) => {
+                const entryToFill = current[groupId]
+                if (!entryToFill?.open || entryToFill.port) return current
+                if (usedPorts(current).has(port)) return current
+                return { ...current, [groupId]: { ...entryToFill, port: String(port) } }
+            })
+        }
+
+        const entry = serviceDomainsRef.current[groupId]
+        if (!entry?.open || entry.port) return
+        const suggested = await recommendPortForGroup({
+            targetId: groupId,
+            groups,
+            state: {
+                isOpen: (id) => Boolean(serviceDomainsRef.current[id]?.open),
+                getPort: (id) => serviceDomainsRef.current[id]?.port ?? null,
+            },
+            isCancelled: () => {
+                const current = serviceDomainsRef.current[groupId]
+                return !current?.open || Boolean(current.port)
+            },
+        })
+        if (suggested !== null) assignPort(suggested)
+    }
+
+    const markAccessPortPending = (groupIds: string[], pending: boolean) => {
+        setAccessPortPending((current) => {
+            const next = { ...current }
+            for (const groupId of groupIds) {
+                if (pending) next[groupId] = true
+                else delete next[groupId]
+            }
+            return next
+        })
+    }
+    /** The plug in the port cell only publishes or unpublishes that group's port. */
+    const toggleGroupPort = (groupId: string) => {
+        const currentTable = serviceDomainsRef.current
+        const entry = currentTable[groupId] ?? { open: false, port: '', platformHost: null, customs: [] }
+        const willOpen = !entry.open
+        // Closing drops the port, so opening always asks for a fresh one: the old value may have been
+        // taken meanwhile, and keeping it would leave gaps in the platform range.
+        delete autoSuggestedPortsRef.current[groupId]
+        serviceDomainsRef.current = { ...currentTable, [groupId]: { ...entry, open: willOpen, port: '' } }
+        setServiceDomains((current) => {
+            const currentEntry = current[groupId] ?? { open: false, port: '', platformHost: null, customs: [] }
+            return { ...current, [groupId]: { ...currentEntry, open: !currentEntry.open, port: '' } }
+        })
+        setPortCheckStates((current) => {
+            const cleared = { ...current }
+            delete cleared[`access-table:${groupId}`]
+            return cleared
+        })
+        if (!willOpen) return
+        markAccessPortPending([groupId], true)
+        void suggestAccessPort(groupId).finally(() => markAccessPortPending([groupId], false))
+    }
+
+    /** With a wildcard domain configured, the first domain of a group is its recommended host. */
+    /** Hosts already used in this dialog; one group can be skipped when it is the one
+        being suggested for. */
+    const usedDomainHosts = (skipGroupId?: string) => {
+        const hosts = new Set<string>()
+        for (const [id, item] of Object.entries(serviceDomainsRef.current)) {
+            if (skipGroupId && id === skipGroupId) continue
+            const values = [item.platformHost ?? '', ...item.customs]
+            for (const value of values) {
+                const host = normalizeCustomDomain(value)
+                if (host) hosts.add(host.toLowerCase())
+            }
+        }
+        return hosts
+    }
+
+    /** Readable candidates (app, app1, app2 ...) that are still free in this dialog. */
+    const candidatePlatformHosts = (base: string, used: Set<string>) => {
+        return domainRecommendationCandidates(base, domainSuffix, used)
+    }
+
+    /** First candidate the platform reports as free, so the default can really install. */
+    const suggestFreePlatformHost = async (base: string, skipGroupId?: string) => {
+        const candidates = candidatePlatformHosts(base, usedDomainHosts(skipGroupId))
+        const fallback = candidates[0] ?? `${base}${domainSuffix}`
+        if (candidates.length === 0) return fallback
+        try {
+            const result = await checkDomains(candidates, domainExpectedHost, { fresh: true })
+            setDomainCheck((current) => ({ ...current, ...result }))
+            return candidates.find((host) => result[host]?.status === 'ok')
+                ?? candidates.find((host) => result[host]?.status !== 'conflict')
+                ?? fallback
+        } catch {
+            // An environment without DNS lookup cannot be checked; keep the local pick.
+            return fallback
+        }
+    }
+
+    const addServiceDomain = (groupId: string) => {
+        const entry = serviceDomainsRef.current[groupId] ?? { open: false, port: '', platformHost: null, customs: [] }
+        const bindable = (selectedPorts ?? []).find((group) => group.id === groupId)?.can_bind_domain !== false
+        if (!entry.platformHost && entry.customs.length === 0 && wildcardDomain && bindable) {
+            // Reaching the app through the domain makes the host port unnecessary.
+            void suggestFreePlatformHost(platformPrefixFor(groupId), groupId).then((host) => {
+                setServiceDomains((current) => {
+                    const target = current[groupId] ?? entry
+                    if (target.platformHost || target.customs.length > 0) return current
+                    return { ...current, [groupId]: { ...target, platformHost: host, open: false } }
+                })
+            })
+            return
+        }
+        if (entry.customs.length >= MAX_CUSTOM_DOMAINS) return
+        if (!wildcardDomain) {
+            setServiceDomains((current) => {
+                const target = current[groupId] ?? entry
+                return { ...current, [groupId]: { ...target, customs: [...target.customs, ''], open: false } }
+            })
+            return
+        }
+        const base = platformPrefixFor(groupId)
+        void suggestFreePlatformHost(base).then((host) => {
+            setServiceDomains((current) => {
+                const target = current[groupId] ?? entry
+                if (target.customs.length >= MAX_CUSTOM_DOMAINS) return current
+                const taken = new Set(
+                    Object.values(current).flatMap((item) => [
+                        normalizeCustomDomain(item.platformHost ?? ''),
+                        ...item.customs.map((value) => normalizeCustomDomain(value)),
+                    ]).filter(Boolean).map((value) => value.toLowerCase()),
+                )
+                const suggestion = taken.has(host.toLowerCase())
+                    ? candidatePlatformHosts(base, taken)[0]
+                    : host
+                if (!suggestion || taken.has(suggestion.toLowerCase())) return current
+                return { ...current, [groupId]: { ...target, customs: [...target.customs, suggestion], open: false } }
+            })
+        })
+    }
+    const automaticServiceDomains = useRef<Record<string, string>>({})
+    const preparedDomainName = useRef<string | null>(null)
+    const [isPreparingDomains, setIsPreparingDomains] = useState(false)
+    const updateServiceDomain = (groupId: string, index: number, value: string) => {
+        if (index === -1) delete automaticServiceDomains.current[groupId]
+        setServiceDomains((current) => {
+            const entry = current[groupId] ?? { open: false, port: '', platformHost: null, customs: [] }
+            if (index === -1) {
+                return { ...current, [groupId]: { ...entry, platformHost: value } }
+            }
+            const customs = [...entry.customs]
+            customs[index] = value
+            return { ...current, [groupId]: { ...entry, customs } }
+        })
+    }
+    const removeServiceDomain = (groupId: string, kind: 'platform' | 'custom', index: number) => {
+        if (kind === 'platform') delete automaticServiceDomains.current[groupId]
+        const entry = serviceDomains[groupId] ?? { open: false, port: '', platformHost: null, customs: [] }
+        const next = kind === 'platform'
+            ? { ...entry, platformHost: null }
+            : { ...entry, customs: entry.customs.filter((_, i) => i !== index) }
+        // Without a domain the gateway can no longer reach the app, so keep the host port open.
+        const stillHasDomain = Boolean(next.platformHost) || next.customs.some((value) => value.trim())
+        if (stillHasDomain) {
+            setServiceDomains((current) => ({ ...current, [groupId]: next }))
+            return
+        }
+        const groups = selectedPorts ?? []
+        const protocol = groups.find((group) => group.id === groupId)?.protocol
+        const keptPort = (next.port ?? '').trim()
+        const taken = groups.some((group) => group.id !== groupId && group.protocol === protocol
+            && serviceDomains[group.id]?.open && Number(serviceDomains[group.id]?.port) === Number(keptPort))
+        const resolvedPort = taken ? '' : keptPort
+        serviceDomainsRef.current = { ...serviceDomainsRef.current, [groupId]: { ...next, open: true, port: resolvedPort } }
+        setServiceDomains((current) => ({ ...current, [groupId]: { ...next, open: true, port: resolvedPort } }))
+        if (!resolvedPort) {
+            markAccessPortPending([groupId], true)
+            void suggestAccessPort(groupId).finally(() => markAccessPortPending([groupId], false))
+        }
+    }
+
+    useEffect(() => {
+        if (!isInstallMode || !selectedApp) return
+        setShowOtherServices(false)
+        const groups = selectedPorts ?? []
+        const next: Record<string, { open: boolean; port: string; platformHost: string | null; customs: string[] }> = {}
+        automaticServiceDomains.current = {}
+        preparedDomainName.current = null
+        for (const group of groups) {
+            const secureDirect = group.endpoints?.some(({ scheme }) => scheme === 'https' || scheme === 'wss') ?? false
+            const open = group.public && !group.requireDomain && (!group.requireHttps || secureDirect)
+            next[group.id] = {
+                open,
+                // Always ask the platform port range for a free port; the compose mapping is only the
+                // upstream default and can be occupied on this host.
+                port: '',
+                platformHost: null,
+                customs: [],
+            }
+        }
+        if (!selectedPorts && !selectedApp.service_install_versions) {
+            next.__app = { open: true, port: '', platformHost: wildcardDomain ? (installName || 'app') : null, customs: [] }
+        }
+        setServiceDomains(next)
+        serviceDomainsRef.current = next
+        setInstallSubmitAttempted(false)
+
+        // Host ports come from the platform range, exactly like the install settings do.
+        const missing = groups.filter(group => next[group.id].open && !(wildcardDomain && group.can_bind_domain !== false))
+        if (missing.length > 0) {
+            let cancelled = false
+            const missingGroupIds = missing.map((group) => group.id)
+            markAccessPortPending(missingGroupIds, true)
+            void (async () => {
+                for (const groupId of missingGroupIds) {
+                    if (cancelled) return
+                    await suggestAccessPort(groupId)
+                }
+            })().finally(() => markAccessPortPending(missingGroupIds, false))
+            return () => { cancelled = true }
+        }
+    }, [isInstallMode, selectedApp, selectedPorts, selectedDist, selectedVersion, wildcardDomain])
+    async function prepareServiceDomains(name: string) {
+        if (!domainSuffix || preparedDomainName.current === name) return
+        const groups = (selectedPorts ?? []).filter(group => group.can_bind_domain !== false)
+        const initial = preparedDomainName.current === null
+        const occupied = usedDomainHosts()
+        for (const host of Object.values(automaticServiceDomains.current)) occupied.delete(host.toLowerCase())
+        const recommendations: Record<string, string> = {}
+        for (const group of groups) {
+            const entry = serviceDomainsRef.current[group.id]
+            if (!entry || (!initial && entry.platformHost !== automaticServiceDomains.current[group.id])) continue
+            const candidates = candidatePlatformHosts(platformPrefixFor(group.id, name), occupied)
+            const host = await firstAvailableDomain(candidates).catch(() => null)
+            if (host) {
+                recommendations[group.id] = host
+                occupied.add(host.toLowerCase())
+            }
+        }
+        const next = { ...serviceDomainsRef.current }
+        for (const group of groups) {
+            const entry = next[group.id]
+            const host = recommendations[group.id]
+            if (entry && host) next[group.id] = { ...entry, platformHost: host, open: initial ? false : entry.open }
+        }
+        automaticServiceDomains.current = recommendations
+        preparedDomainName.current = name
+        serviceDomainsRef.current = next
+        setServiceDomains(next)
+        for (const group of groups) {
+            if (next[group.id]?.open && !next[group.id].port) {
+                markAccessPortPending([group.id], true)
+                await suggestAccessPort(group.id).finally(() => markAccessPortPending([group.id], false))
+            }
+        }
+    }
+
+    const availableVersions = installDistributions.find(({ dist }) => dist === selectedDist)?.versions ?? []
+    const installSelectionValid = availableVersions.includes(selectedVersion)
+        && (!selectedApp?.service_install_versions || Boolean(selectedServiceInstall))
+    const registryAuthValid = !requiresImageAuth || (Boolean(registryUsername.trim()) && Boolean(registryPassword))
     // Readiness must come from the local image check alone: a historical `success` on the task can
     // outlive the images themselves (pruned or removed), which would advertise an app as ready when
     // the install would still have to pull.
@@ -1230,22 +1880,29 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
         : availableVersions[0] ?? selectedVersion
     const showLatestVersionWarning = effectiveVersionLabel.toLowerCase() === 'latest'
 
-    // The pull status lives inside the version field, right aligned, so the row reads as a single
-    // control instead of a narrow dropdown trailed by loose badges.
-    const prewarmStatusNode = prewarmChipState && prewarmChipLabel ? (
-        <PrewarmStatusChip height={22} label={prewarmChipLabel} state={prewarmChipState} />
-    ) : null
-    const prewarmLinkNode = isPrewarmActive || prewarmQueueState === 'failed' ? (
-        <Link
-            component={RouterLink}
-            onClick={(event) => event.stopPropagation()}
-            onMouseDown={(event) => event.stopPropagation()}
-            onMouseUp={(event) => event.stopPropagation()}
-            to={`/cronjob?${new URLSearchParams({ view: 'image-prewarm', app: selectedApp?.key ?? '', version: selectedVersion }).toString()}`}
-            sx={{ fontSize: 13, whiteSpace: 'nowrap', flexShrink: 0 }}
-        >
-            {t('appStorePage.install.prewarm.viewTask')}
-        </Link>
+    // One badge carries both the pull state and the action: with no state nothing was pulled yet, so
+    // the badge reads "prewarm"; once a task exists, the same badge opens the task list.
+    const handlePrewarmBadgeClick = () => {
+        if (!prewarmStatus || isSubmittingPrewarm) return
+        if (prewarmChipState) {
+            const params = new URLSearchParams({ view: 'image-prewarm', app: selectedApp?.key ?? '', version: selectedVersion })
+            navigate(`/cronjob?${params.toString()}`)
+            return
+        }
+        requestImagePrewarm()
+    }
+    const prewarmStatusNode = prewarmStatus && !requiresImageAuth ? (
+        <PrewarmStatusChip
+            fontSize={12}
+            height={22}
+            label={isSubmittingPrewarm
+                ? t('appStorePage.install.prewarm.submitting')
+                : prewarmChipLabel ?? t('appStorePage.install.prewarm.action')}
+            onClick={handlePrewarmBadgeClick}
+            state={prewarmChipState ?? 'idle'}
+            title={prewarmChipState ? t('appStorePage.install.prewarm.viewTask') : t('appStorePage.install.prewarm.action')}
+            variant="tonal"
+        />
     ) : null
     const syncStatusTitle = effectiveIsSyncRunning ? t('appStorePage.actions.refreshing') : t('appStorePage.actions.refresh')
     const keywordMatchedApps = useMemo(() => apps.filter((app) => matchesAppStoreSearch(app, deferredSearchValue)), [apps, deferredSearchValue])
@@ -1459,6 +2116,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
             return
         }
         setInstallSeedAppKey(selectedApp.key ?? '')
+        setInstallStep(0)
 
         // Restoring a remembered install form must not be re-seeded from the app template; that would
         // discard every value the operator had already typed.
@@ -1481,7 +2139,10 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
         const portKeys = portKeysFor(undefined, false)
         const blankPortSettings = blankPortsFor(undefined, false)
         setInstallName(normalizeInstallName(selectedApp.trademark ?? selectedApp.key ?? ''))
-        setSelectedVersion(distribution.versions[0] ?? 'latest')
+        setSelectedDist(distribution.dist)
+        setSelectedVersion(getDefaultAppStoreInstallVersion(distribution.versions))
+        setRegistryUsername('')
+        setRegistryPassword('')
         setInstallSettings({ ...templateSettings, ...blankPortSettings })
         setSelectedInstallProfile(null)
         setProfileInstallSettings(
@@ -1503,7 +2164,6 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
         setShowPortSuggestionSpinner(false)
         setIsPortSuggestionPending(false)
         setCustomDomains([])
-        setCustomDomainErrorIndex(null)
 
         let suggestionActive = true
         let suggestionController: AbortController | null = null
@@ -1568,7 +2228,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
                     window.clearTimeout(timeoutTimer)
                     clearPortSuggestionSpinnerTimer()
                 }
-                void fetchPortSuggestions(portKeys, controller.signal)
+                void fetchPortSuggestions(portKeys, { signal: controller.signal })
                     .then((suggestions) => {
                         clearSuggestionTimers()
                         if (!suggestionActive) {
@@ -1604,10 +2264,11 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
     // One polling loop covers every case: the first load, a failed lookup, an in-flight pull and a
     // pull that finishes while the dialog is open. Splitting these across two effects meant a single
     // failed request left the field showing "Prewarm images" even when the images were present.
-    const imageCheckKey = `${selectedApp?.key ?? ''}:${selectedVersion}`
-    const imageCheckPending = isInstallMode && imageCheck?.key !== imageCheckKey
+    const installOrigin = selectedApp?.app_origin === 'local' ? 'local' : 'official'
+    const imageCheckKey = `${installOrigin}:${selectedApp?.key ?? ''}:${selectedDist}:${selectedVersion}`
+    const imageCheckPending = isInstallMode && installSelectionValid && imageCheck?.key !== imageCheckKey
     const imageCheckFailed = isInstallMode && imageCheck?.key === imageCheckKey && imageCheck.state === 'failed'
-    const installPreparationPending = isInstallMode && (installSeedAppKey !== selectedApp?.key || isPortSuggestionPending || imageCheckPending || domainSettingsPending)
+    const installPreparationPending = isInstallMode && (installSeedAppKey !== selectedApp?.key || isPortSuggestionPending || imageCheckPending || domainSettingsPending || isPreparingDomains)
 
     useEffect(() => {
         setShowInstallPreparation(false)
@@ -1617,7 +2278,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
     }, [installPreparationPending, imageCheckKey])
 
     useEffect(() => {
-        if (!selectedApp?.key || !isInstallMode || !selectedVersion) {
+        if (!selectedApp?.key || !isInstallMode || !installSelectionValid) {
             setPrewarmStatus(null)
             setPrewarmQueueState(null)
             setImageCheck(null)
@@ -1637,7 +2298,9 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
             const timeout = window.setTimeout(() => controller?.abort(), 15_000)
             try {
                 const status = await requestJson<ImagePrewarmStatus>(
-                    `/api/apps/images/prewarm/status?app_name=${encodeURIComponent(selectedApp.key!)}&version=${encodeURIComponent(selectedVersion)}`,
+                    `/api/apps/images/prewarm/status?${new URLSearchParams({
+                        app_name: selectedApp.key!, version: selectedVersion, dist: selectedDist, origin: installOrigin,
+                    })}`,
                     { method: 'GET', signal: controller.signal },
                 )
                 if (cancelled) return
@@ -1662,7 +2325,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
             controller?.abort()
             window.clearTimeout(pollTimer)
         }
-    }, [isInstallMode, selectedApp?.key, selectedVersion, imageCheckKey, imageCheckRevision, installSeedAppKey])
+    }, [isInstallMode, installSelectionValid, selectedApp?.key, selectedVersion, selectedDist, installOrigin, imageCheckKey, imageCheckRevision, installSeedAppKey])
 
     function clearPortSuggestionSpinnerTimer() {
         if (portSuggestionSpinnerTimerRef.current !== null) {
@@ -1689,7 +2352,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
         })
     }
 
-    async function handlePortCheck(key: string, rawValue: string) {
+    async function handlePortCheck(key: string, rawValue: string, protocol?: PortProtocol) {
         const trimmedValue = rawValue.trim()
         const port = Number(trimmedValue)
         if (!/^\d+$/.test(trimmedValue) || !Number.isInteger(port) || port < 1 || port > 65535) {
@@ -1699,7 +2362,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
 
         setPortCheckStates((currentValue) => ({ ...currentValue, [key]: 'checking' }))
         try {
-            const result = await checkPortAvailability(port)
+            const result = await checkPortAvailability(port, protocol)
             setPortCheckStates((currentValue) => ({ ...currentValue, [key]: result.available ? 'available' : 'occupied' }))
         } catch {
             setPortCheckStates((currentValue) => ({ ...currentValue, [key]: 'failed' }))
@@ -1823,7 +2486,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
         }
 
         sessionSettledRef.current = true
-        const matchedApp = apps.find((app) => (app.key ?? '').toLowerCase() === stored.appKey.toLowerCase())
+        const matchedApp = apps.find((app) => app.app_origin === stored.appOrigin && (app.key ?? '').toLowerCase() === stored.appKey.toLowerCase())
         if (!matchedApp) {
             return
         }
@@ -1834,7 +2497,11 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
         openAppDetail(matchedApp, 'catalog')
         setIsInstallMode(stored.isInstallMode)
         setInstallName(stored.installName)
-        setSelectedVersion(stored.selectedVersion)
+        const distribution = getAppStoreInstallDistributions(matchedApp).find(({ dist }) => dist === stored.selectedDist)
+            ?? getPreferredAppStoreInstallDistribution(matchedApp)
+        setSelectedDist(distribution.dist)
+        setSelectedVersion(distribution.versions.includes(stored.selectedVersion)
+            ? stored.selectedVersion : getDefaultAppStoreInstallVersion(distribution.versions))
         setInstallSettings(stored.installSettings)
         setSelectedInstallProfile(stored.selectedInstallProfile)
         setProfileInstallSettings(stored.profileInstallSettings)
@@ -1855,8 +2522,10 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
 
         writeAppStoreSessionState({
             appKey: selectedApp.key,
+            appOrigin: selectedApp.app_origin,
             isInstallMode,
             installName,
+            selectedDist,
             selectedVersion,
             installSettings,
             selectedInstallProfile,
@@ -1865,7 +2534,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
             isDomainEnabled,
             customDomains,
         })
-    }, [selectedApp, isInstallMode, installName, selectedVersion, installSettings, selectedInstallProfile, profileInstallSettings, wildcardDomain, isDomainEnabled, customDomains])
+    }, [selectedApp, isInstallMode, installName, selectedDist, selectedVersion, installSettings, selectedInstallProfile, profileInstallSettings, wildcardDomain, isDomainEnabled, customDomains])
 
     useEffect(() => {
         if (!(contentScopeContainer instanceof HTMLElement) || (!selectedApp && !isFavoritesOpen)) {
@@ -1893,9 +2562,126 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
         }
     }, [contentScopeContainer, isFavoritesOpen, selectedApp])
 
+    // Resolve the hostnames shown in the access step on its own: the generated recommendation is
+    // already a complete host, and waiting for a blur leaves the row looking unchecked.
+    useEffect(() => {
+        if (!isInstallMode || !selectedApp || installStep !== 1) return
+        const pending = domainCheckTargets.filter(
+            (host) => !domainCheck[host] && !domainCheckBusy.includes(host) && !describeDomainFormatError(host),
+        )
+        if (pending.length === 0) return
+        const timer = window.setTimeout(() => {
+            setDomainCheckBusy((current) => [...new Set([...current, ...pending])])
+            void checkDomains(pending, domainExpectedHost)
+                .then((result) => setDomainCheck((current) => ({ ...current, ...result })))
+                .catch(() => undefined)
+                .finally(() => setDomainCheckBusy((current) => current.filter((item) => !pending.includes(item))))
+        }, 600)
+        return () => window.clearTimeout(timer)
+    }, [installStep, isInstallMode, selectedApp, domainCheckTargets, domainExpectedHost, domainCheck, domainCheckBusy])
+
+
+    /** Manual check from the row; bypasses the cached answer for that hostname only. */
+    const checkSingleDomain = (rawDomain: string) => {
+        const target = normalizeCustomDomain(rawDomain)
+        if (!target || domainCheckBusy.includes(target) || describeDomainFormatError(target)) return
+        setDomainCheckBusy((current) => (current.includes(target) ? current : [...current, target]))
+        void checkDomains([target], domainExpectedHost, { fresh: true })
+            .then((result) => setDomainCheck((current) => ({ ...current, ...result })))
+            .catch(() => undefined)
+            .finally(() => setDomainCheckBusy((current) => current.filter((item) => item !== target)))
+    }
+
+    // Resolution state is an icon inside the hostname input; hover shows the reason, click re-checks.
+    const domainStatusOf = (rawValue: string) => {
+        const host = normalizeCustomDomain(rawValue)
+        if (!host) return 'unchecked'
+        const result = domainCheck[host]
+        const formatError = describeDomainFormatError(host)
+        if (allDomainHosts.filter((value) => value === host).length > 1) return 'duplicate'
+        if (formatError) return 'invalid'
+        if (domainCheckBusy.includes(host)) return 'checking'
+        return result?.status ?? 'unchecked'
+    }
+    const allDomainHosts = (() => {
+        const list: string[] = []
+        for (const entry of Object.values(serviceDomains)) {
+            if (entry.platformHost !== null) list.push(normalizeCustomDomain(entry.platformHost))
+            for (const value of entry.customs) list.push(normalizeCustomDomain(value))
+        }
+        return list.filter(Boolean)
+    })()
+    const renderDomainStatus = (rawValue: string) => {
+        const host = normalizeCustomDomain(rawValue)
+        if (!host) return null
+        const result = domainCheck[host]
+        const formatError = describeDomainFormatError(host)
+        const duplicatedHost = allDomainHosts.filter((value) => value === host).length > 1
+        const status = duplicatedHost
+            ? 'duplicate'
+            : formatError
+                ? 'invalid'
+                : domainCheckBusy.includes(host)
+                    ? 'checking'
+                    : result?.status ?? 'unchecked'
+        return <DomainCheckIndicator status={status} messageKey={duplicatedHost ? 'duplicate' : formatError ?? status}
+            onCheck={() => checkSingleDomain(rawValue)} />
+    }
+
+    // An open port is checked as soon as it has a value; the icon turns green without a click.
+    useEffect(() => {
+        if (!isInstallMode || installStep !== 1) return
+        for (const [groupId, group] of Object.entries(serviceDomains)) {
+            if (!group.open) continue
+            const value = (group.port ?? '').trim()
+            if (!/^\d+$/.test(value)) continue
+            const key = `access-table:${groupId}`
+            const status = portCheckStates[key]
+            if (status === 'checking' || status === 'available' || status === 'occupied') continue
+            const protocol = selectedPorts?.find((item) => item.id === groupId)?.protocol
+            void handlePortCheck(key, value, protocol === 'udp' ? 'udp' : 'tcp')
+        }
+    }, [isInstallMode, installStep, serviceDomains, portCheckStates, selectedApp])
+
+    // A port the platform picked can be taken by someone else later (for example while this row sat
+    // closed). Silently swap it for another free one; ports typed by hand are never replaced.
+    useEffect(() => {
+        if (!isInstallMode || installStep !== 1) return
+        for (const [groupId, entry] of Object.entries(serviceDomains)) {
+            if (!entry.open) continue
+            const value = (entry.port ?? '').trim()
+            if (!value) continue
+            if (autoSuggestedPortsRef.current[groupId] !== value) continue
+            if (portCheckStates[`access-table:${groupId}`] !== 'occupied') continue
+            delete autoSuggestedPortsRef.current[groupId]
+            const latest = serviceDomainsRef.current
+            const target = latest[groupId]
+            if (!target?.open) continue
+            serviceDomainsRef.current = { ...latest, [groupId]: { ...target, port: '' } }
+            setPortCheckStates((current) => {
+                const cleared = { ...current }
+                delete cleared[`access-table:${groupId}`]
+                return cleared
+            })
+            setServiceDomains((current) => {
+                const currentTarget = current[groupId]
+                if (!currentTarget) return current
+                return { ...current, [groupId]: { ...currentTarget, port: '' } }
+            })
+            markAccessPortPending([groupId], true)
+            void suggestAccessPort(groupId).finally(() => markAccessPortPending([groupId], false))
+        }
+    }, [isInstallMode, installStep, serviceDomains, portCheckStates])
+
+
     async function handleInstallSubmit() {
-        if (installPreparationPending || imageCheckFailed) return
+        if (!installSelectionValid || installPreparationPending || imageCheckFailed) return
         if (!selectedApp) {
+            return
+        }
+        if (!registryAuthValid) {
+            setInstallError(t('appStorePage.install.registryAuth.required'))
+            setInstallStep(0)
             return
         }
         if (selectedApp.app_origin !== 'local' && areAppStoreAssetsUnavailable) {
@@ -1903,9 +2689,71 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
             return
         }
 
+        // Empty ports and hosts only become an error once the operator asked to install.
+        setInstallSubmitAttempted(true)
+
+        // Every access group must end up reachable: a valid published port or a usable domain.
+        const accessGroups = activeAccess
+            ? activeAccess
+            : [{ id: selectedApp.key ?? 'app', service: selectedApp.key ?? 'app', container_port: 0, protocol: 'tcp' as const, public: true }]
+        const activeDomainEntries = Object.entries(serviceDomains).filter(([id]) => accessGroups.some((group) => group.id === id))
+        const seenPorts = new Map<string, string>()
+        const seenHosts = new Map<string, string>()
+        for (const group of accessGroups) {
+            const entry = serviceDomains[group.id]
+            if (!entry) continue
+            const port = (entry.port ?? '').trim()
+            const hosts = [entry.platformHost ?? '', ...entry.customs].map((value) => normalizeCustomDomain(value)).filter(Boolean)
+            if (entry.open) {
+                if (!port) {
+                    setInstallError(t('appStorePage.install.portCheck.required'))
+                    portInputRefs.current[group.id]?.focus()
+                    return
+                }
+                if (!/^\d+$/.test(port) || Number(port) < 1 || Number(port) > 65535) {
+                    setInstallError(t('appStorePage.install.portCheck.invalid'))
+                    portInputRefs.current[group.id]?.focus()
+                    return
+                }
+                const portKey = `${Number(port)}/${group.protocol}`
+                if (seenPorts.has(portKey)) {
+                    setInstallError(t('appStorePage.install.portCheck.duplicate'))
+                    portInputRefs.current[group.id]?.focus()
+                    return
+                }
+                seenPorts.set(portKey, group.id)
+                if (portCheckStates[`access-table:${group.id}`] === 'occupied') {
+                    setInstallError(t('appStorePage.install.portCheck.occupied', { port }))
+                    return
+                }
+            }
+            if (group.requireDomain && hosts.length === 0) {
+                setInstallError(t('appStorePage.install.feedback.domainRequired'))
+                return
+            }
+            // An unpublished port without a domain is a valid choice: the app is then only
+            // reachable from the container network, and the operator can publish or bind later.
+            for (const host of hosts) {
+                const formatError = describeDomainFormatError(host)
+                if (formatError) {
+                    setInstallError(t(`appStorePage.install.domainCheck.${formatError}`))
+                    return
+                }
+                if (seenHosts.has(host)) {
+                    setInstallError(t('appStorePage.install.domainCheck.duplicate'))
+                    return
+                }
+                seenHosts.set(host, group.id)
+                if (domainCheck[host]?.status === 'conflict') {
+                    setInstallError(t('appStorePage.install.domainCheck.conflict'))
+                    return
+                }
+            }
+        }
+
+
         const normalizedAppId = normalizeInstallName(installName)
         setInstallFieldErrors({})
-        setCustomDomainErrorIndex(null)
 
         if (!normalizedAppId) {
             const message = t('appStorePage.install.validation.appIdRequired')
@@ -1923,43 +2771,95 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
             return
         }
 
-        // Validate each non-empty custom domain
+        // Local rules first: a malformed or duplicated hostname never reaches the resolver, so it
+        // stops the install here with the reason spelled out in the row and in the error line.
         const seenDomains = new Set<string>()
-        // Pre-compute wildcard domain for conflict detection
-        const wildcardDomainName = (selectedApp.is_web_app && Boolean(wildcardDomain) && isDomainEnabled)
-            ? `${normalizedAppId}.${wildcardDomain}`
-            : null
-        if (wildcardDomainName) {
-            seenDomains.add(wildcardDomainName)
+        for (const [, entry] of activeDomainEntries) {
+            const hosts = [normalizeCustomDomain(entry.platformHost ?? ''), ...entry.customs.map(normalizeCustomDomain)]
+            for (const domain of hosts) {
+                if (!domain) continue
+                const reason = describeDomainFormatError(domain)
+                if (reason) {
+                    const message = `${domain} — ${t(`appStorePage.install.domainCheck.${reason}`)}`
+                    setInstallFieldErrors({ customDomain: message })
+                    setInstallError(message)
+                    return
+                }
+                if (seenDomains.has(domain)) {
+                    const message = `${domain} — ${t('appStorePage.install.domainCheck.duplicate')}`
+                    setInstallFieldErrors({ customDomain: message })
+                    setInstallError(message)
+                    return
+                }
+                seenDomains.add(domain)
+            }
         }
-        for (let i = 0; i < customDomains.length; i++) {
-            const rawValue = customDomains[i]
-            if (!rawValue.trim()) {
-                continue
+
+        // Then resolve once more. A hostname another app already uses is the only hard stop; the
+        // other answers are advisory and only ask for confirmation.
+        if (domainCheckTargets.length > 0) {
+            try {
+                const fresh = await checkDomains(domainCheckTargets, domainExpectedHost, { fresh: true })
+                setDomainCheck(fresh)
+                const conflict = Object.values(fresh).find((item) => item.status === 'conflict')
+                if (conflict) {
+                    const message = `${conflict.domain} — ${t('appStorePage.install.domainCheck.conflict')}`
+                    setInstallFieldErrors({ customDomain: message })
+                    setInstallError(message)
+                    return
+                }
+                const abnormal = Object.values(fresh).filter(
+                    (item) => item.status === 'not_found' || item.status === 'wrong_target' || item.status === 'proxied',
+                )
+                if (abnormal.length > 0 && !domainWarningAcceptedRef.current) {
+                    setDomainWarningDomains(abnormal.map((item) => ({ domain: item.domain, status: item.status })))
+                    return
+                }
+            } catch {
+                // The check is advisory: never block the install because it is unavailable.
             }
-            const domain = normalizeCustomDomain(rawValue)
-            if (!domain || !isValidCustomDomain(domain)) {
-                const message = t('appStorePage.install.validation.customDomainFormat')
-                setInstallFieldErrors({ customDomain: message })
-                setInstallError(message)
-                setCustomDomainErrorIndex(i)
-                customDomainInputRefs.current[i]?.focus()
-                return
+        }
+
+        // Re-verify right before installing: host ports and DNS may have changed since the last check.
+        const pendingHosts = [...seenHosts.keys()]
+        for (const group of accessGroups) {
+            const entry = serviceDomains[group.id]
+            if (!entry?.open) continue
+            const port = Number((entry.port ?? '').trim())
+            if (!Number.isInteger(port)) continue
+            try {
+                const result = await checkPortAvailability(port, group.protocol === 'udp' ? 'udp' : 'tcp')
+                setPortCheckStates((current) => ({ ...current, [`access-table:${group.id}`]: result.available ? 'available' : 'occupied' }))
+                if (!result.available) {
+                    setInstallError(t('appStorePage.install.portCheck.occupied', { port }))
+                    portInputRefs.current[group.id]?.focus()
+                    return
+                }
+            } catch {
+                setPortCheckStates((current) => ({ ...current, [`access-table:${group.id}`]: 'failed' }))
             }
-            if (seenDomains.has(domain)) {
-                const conflictSource = wildcardDomainName && domain === wildcardDomainName
-                    ? 'wildcard'
-                    : 'custom'
-                const message = conflictSource === 'wildcard'
-                    ? t('appStorePage.install.validation.customDomainConflictWithDefault', { domain })
-                    : t('appStorePage.install.validation.customDomainDuplicate', { domain })
-                setInstallFieldErrors({ customDomain: message })
-                setInstallError(message)
-                setCustomDomainErrorIndex(i)
-                customDomainInputRefs.current[i]?.focus()
-                return
+        }
+        if (pendingHosts.length > 0) {
+            try {
+                const fresh = await checkDomains(pendingHosts, domainExpectedHost, { fresh: true })
+                setDomainCheck((current) => ({ ...current, ...fresh }))
+                const conflict = Object.values(fresh).find((item) => item.status === 'conflict')
+                if (conflict) {
+                    setInstallError(`${conflict.domain} — ${t('appStorePage.install.domainCheck.conflict')}`)
+                    return
+                }
+            } catch {
+                // DNS checks are advisory; never block an install because they are unavailable.
             }
-            seenDomains.add(domain)
+        }
+
+        const duplicatePortPair = activeDomainEntries.find(([gid, entry]) => (
+            entry.open && (entry.port ?? '').trim() !== ''
+            && activeDomainEntries.some(([other, o]) => other !== gid && o.open && (o.port ?? '').trim() === (entry.port ?? '').trim())
+        ))
+        if (duplicatePortPair) {
+            setInstallError(t('appStorePage.install.portCheck.duplicate'))
+            return
         }
 
         const portsValidationMessage = getInstallPortsValidationMessage(effectiveInstallSettings, t, selectedInstallProfile)
@@ -1969,6 +2869,9 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
             installSettingInputRefs.current[portsValidationMessage.key]?.focus()
             return
         }
+
+        const v3ExternalDatabaseSelections = getV3ExternalDatabaseSelections()
+        if (!v3ExternalDatabaseSelections) return
 
         if (isExternalDatabaseProfile) {
             const databaseErrors = getExternalDatabaseValidationErrors(effectiveInstallSettings, displayedProfileInstallSettings.map(([key]) => key))
@@ -1988,31 +2891,61 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
         setInstallError(null)
 
         try {
-            const hasAnyDomain = (Boolean(wildcardDomain) && isDomainEnabled) || normalizedCustomDomains.length > 0
-            const proxyEnabled = selectedApp.is_web_app ? hasAnyDomain : false
             const domainNames: string[] = []
             if (selectedApp.is_web_app) {
-                if (Boolean(wildcardDomain) && isDomainEnabled) {
-                    domainNames.push(`${normalizedAppId}.${wildcardDomain}`)
-                }
-                for (const d of normalizedCustomDomains) {
-                    if (!domainNames.includes(d)) {
-                        domainNames.push(d)
+                for (const [, entry] of activeDomainEntries) {
+                    if (entry.platformHost) {
+                        const host = normalizeCustomDomain(entry.platformHost)
+                        if (!domainNames.includes(host)) domainNames.push(host)
+                    }
+                    for (const raw of entry.customs) {
+                        const domain = normalizeCustomDomain(raw)
+                        if (domain && !domainNames.includes(domain)) domainNames.push(domain)
                     }
                 }
             }
-            if (domainNames.length === 0) {
+            const proxyEnabled = Boolean(selectedServiceInstall || selectedApp.is_web_app) && hasBindableAccess && domainNames.length > 0
+            if (domainNames.length === 0 && selectedApp.is_web_app && hasBindableAccess) {
                 domainNames.push(currentHostname)
             }
+
+            const installPortGroups: InstallPortGroup[] = (activeAccess ?? []).map((group) => {
+                const entry = serviceDomains[group.id]
+                const groupDomains: string[] = []
+                if (entry?.platformHost) {
+                    const host = normalizeCustomDomain(entry.platformHost)
+                    if (host && !groupDomains.includes(host)) groupDomains.push(host)
+                }
+                for (const raw of entry?.customs ?? []) {
+                    const domain = normalizeCustomDomain(raw)
+                    if (domain && !groupDomains.includes(domain)) groupDomains.push(domain)
+                }
+                const parsedPort = entry?.open && entry.port ? Number(entry.port) : null
+                const mappedPort = parsedPort && Number.isInteger(parsedPort) && parsedPort >= 1 && parsedPort <= 65535
+                    ? parsedPort
+                    : null
+                return {
+                    id: group.id,
+                    public: mappedPort !== null,
+                    mapped_port: mappedPort,
+                    domains: groupDomains,
+                    primary_domain: groupDomains[0] ?? null,
+                }
+            })
 
             const installResult = await installApp(
                 selectedApp,
                 normalizedAppId,
+                selectedDist,
                 selectedVersion,
+                selectedServiceInstall,
                 effectiveInstallSettings,
-                domainNames.length > 0 ? domainNames : [currentHostname],
+                domainNames,
                 proxyEnabled,
-                selectedInstallProfile,
+                selectedInstallProfile ?? null,
+                installPortGroups,
+                requiresImageAuth ? { username: registryUsername.trim(), password: registryPassword } : null,
+                Object.keys(v3ExternalDatabaseSelections).length > 0 ? v3ExternalDatabaseSelections : null,
             )
             setSelectedApp(null)
             setIsInstallMode(false)
@@ -2026,22 +2959,50 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
             navigate(nextSearchParams.size > 0 ? `/myapps?${nextSearchParams.toString()}` : '/myapps', { replace: true })
         } catch (submitError) {
             let message = submitError instanceof Error ? submitError.message : t('appStorePage.install.feedback.error')
-            if (isExternalDatabaseProfile && /Unable to connect to the specified database\.?/i.test(message)) {
-                message = t('appStorePage.install.databaseConnection.failed')
+            const errorCode = submitError instanceof Error ? (submitError as InstallError).code : undefined
+            let localized = false
+            if (errorCode === 'DOMAIN_REQUIRED'
+                || /A domain is required for this service port/i.test(message)) {
+                message = t('appStorePage.install.feedback.domainRequired')
+                setInstallStep(1)
+                localized = true
             }
-            if (isExternalDatabaseProfile && /The connected database version is not supported by this application version\.?/i.test(message)) {
+            if (errorCode === 'PACKAGE_UNSUPPORTED' || /Unsupported services package or installation settings\.?/i.test(message)) {
+                message = t('appStorePage.install.feedback.packageUnsupported')
+                localized = true
+            }
+            if ((isExternalDatabaseProfile || hasExternalDatabaseSelection) && /Unable to connect to the specified database\.?/i.test(message)) {
+                message = t('appStorePage.install.databaseConnection.failed')
+                localized = true
+            }
+            if ((isExternalDatabaseProfile || hasExternalDatabaseSelection) && /The connected database version is not supported by this application version\.?/i.test(message)) {
                 message = t('appStorePage.install.databaseConnection.versionUnsupported')
+                localized = true
+            }
+            if (errorCode === 'REGISTRY_CREDENTIALS_REQUIRED' || /Registry Credentials Required|requires a registry username and password/i.test(message)) {
+                message = t('appStorePage.install.registryAuth.required')
+                setInstallFieldErrors({ registryAuth: message })
+                setInstallStep(0)
+                localized = true
             }
             // Detect port conflict error from backend and show i18n-friendly message
             const portMatch = message.match(/Port\s+(\d+)\s+is already in use/i)
             if (portMatch) {
                 const conflictedPort = portMatch[1]
                 message = t('appStorePage.install.feedback.portConflict', { port: conflictedPort })
+                localized = true
                 const matchedSettingKey = Object.entries(effectiveInstallSettings).find(([, value]) => value.trim() === conflictedPort)?.[0]
                 if (matchedSettingKey) {
                     setInstallFieldErrors({ settings: { [matchedSettingKey]: message } })
                     installSettingInputRefs.current[matchedSettingKey]?.focus()
                 }
+            }
+            if (!localized && /[A-Za-z]{3}/.test(message) && [...message].every((char) => {
+                const code = char.charCodeAt(0)
+                return code === 9 || code === 10 || code === 13 || (code >= 32 && code <= 126)
+            })) {
+                console.warn('Install failed:', message)
+                message = t('appStorePage.install.feedback.error')
             }
             setInstallToastRevision((currentValue) => currentValue + 1)
             setInstallError(message)
@@ -2051,12 +3012,12 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
     }
 
     async function handleImagePrewarm() {
-        if (!selectedApp || !selectedApp.key || !selectedVersion || isSubmittingPrewarm || isPrewarmActive || installPreparationPending || imageCheckFailed) return
+        if (!selectedApp || !selectedApp.key || !selectedVersion || requiresImageAuth || isSubmittingPrewarm || isPrewarmActive || installPreparationPending || imageCheckFailed) return
         setIsSubmittingPrewarm(true)
         try {
             const task = await requestJson<ImagePrewarmTask>('/api/apps/images/prewarm', {
                 method: 'POST',
-                body: JSON.stringify({ app_name: selectedApp.key, version: selectedVersion, refresh: isPrewarmReady }),
+                body: JSON.stringify({ app_name: selectedApp.key, version: selectedVersion, dist: selectedDist, origin: installOrigin, refresh: isPrewarmReady }),
             })
             setPrewarmQueueState(task.queue_state)
         } catch (error) {
@@ -2067,7 +3028,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
     }
 
     function requestImagePrewarm() {
-        if (!prewarmStatus || isSubmittingPrewarm || isPrewarmActive || installPreparationPending || imageCheckFailed) return
+        if (!prewarmStatus || requiresImageAuth || isSubmittingPrewarm || isPrewarmActive || installPreparationPending || imageCheckFailed) return
         if (prewarmQueueState === 'cancelled' && !isPrewarmReady) {
             setPrewarmResumeOpen(true)
         } else {
@@ -2095,8 +3056,8 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
         setPrewarmResumeOpen(false)
         setIsInstallMode(false)
         setInstallError(null)
+        setInstallSubmitAttempted(false)
         setInstallFieldErrors({})
-        setCustomDomainErrorIndex(null)
         setDetailDialogSource('catalog')
 
         if (shouldRestoreFavorites) {
@@ -2696,7 +3657,8 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
                                 <SurfaceNoticeAlert
                                     severity={appStoreNotice.severity}
                                     title={t(appStoreNotice.titleKey)}
-                                    detail={appStoreNoticeDetail}
+                                    detail={appStoreNoticeContent}
+                                    action={appStoreNoticeAction}
                                     darkMode={isDarkMode}
                                 />
                             ) : null}
@@ -3590,30 +4552,50 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
                                             ))}
                                         </Box> : null}
                                     </Box>
-                                    <IconButton
-                                        onClick={handleCloseModal}
-                                        size="small"
-                                        aria-label={t('appStorePage.actions.close')}
-                                        title={t('appStorePage.actions.close')}
-                                        sx={{
-                                            width: 40,
-                                            height: 40,
-                                            justifySelf: 'end',
-                                            alignSelf: 'center',
-                                            mr: -0.25,
-                                            color: palette.subtleText,
-                                            borderRadius: '999px',
-                                            backgroundColor: 'transparent',
-                                            transition: 'color 120ms ease, opacity 120ms ease',
-                                            '&:hover': {
-                                                color: palette.text,
+                                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                                        <IconButton
+                                            onClick={() => void handleToggleFavorite(selectedApp.key, { closeDetail: false })}
+                                            size="small"
+                                            aria-label={favoriteSet.has((selectedApp.key ?? '').toLowerCase()) ? t('appStorePage.actions.unfavorite') : t('appStorePage.actions.favorite')}
+                                            title={favoriteSet.has((selectedApp.key ?? '').toLowerCase()) ? t('appStorePage.actions.unfavorite') : t('appStorePage.actions.favorite')}
+                                            sx={{
+                                                width: 40,
+                                                height: 40,
+                                                alignSelf: 'center',
+                                                color: favoriteSet.has((selectedApp.key ?? '').toLowerCase()) ? palette.accent : palette.subtleText,
+                                                borderRadius: '999px',
                                                 backgroundColor: 'transparent',
-                                                opacity: 0.84,
-                                            },
-                                        }}
-                                    >
-                                        <CloseIcon />
-                                    </IconButton>
+                                                transition: 'color 120ms ease, opacity 120ms ease',
+                                                '&:hover': { color: palette.accent, backgroundColor: 'transparent', opacity: 0.84 },
+                                            }}
+                                        >
+                                            <StarIcon filled={favoriteSet.has((selectedApp.key ?? '').toLowerCase())} />
+                                        </IconButton>
+                                        <IconButton
+                                            onClick={handleCloseModal}
+                                            size="small"
+                                            aria-label={t('appStorePage.actions.close')}
+                                            title={t('appStorePage.actions.close')}
+                                            sx={{
+                                                width: 40,
+                                                height: 40,
+                                                justifySelf: 'end',
+                                                alignSelf: 'center',
+                                                mr: -0.25,
+                                                color: palette.subtleText,
+                                                borderRadius: '999px',
+                                                backgroundColor: 'transparent',
+                                                transition: 'color 120ms ease, opacity 120ms ease',
+                                                '&:hover': {
+                                                    color: palette.text,
+                                                    backgroundColor: 'transparent',
+                                                    opacity: 0.84,
+                                                },
+                                            }}
+                                        >
+                                            <CloseIcon />
+                                        </IconButton>
+                                    </Box>
                                 </Box>
                             </DialogTitle>
                             <Box sx={{ position: 'relative', display: 'flex', flex: 1, minHeight: 0 }} aria-busy={installPreparationPending}>
@@ -3638,25 +4620,44 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
                                             </Box>
                                         </>
                                     ) : (
-                                        <Box sx={{ display: 'grid', gap: 1.25, px: { xs: 2, md: 2.5 }, py: 2.25 }}>
-                                            {imageCheckFailed ? <Alert severity="warning" action={<Button color="inherit" size="small" onClick={() => setImageCheckRevision(revision => revision + 1)}>{t('appStorePage.installPreparation.retry')}</Button>}>{t('appStorePage.installPreparation.imageCheckFailed')}</Alert> : null}
-                                            <Box>
-                                                <Typography sx={{ mb: 0.75, fontSize: 14, fontWeight: 400, color: palette.subtleText }}>{t('appStorePage.install.appIdLabel')}</Typography>
-                                                <Box
-                                                    sx={{
-                                                        display: 'grid',
-                                                        gridTemplateColumns:
-                                                            selectedApp.is_web_app && wildcardDomain
-                                                                ? 'minmax(0, 1fr) 180px 74px'
-                                                                : '1fr',
-                                                        gap: 0,
-                                                        alignItems: 'center',
-                                                    }}
-                                                >
+                                        <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1.25, px: { xs: 2, md: 2.5 }, py: 2 }}>
+                                            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                                                {(hasAccessStep
+                                                    ? [t('appStorePage.install.steps.basic'), t('appStorePage.install.steps.access')]
+                                                    : [t('appStorePage.install.steps.basic')]
+                                                ).map((label, index) => (
+                                                    <Box key={label} sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                                                        {index > 0 ? <Box sx={{ width: 32, height: '1px', backgroundColor: palette.borderStrong }} /> : null}
+                                                        <Box
+                                                            onClick={() => { if (index < installStep) setInstallStep(index) }}
+                                                            sx={{ display: 'flex', alignItems: 'center', gap: 0.75, cursor: index < installStep ? 'pointer' : 'default' }}
+                                                        >
+                                                            <Box sx={{
+                                                                width: 20, height: 20, borderRadius: '50%', display: 'grid', placeItems: 'center',
+                                                                fontSize: 12, fontWeight: 600,
+                                                                backgroundColor: index === installStep ? palette.accent : index < installStep ? palette.accentSoft : palette.actionBg,
+                                                                color: index === installStep ? '#fff' : index < installStep ? palette.accent : palette.placeholderText,
+                                                            }}>
+                                                                {index < installStep ? <SvgIcon sx={{ fontSize: 13 }} viewBox="0 0 24 24"><path d="M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" /></SvgIcon> : index + 1}
+                                                            </Box>
+                                                            <Typography sx={{ fontSize: 13, color: index === installStep ? palette.text : palette.subtleText }}>{label}</Typography>
+                                                        </Box>
+                                                    </Box>
+                                                ))}
+                                            </Box>
+                                            <Box sx={{
+                                                display: 'grid', gap: 1.75, alignContent: 'start', minWidth: 0,
+                                                border: installStep === 1 ? 0 : `1px solid ${palette.border}`, borderRadius: 0, p: 1.5,
+                                            }}>
+                                                {imageCheckFailed ? <Alert severity="warning" action={<Button color="inherit" size="small" onClick={() => setImageCheckRevision(revision => revision + 1)}>{t('appStorePage.installPreparation.retry')}</Button>}>{t('appStorePage.installPreparation.imageCheckFailed')}</Alert> : null}
+                                                {installStep === 0 ? (<Box>
+                                                    <Typography sx={{ mb: 0.5, fontSize: 14, fontWeight: 400, color: palette.subtleText }}>{t('appStorePage.install.appIdLabel')}</Typography>
                                                     <TextField
                                                         autoFocus
                                                         error={Boolean(installFieldErrors.appId)}
                                                         fullWidth
+                                                        helperText={installFieldErrors.appId
+                                                            ?? (installName ? undefined : t('appStorePage.install.appIdRequiredWithRule'))}
                                                         inputRef={appIdInputRef}
                                                         placeholder={t('appStorePage.install.appIdPlaceholder')}
                                                         size="small"
@@ -3670,366 +4671,497 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
                                                             ...installDialogFieldSx,
                                                             '& .MuiOutlinedInput-root': {
                                                                 ...installDialogFieldSx['& .MuiOutlinedInput-root'],
-                                                                borderRadius: selectedApp.is_web_app && wildcardDomain ? '4px 0 0 4px' : '4px',
+                                                                borderRadius: 0,
                                                             },
                                                         }}
                                                     />
-                                                    {selectedApp.is_web_app && wildcardDomain ? (
-                                                        <>
-                                                            <Box
-                                                                sx={{
-                                                                    display: 'flex',
-                                                                    alignItems: 'center',
-                                                                    px: 1.25,
-                                                                    border: `1px solid ${palette.border}`,
-                                                                    borderLeft: 0,
-                                                                    backgroundColor: isDomainEnabled ? palette.panelBg : palette.panelSoft,
-                                                                    color: isDomainEnabled ? palette.subtleText : palette.placeholderText,
-                                                                    fontSize: 13.5,
-                                                                    height: 38,
-                                                                    boxSizing: 'border-box',
-                                                                }}
-                                                            >
-                                                                <Box
-                                                                    component="span"
-                                                                    sx={{
-                                                                        display: 'inline-block',
-                                                                        textDecoration: isDomainEnabled ? 'none' : 'line-through',
-                                                                        textDecorationThickness: isDomainEnabled ? undefined : '1px',
-                                                                        textDecorationColor: isDomainEnabled ? undefined : palette.placeholderText,
-                                                                    }}
-                                                                >
-                                                                    {domainSuffix}
-                                                                </Box>
-                                                            </Box>
-                                                            <Button
-                                                                onClick={() => setIsDomainEnabled((currentValue) => !currentValue)}
-                                                                sx={{
-                                                                    minWidth: 82,
-                                                                    border: `1px solid ${isDomainEnabled ? palette.borderStrong : palette.accent}`,
-                                                                    background: isDomainEnabled ? palette.actionBg : palette.accentSoft,
-                                                                    color: isDomainEnabled ? palette.subtleText : palette.accent,
-                                                                    boxShadow: 'none',
-                                                                    borderRadius: '0 4px 4px 0',
-                                                                    '&:hover': {
-                                                                        background: isDomainEnabled ? palette.actionHover : palette.accentSoft,
-                                                                        color: isDomainEnabled ? palette.text : palette.accent,
-                                                                        boxShadow: 'none',
-                                                                    },
-                                                                }}
-                                                                variant="contained"
-                                                            >
-                                                                {isDomainEnabled ? t('appStorePage.install.disableDomain') : t('appStorePage.install.enableDomain')}
-                                                            </Button>
-                                                        </>
-                                                    ) : null}
-                                                </Box>
-                                            </Box>
+                                                </Box>) : null}
 
-                                            {selectedApp.is_web_app ? (
-                                                <Box sx={{ mt: 1 }}>
-                                                    <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: customDomains.length > 0 ? 0.75 : 0 }}>
-                                                        <Typography sx={{ fontSize: 14, fontWeight: 400, color: palette.subtleText }}>{t('appStorePage.install.customDomainLabel')}</Typography>
-                                                        {customDomains.length < MAX_CUSTOM_DOMAINS ? (
-                                                            <Button
-                                                                onClick={() => {
-                                                                    setCustomDomainErrorIndex(null)
-                                                                    setInstallFieldErrors((currentValue) => ({ ...currentValue, customDomain: undefined }))
-                                                                    setInstallError(null)
-                                                                    setCustomDomains((currentValue) => [...currentValue, ''])
-                                                                }}
-                                                                variant="text"
-                                                                size="small"
-                                                                sx={{
-                                                                    fontSize: 13,
-                                                                    fontWeight: 500,
-                                                                    color: palette.accent,
-                                                                    textTransform: 'none',
-                                                                    px: 1,
-                                                                    py: 0.25,
-                                                                    minWidth: 0,
-                                                                    '&:hover': { backgroundColor: palette.accentSoft },
-                                                                }}
-                                                            >
-                                                                + {t('appStorePage.install.addCustomDomain')}
-                                                            </Button>
-                                                        ) : null}
-                                                    </Box>
-                                                    {customDomains.length > 0 ? (
-                                                        <Box sx={{ display: 'grid', gap: 1 }}>
-                                                            {customDomains.map((domain, index) => (
-                                                                <Box key={index} sx={{ display: 'flex', gap: 1, alignItems: 'flex-start' }}>
-                                                                    <TextField
-                                                                        error={customDomainErrorIndex === index}
-                                                                        fullWidth
-                                                                        inputRef={(element) => {
-                                                                            customDomainInputRefs.current[index] = element
-                                                                        }}
-                                                                        placeholder={t('appStorePage.install.customDomainPlaceholder')}
-                                                                        size="small"
-                                                                        value={domain}
-                                                                        onChange={(event) => {
-                                                                            setCustomDomainErrorIndex(null)
-                                                                            setInstallFieldErrors((currentValue) => ({ ...currentValue, customDomain: undefined }))
-                                                                            setInstallError(null)
-                                                                            setCustomDomains((currentValue) => {
-                                                                                const next = [...currentValue]
-                                                                                next[index] = event.target.value
-                                                                                return next
-                                                                            })
-                                                                        }}
-                                                                        sx={installDialogFieldSx}
-                                                                    />
-                                                                    <IconButton
-                                                                        onClick={() => {
-                                                                            setCustomDomainErrorIndex(null)
-                                                                            setInstallFieldErrors((currentValue) => ({ ...currentValue, customDomain: undefined }))
-                                                                            setInstallError(null)
-                                                                            setCustomDomains((currentValue) => currentValue.filter((_, i) => i !== index))
-                                                                        }}
-                                                                        size="small"
-                                                                        sx={{
-                                                                            mt: 0.5,
-                                                                            width: 32,
-                                                                            height: 32,
-                                                                            color: palette.subtleText,
-                                                                            borderRadius: '4px',
-                                                                            '&:hover': { color: palette.danger, backgroundColor: palette.panelHover },
-                                                                        }}
-                                                                        title={t('appStorePage.install.removeCustomDomain')}
-                                                                    >
-                                                                        <RemoveIcon />
-                                                                    </IconButton>
-                                                                </Box>
-                                                            ))}
-                                                        </Box>
-                                                    ) : null}
-                                                </Box>
-                                            ) : null}
-
-                                            <Box>
-                                                <Typography sx={{ mb: 0.75, fontSize: 14, fontWeight: 400, color: palette.subtleText }}>{t('appStorePage.install.versionLabel')}</Typography>
-                                                {availableVersions.length > 1 ? (
-                                                    <TextField
-                                                        select
-                                                        fullWidth
-                                                        size="small"
-                                                        value={selectedVersion}
-                                                        onChange={(event) => {
-                                                            setInstallError(null)
-                                                            setSelectedVersion(event.target.value)
-                                                        }}
-                                                        sx={versionFieldSx}
-                                                        slotProps={{
-                                                            select: {
-                                                                MenuProps: installDialogSelectMenuProps,
-                                                                renderValue: (value) => (
-                                                                    <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, width: '100%' }}>
-                                                                        <span>{String(value)}</span>
-                                                                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, ml: 'auto' }}>
-                                                                            {prewarmStatusNode}
-                                                                            {prewarmLinkNode}
-                                                                        </Box>
-                                                                    </Box>
-                                                                ),
-                                                            },
-                                                        }}
-                                                    >
-                                                        {availableVersions.map((version) => (
-                                                            <MenuItem key={version} value={version}>
-                                                                {version}
-                                                            </MenuItem>
-                                                        ))}
-                                                    </TextField>
-                                                ) : (
-                                                    <TextField
-                                                        fullWidth
-                                                        size="small"
-                                                        value={effectiveVersionLabel}
-                                                        slotProps={{
-                                                            input: {
-                                                                readOnly: true,
-                                                                endAdornment: prewarmStatusNode || prewarmLinkNode ? (
-                                                                    <InputAdornment position="end" sx={{ gap: 1 }}>
-                                                                        {prewarmStatusNode}
-                                                                        {prewarmLinkNode}
-                                                                    </InputAdornment>
-                                                                ) : undefined,
-                                                            },
-                                                        }}
-                                                        sx={{
-                                                            ...versionFieldSx,
-                                                            '& .MuiOutlinedInput-root': {
-                                                                ...installDialogFieldSx['& .MuiOutlinedInput-root'],
-                                                                backgroundColor: palette.panelSoft,
-                                                            },
-                                                            '& .MuiInputBase-input': {
-                                                                ...appStoreControlTextSx,
-                                                                color: palette.text,
-                                                                WebkitTextFillColor: palette.text,
-                                                            },
-                                                        }}
-                                                    />
-                                                )}
-                                                {showLatestVersionWarning ? (
-                                                    <Box component="span" sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mt: 0.75, fontSize: 12, color: palette.warning }}>
-                                                        <SvgIcon viewBox="0 0 24 24" sx={{ fontSize: 15, color: palette.warning }}>
-                                                            <path d="M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z" />
-                                                        </SvgIcon>
-                                                        {t('appStorePage.install.latestVersionWarning')}
-                                                    </Box>
-                                                ) : null}
-                                            </Box>
-
-                                            {portRangeExhausted ? (
-                                                <Alert severity="warning" sx={{ fontSize: 13, gridColumn: '1 / -1' }}>
-                                                    {t('appStorePage.install.portRange.exhaustedPrefix')}
-                                                    <Link
-                                                        component={RouterLink}
-                                                        to="/settings#application-ports"
-                                                        sx={{ color: 'inherit', textDecoration: 'underline', textUnderlineOffset: '2px' }}
-                                                    >
-                                                        {t('appStorePage.install.portRange.exhaustedLink')}
-                                                    </Link>
-                                                    {t('appStorePage.install.portRange.exhaustedSuffix')}
-                                                </Alert>
-                                            ) : null}
-
-                                            {sharedInstallSettings.map(([key, value]) => (
-                                                <Box key={key}>
-                                                    {(() => {
-                                                        const isPortField = isPortSettingKey(key, { externalDatabase: isExternalDatabaseProfile })
-                                                        // Port fields stay disabled while the platform assigns their ports, so a
-                                                        // manual value can never race the suggestion response.
-                                                        const isPortAllocationPending = isPortField && isPortSuggestionPending
-
-                                                        return (
-                                                            <>
-                                                                <Typography sx={{ mb: 0.75, fontSize: 14, fontWeight: 400, color: palette.subtleText }}>{getInstallSettingLabel(key, t)}</Typography>
-                                                                <TextField
-                                                                    disabled={isPortAllocationPending}
-                                                                    error={Boolean(installFieldErrors.settings?.[key])}
-                                                                    fullWidth
-                                                                    inputRef={(element) => {
-                                                                        installSettingInputRefs.current[key] = element
-                                                                    }}
+                                                {installStep === 1 ? (() => {
+                                                    const groups = activeAccess
+                                                        ?? [{ id: selectedApp.key ?? 'app', service: selectedApp.key ?? 'app', container_port: 0, protocol: 'tcp' as const, public: true }]
+                                                    const sortedGroups = groups.toSorted((left, right) =>
+                                                        Number(left.can_bind_domain === false) - Number(right.can_bind_domain === false))
+                                                    const publicGroups = sortedGroups.filter((group) => !group.scope || group.scope === 'public')
+                                                    const otherGroups = sortedGroups.filter((group) => group.scope && group.scope !== 'public')
+                                                    const cardSx = { border: `1px solid ${palette.border}`, borderRadius: 0, overflow: 'hidden' }
+                                                    const renderGroup = (group: typeof groups[number]) => (
+                                                        <Box
+                                                            key={group.id}
+                                                            sx={{ display: 'contents' }}
+                                                        >
+                                                            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, minWidth: 0 }}>
+                                                                <Typography component="div" sx={{ flex: '0 0 auto', width: 92, textAlign: 'left', fontSize: 13, color: palette.text }}>
+                                                                    <span>{group.container_port ? `${group.container_port}/${group.protocol.toUpperCase()}` : '—'}</span>
+                                                                    {group.usage?.trim() && <Box component="span" sx={{ display: 'block', color: palette.subtleText, fontSize: 11, overflowWrap: 'anywhere' }}>{group.usage}</Box>}
+                                                                </Typography>
+                                                                <Typography sx={{ flex: '0 0 auto', fontSize: 13, color: palette.subtleText }}>-</Typography>
+                                                                <OutlinedInput
                                                                     size="small"
-                                                                    type={key.endsWith('_PASSWORD_SET') ? 'password' : 'text'}
-                                                                    value={value}
+                                                                    readOnly={!serviceDomains[group.id]?.open}
+                                                                    inputRef={(element) => { portInputRefs.current[group.id] = element }}
+                                                                    value={serviceDomains[group.id]?.open ? (serviceDomains[group.id]?.port ?? '') : ''}
                                                                     onChange={(event) => {
-                                                                        setInstallFieldErrors((currentValue) => ({
-                                                                            ...currentValue,
-                                                                            settings: currentValue.settings ? { ...currentValue.settings, [key]: undefined } : currentValue.settings,
+                                                                        const next = event.target.value.replace(/\D/g, '').slice(0, 5)
+                                                                        delete autoSuggestedPortsRef.current[group.id]
+                                                                        setPortCheckStates((current) => {
+                                                                            const cleared = { ...current }
+                                                                            delete cleared[`access-table:${group.id}`]
+                                                                            return cleared
+                                                                        })
+                                                                        setServiceDomains((current) => ({
+                                                                            ...current,
+                                                                            [group.id]: {
+                                                                                ...(current[group.id] ?? { open: true, port: '', platformHost: null, customs: [] }),
+                                                                                port: next,
+                                                                            },
                                                                         }))
-                                                                        setInstallError(null)
-                                                                        clearPortCheckState(key)
-                                                                        if (selectedInstallProfile) {
-                                                                            setProfileInstallSettings((currentValue) => ({
-                                                                                ...currentValue,
-                                                                                [selectedInstallProfile]: {
-                                                                                    ...(currentValue[selectedInstallProfile] ?? selectedProfileTemplateSettings),
-                                                                                    [key]: event.target.value,
-                                                                                },
-                                                                            }))
-                                                                        } else {
-                                                                            setInstallSettings((currentValue) => ({
-                                                                                ...currentValue,
-                                                                                [key]: event.target.value,
-                                                                            }))
-                                                                        }
                                                                     }}
-                                                                    placeholder={isPortAllocationPending ? t('appStorePage.install.portAllocating') : undefined}
-                                                                    slotProps={{
-                                                                        input: isPortField ? { endAdornment: renderPortCheckAdornment(key, value) } : undefined,
-                                                                        htmlInput: key.toLowerCase().includes('port')
-                                                                            ? {
-                                                                                inputMode: 'numeric',
-                                                                                pattern: '[0-9]*',
-                                                                            }
-                                                                            : undefined,
-                                                                    }}
-                                                                    sx={{
-                                                                        ...installDialogFieldSx,
-                                                                        '& .MuiInputBase-input': {
-                                                                            ...appStoreControlTextSx,
-                                                                            color: palette.text,
-                                                                            WebkitTextFillColor: palette.text,
-                                                                        },
-                                                                    }}
-                                                                />
-                                                            </>
-                                                        )
-                                                    })()}
-                                                </Box>
-                                            ))}
+                                                                    placeholder={t(serviceDomains[group.id]?.open
+                                                                        ? (accessPortPending[group.id] ? 'appStorePage.install.portAllocating' : 'appStorePage.install.portCheck.required')
+                                                                        : 'appStorePage.install.accessTable.closedPort')}
+                                                                    error={accessPortFieldError(group.id)}
 
-                                            {Object.keys(selectedAppProfiles).length > 0 ? (
-                                                <Box sx={{ pt: 0.5 }}>
-                                                    <Typography sx={{ mb: 0.75, fontSize: 14, fontWeight: 400, color: palette.subtleText }}>
-                                                        {t('appStorePage.install.databaseProfile.label')}
-                                                    </Typography>
-                                                    <TextField
-                                                        select
-                                                        fullWidth
-                                                        size="small"
-                                                        value={selectedInstallProfile ?? ''}
-                                                        helperText={isExternalDatabaseProfile && externalDatabaseHelp ? (
-                                                            <Box component="span" sx={{ display: 'flex', alignItems: 'flex-start', gap: 0.5 }}>
-                                                                <SvgIcon viewBox="0 0 24 24" sx={{ mt: '1px', flexShrink: 0, fontSize: 15, color: palette.warning }}>
-                                                                    <path d="M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z" />
-                                                                </SvgIcon>
-                                                                <Box component="span">{externalDatabaseHelp}</Box>
-                                                            </Box>
-                                                        ) : undefined}
-                                                        onChange={(event) => {
-                                                            const profile = event.target.value || null
-                                                            setInstallError(null)
-                                                            setInstallFieldErrors({})
-                                                            setPortCheckStates({})
-                                                            setTestedDatabaseConnectionSignature(null)
-                                                            if (profile) {
-                                                                setProfileInstallSettings((currentValue) => {
-                                                                    const userModifiedSharedSettings = Object.fromEntries(
-                                                                        Object.entries(installSettings).filter(([key, value]) => (
-                                                                            !externalDatabaseSettingKeys.includes(key)
-                                                                            && value !== selectedAppSettings[key]
-                                                                        )),
-                                                                    )
-                                                                    return {
-                                                                        ...currentValue,
-                                                                        [profile]: {
-                                                                            ...(currentValue[profile] ?? selectedAppProfiles[profile]?.settings ?? {}),
-                                                                            ...userModifiedSharedSettings,
+
+
+
+                                                                    sx={{
+                                                                        flex: '0 0 auto', width: 140, height: 28, fontSize: 12, borderRadius: 0,
+                                                                        backgroundColor: serviceDomains[group.id]?.open ? palette.panelBg : palette.panelSoft,
+                                                                        '& .MuiOutlinedInput-input': { py: 0, px: 0.75, height: 28, boxSizing: 'border-box' },
+                                                                        '&& .MuiOutlinedInput-notchedOutline': {
+                                                                            borderColor: `${accessPortFieldError(group.id) ? palette.danger : palette.border} !important`,
                                                                         },
+                                                                        '&&:hover .MuiOutlinedInput-notchedOutline': {
+                                                                            borderColor: `${accessPortFieldError(group.id) ? palette.danger : palette.border} !important`,
+                                                                        },
+                                                                    }}
+                                                                    endAdornment={(
+                                                                        <InputAdornment position="end" sx={{ mr: -1.5, ml: 0 }}>
+                                                                            {serviceDomains[group.id]?.open && (serviceDomains[group.id]?.port ?? '').trim() ? (() => {
+                                                                                const portKey = `access-table:${group.id}`
+                                                                                const portValue = serviceDomains[group.id]?.port ?? ''
+                                                                                const rawPortStatus = portCheckStates[portKey]
+                                                                                const duplicatedPort = portValue.trim() !== '' && Object.entries(serviceDomains).some(([gid, entry]) => (
+                                                                                    gid !== group.id && entry.open && Number(entry.port) === Number(portValue)
+                                                                                    && groups.find((candidate) => candidate.id === gid)?.protocol === group.protocol
+                                                                                ))
+                                                                                const portStatus: PortCheckStatus | undefined = duplicatedPort ? 'invalid' : rawPortStatus
+                                                                                return (
+                                                                                    <>
+                                                                                        <Tooltip
+                                                                                            title={(
+                                                                                                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, whiteSpace: 'nowrap' }}>
+                                                                                                    <Box component="span">{duplicatedPort ? t('appStorePage.install.portCheck.duplicate') : getPortCheckTooltip(rawPortStatus, portValue)}</Box>
+                                                                                                    <Box
+                                                                                                        component="button"
+                                                                                                        type="button"
+                                                                                                        onClick={(event) => {
+                                                                                                            event.stopPropagation()
+                                                                                                            void handlePortCheck(portKey, portValue, group.protocol === 'udp' ? 'udp' : 'tcp')
+                                                                                                        }}
+                                                                                                        sx={{
+                                                                                                            border: 0, background: 'none', p: 0, cursor: 'pointer',
+                                                                                                            fontSize: 12, fontWeight: 500, color: '#93c5fd',
+                                                                                                            textDecoration: 'underline', whiteSpace: 'nowrap',
+                                                                                                        }}
+                                                                                                    >
+                                                                                                        {t('appStorePage.install.domainCheck.recheck')}
+                                                                                                    </Box>
+                                                                                                </Box>
+                                                                                            )}
+                                                                                            arrow
+                                                                                            slotProps={{ tooltip: { sx: { borderRadius: 0, fontSize: 12, px: 1, py: 0.5, whiteSpace: 'nowrap' } } }}
+                                                                                        >
+                                                                                            <IconButton size="small" disabled={portStatus === 'checking'} onClick={() => void handlePortCheck(portKey, portValue, group.protocol === 'udp' ? 'udp' : 'tcp')} sx={{ p: 0.25 }}>
+                                                                                                <PortCheckIcon status={portStatus} size={14} />
+                                                                                            </IconButton>
+                                                                                        </Tooltip>
+                                                                                        <Box sx={{ width: '1px', alignSelf: 'stretch', mx: 0.25, backgroundColor: palette.border }} />
+                                                                                    </>
+                                                                                )
+                                                                            })() : null}
+                                                                            <Box sx={{ width: 22, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                                                                                <Tooltip title={t(serviceDomains[group.id]?.open
+                                                                                    ? 'appStorePage.install.accessTable.closePort'
+                                                                                    : 'appStorePage.install.accessTable.openPort')} arrow>
+                                                                                    <IconButton
+                                                                                        size="small"
+                                                                                        aria-label={t(serviceDomains[group.id]?.open ? 'appStorePage.install.accessTable.closePort' : 'appStorePage.install.accessTable.openPort')}
+                                                                                        aria-pressed={Boolean(serviceDomains[group.id]?.open)}
+                                                                                        onClick={() => toggleGroupPort(group.id)}
+                                                                                        sx={{ p: 0, width: 22, height: 22, color: serviceDomains[group.id]?.open ? palette.accent : palette.placeholderText }}
+                                                                                    >
+                                                                                        {serviceDomains[group.id]?.open ? <Plug size={13} /> : <Unplug size={13} />}
+                                                                                    </IconButton>
+                                                                                </Tooltip>
+                                                                            </Box>
+                                                                        </InputAdornment>
+                                                                    )}
+                                                                />
+                                                                {((serviceDomains[group.id]?.platformHost ?? null) !== null
+                                                                    || (serviceDomains[group.id]?.customs ?? []).some((value) => value.trim()))
+                                                                    && !serviceDomains[group.id]?.open ? (
+                                                                    <>
+                                                                        <Tooltip
+                                                                            arrow
+                                                                            placement="top"
+                                                                            slotProps={{
+                                                                                popper: { sx: { pointerEvents: 'auto' } },
+                                                                                tooltip: {
+                                                                                    sx: { borderRadius: 0, whiteSpace: 'nowrap', maxWidth: 'none', fontSize: 12, px: 1, py: 0.5 },
+                                                                                },
+                                                                            }}
+                                                                            title={(
+                                                                                <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, py: 0.25 }}>
+                                                                                    <Box component="span">{t('appStorePage.install.accessTable.domainOnlyNotice')}</Box>
+                                                                                    <Box
+                                                                                        component="button"
+                                                                                        type="button"
+                                                                                        onClick={() => toggleGroupPort(group.id)}
+                                                                                        sx={{
+                                                                                            border: 0, background: 'none', p: 0, cursor: 'pointer',
+                                                                                            fontSize: 12, fontWeight: 500, color: '#93c5fd', whiteSpace: 'nowrap',
+                                                                                            '&:hover': { textDecoration: 'underline' },
+                                                                                        }}
+                                                                                    >
+                                                                                        {t('appStorePage.install.accessTable.keepPublic')}
+                                                                                    </Box>
+                                                                                </Box>
+                                                                            )}
+                                                                        >
+                                                                            <IconButton
+                                                                                size="small"
+                                                                                sx={{ p: 0.25, flex: '0 0 auto', color: palette.accent }}
+                                                                                aria-label={t('appStorePage.install.accessTable.domainOnlyNotice')}
+                                                                            >
+                                                                                <SvgIcon sx={{ fontSize: 15 }} viewBox="0 0 24 24">
+                                                                                    <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z" />
+                                                                                </SvgIcon>
+                                                                            </IconButton>
+                                                                        </Tooltip>
+                                                                    </>
+                                                                ) : null}
+                                                            </Box>
+                                                            <Box sx={{ display: 'grid', gap: 0.75, minWidth: 0 }}>
+                                                                {(() => {
+                                                                    const entry = serviceDomains[group.id] ?? { open: false, port: '', platformHost: null, customs: [] }
+                                                                    const rows: Array<{ kind: 'platform' | 'custom'; index: number; value: string }> = []
+                                                                    if (entry.platformHost !== null) rows.push({ kind: 'platform', index: -1, value: entry.platformHost })
+                                                                    entry.customs.forEach((value, index) => rows.push({ kind: 'custom', index, value }))
+                                                                    if (group.can_bind_domain === false) {
+                                                                        // Same shape as the "add domain" button, so the column reads evenly.
+                                                                        return (
+                                                                            <Box sx={{
+                                                                                display: 'flex', alignItems: 'center', justifyContent: 'center',
+                                                                                height: 32, border: `1px dashed ${palette.borderStrong}`, borderRadius: 0,
+                                                                                color: palette.placeholderText, fontSize: 12.5,
+                                                                            }}>
+                                                                                {t('appStorePage.install.accessTable.noDomain')}
+                                                                            </Box>
+                                                                        )
                                                                     }
-                                                                })
-                                                            }
-                                                            setSelectedInstallProfile(profile)
-                                                        }}
-                                                        sx={{
-                                                            ...installDialogFieldSx,
-                                                            '& .MuiSelect-select': { ...appStoreControlTextSx, color: palette.text },
-                                                            '& .MuiFormHelperText-root': {
-                                                                color: palette.warning,
-                                                                whiteSpace: 'normal',
-                                                                overflowWrap: 'anywhere',
-                                                                lineHeight: 1.5,
-                                                            },
-                                                        }}
-                                                        slotProps={{ select: { MenuProps: installDialogSelectMenuProps, displayEmpty: true } }}
-                                                    >
-                                                        <MenuItem value="">{t('appStorePage.install.databaseProfile.builtIn')}</MenuItem>
-                                                        {Object.entries(selectedAppProfiles)
-                                                            .map(([profile, metadata]) => (
-                                                                <MenuItem key={profile} value={profile}>
-                                                                    {metadata.is_external_database
-                                                                        ? t('appStorePage.install.databaseProfile.custom')
-                                                                        : profile.replace(/-/g, ' ')}
+                                                                    if (rows.length === 0) {
+                                                                        return (
+                                                                            <Box
+                                                                                component="button"
+                                                                                type="button"
+                                                                                onClick={() => addServiceDomain(group.id)}
+                                                                                sx={{
+                                                                                    display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 0.5,
+                                                                                    height: 32, border: `1px dashed ${palette.borderStrong}`, borderRadius: 0,
+                                                                                    background: 'none', color: palette.subtleText, fontSize: 12.5, cursor: 'pointer',
+                                                                                    '&:hover': { color: palette.accent, borderColor: palette.accent },
+                                                                                }}
+                                                                            >
+                                                                                <SvgIcon sx={{ fontSize: 15, fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round' }} viewBox="0 0 24 24"><path d="M5 12h14" /><path d="M12 5v14" /></SvgIcon>
+                                                                                {t('appStorePage.install.addCustomDomain')}
+                                                                            </Box>
+                                                                        )
+                                                                    }
+                                                                    return rows.map((row, rowIndex) => (
+                                                                        <Box key={`${row.kind}-${row.index}`} sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}>
+                                                                            {row.kind === 'platform' ? (
+                                                                                <Box sx={{
+                                                                                    position: 'relative', flex: 1, minWidth: 0, height: 32,
+                                                                                    border: '1px solid', borderColor: ['invalid', 'duplicate', 'conflict'].includes(domainStatusOf(row.value)) ? palette.danger : palette.border, borderRadius: 0,
+                                                                                    '&:focus-within': { borderColor: palette.accent },
+                                                                                }}>
+                                                                                    <Box sx={{
+                                                                                        position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', px: 1,
+                                                                                        pointerEvents: 'none', fontSize: 13, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', right: 'auto', width: 'calc(100% - 30px)',
+                                                                                        color: row.value ? palette.text : palette.placeholderText,
+                                                                                    }}>
+                                                                                        {row.value ? (
+                                                                                            <>
+                                                                                                {(() => {
+                                                                                                    const suffix = domainSuffix
+                                                                                                    const hasSuffix = Boolean(suffix) && row.value.toLowerCase().endsWith(suffix.toLowerCase())
+                                                                                                    return (
+                                                                                                        <>
+                                                                                                            {hasSuffix ? row.value.slice(0, row.value.length - suffix.length) : row.value}
+                                                                                                            {hasSuffix ? (
+                                                                                                                <Box component="span" sx={{ color: palette.accent, borderBottom: `1px dashed ${palette.accent}` }}>
+                                                                                                                    {suffix}
+                                                                                                                </Box>
+                                                                                                            ) : null}
+                                                                                                        </>
+                                                                                                    )
+                                                                                                })()}
+                                                                                            </>
+                                                                                        ) : t('appStorePage.install.customDomainPlaceholder')}
+                                                                                    </Box>
+                                                                                    <Box
+                                                                                        component="input"
+                                                                                        value={row.value}
+                                                                                        onChange={(event) => updateServiceDomain(group.id, -1, event.target.value)}
+                                                                                        sx={{
+                                                                                            position: 'absolute', inset: 0, width: '100%', height: '100%', px: 1,
+                                                                                            border: 0, outline: 0, background: 'transparent', caretColor: palette.text,
+                                                                                            fontSize: 13, color: 'transparent',
+                                                                                        }}
+                                                                                    />
+                                                                                    {renderDomainStatus(row.value)}
+                                                                                </Box>
+                                                                            ) : (
+                                                                                <Box sx={{
+                                                                                    position: 'relative', flex: 1, minWidth: 0, height: 32,
+                                                                                    border: '1px solid', borderColor: ['invalid', 'duplicate', 'conflict'].includes(domainStatusOf(row.value)) ? palette.danger : palette.border, borderRadius: 0,
+                                                                                    '&:focus-within': { borderColor: palette.accent },
+                                                                                }}>
+                                                                                    <Box sx={{
+                                                                                        position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', px: 1,
+                                                                                        pointerEvents: 'none', fontSize: 13, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', right: 'auto', width: 'calc(100% - 30px)',
+                                                                                        color: row.value ? palette.text : palette.placeholderText,
+                                                                                    }}>
+                                                                                        {row.value ? (
+                                                                                            <>
+                                                                                                {(() => {
+                                                                                                    const suffix = domainSuffix
+                                                                                                    const hasSuffix = Boolean(suffix) && row.value.toLowerCase().endsWith(suffix.toLowerCase())
+                                                                                                    return (
+                                                                                                        <>
+                                                                                                            {hasSuffix ? row.value.slice(0, row.value.length - suffix.length) : row.value}
+                                                                                                            {hasSuffix ? (
+                                                                                                                <Box component="span" sx={{ color: palette.accent, borderBottom: `1px dashed ${palette.accent}` }}>
+                                                                                                                    {suffix}
+                                                                                                                </Box>
+                                                                                                            ) : null}
+                                                                                                        </>
+                                                                                                    )
+                                                                                                })()}
+                                                                                            </>
+                                                                                        ) : t('appStorePage.install.customDomainPlaceholder')}
+                                                                                    </Box>
+                                                                                    <Box
+                                                                                        component="input"
+                                                                                        value={row.value}
+                                                                                        onChange={(event) => updateServiceDomain(group.id, row.index, event.target.value)}
+                                                                                        sx={{
+                                                                                            position: 'absolute', inset: 0, width: '100%', height: '100%', px: 1,
+                                                                                            border: 0, outline: 0, background: 'transparent', caretColor: palette.text,
+                                                                                            fontSize: 13, color: 'transparent',
+                                                                                        }}
+                                                                                    />
+                                                                                    {renderDomainStatus(row.value)}
+                                                                                </Box>
+                                                                            )}
+                                                                            <IconButton
+                                                                                size="small"
+                                                                                onClick={() => removeServiceDomain(group.id, row.kind, row.index)}
+                                                                                sx={{ width: 26, height: 26, color: palette.subtleText, '&:hover': { color: palette.danger, backgroundColor: 'transparent' } }}
+                                                                                aria-label={t('appStorePage.install.removeCustomDomain')}
+                                                                            >
+                                                                                <SvgIcon sx={{ fontSize: 16, fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round' }} viewBox="0 0 24 24"><path d="M5 12h14" /></SvgIcon>
+                                                                            </IconButton>
+                                                                            {rowIndex === rows.length - 1 ? (
+                                                                                <IconButton
+                                                                                    size="small"
+                                                                                    onClick={() => addServiceDomain(group.id)}
+                                                                                    sx={{ width: 26, height: 26, color: palette.subtleText, '&:hover': { color: palette.accent, backgroundColor: 'transparent' } }}
+                                                                                    aria-label={t('appStorePage.install.addCustomDomain')}
+                                                                                >
+                                                                                    <SvgIcon sx={{ fontSize: 15, fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round' }} viewBox="0 0 24 24"><path d="M5 12h14" /><path d="M12 5v14" /></SvgIcon>
+                                                                                </IconButton>
+                                                                            ) : (
+                                                                                <Box sx={{ width: 26, flex: '0 0 auto' }} />
+                                                                            )}
+                                                                        </Box>
+                                                                    ))
+                                                                })()}
+                                                            </Box>
+                                                        </Box>
+                                                    )
+                                                    const renderRows = (editable: typeof groups) => {
+                                                        const byService = new Map<string, typeof groups>()
+                                                        for (const row of editable) {
+                                                            const rows = byService.get(row.service) ?? []
+                                                            rows.push(row)
+                                                            byService.set(row.service, rows)
+                                                        }
+                                                        let offset = 0
+                                                        return [...byService].flatMap(([name, rows]) => {
+                                                            const start = offset + 1
+                                                            offset += rows.length
+                                                            const purpose = rows.find(row => row.purpose?.trim())?.purpose
+                                                            const roles = [...new Set(rows.flatMap(row => row.endpoints?.flatMap(endpoint => endpoint.roles ?? []) ?? []))]
+                                                            return [
+                                                                <Box key={name} sx={{ gridColumn: 1, gridRow: `${start} / span ${rows.length}`, alignSelf: 'stretch', display: 'grid', alignContent: 'center', px: 1.5, py: 1, overflowWrap: 'anywhere', borderTop: start > 1 ? `1px solid ${palette.border}` : 0 }}>
+                                                                    <Typography sx={{ fontSize: 13, color: palette.text }}>{name}</Typography>
+                                                                    {purpose || roles.length ? <Typography sx={{ fontSize: 12, color: palette.subtleText }}>{purpose || roles.join(' · ')}</Typography> : null}
+                                                                </Box>,
+                                                                ...rows.map((row, index) => {
+                                                                    const gridRow = start + index
+                                                                    const borderTop = gridRow > 1 ? `1px solid ${palette.border}` : 0
+                                                                    return <Box key={`${name}:${row.container_port}/${row.protocol}`} sx={{
+                                                                        display: 'contents',
+                                                                        '& > div > :nth-child(1)': { gridColumn: 2, gridRow, borderTop, alignSelf: 'stretch', alignItems: 'center', py: 1.25 },
+                                                                        '& > div > :nth-child(2)': { gridColumn: 3, gridRow, borderTop, alignSelf: 'stretch', alignContent: 'center', pr: 1.5, py: 1.25 },
+                                                                    }}>
+                                                                        {renderGroup(row)}
+                                                                    </Box>
+                                                                }),
+                                                            ]
+                                                        })
+                                                    }
+                                                    const installRowsSx = { display: 'grid', gridTemplateColumns: installAccessGrid, columnGap: 1 }
+                                                    return (
+                                                        <Box sx={{ display: 'grid', gap: 1, minWidth: 0 }}>
+                                                            {(publicGroups.length > 0 || otherGroups.length > 0) ? (
+                                                                <Box role="group" aria-label={t('appStorePage.install.accessTable.service')} sx={{ ...cardSx, overflowX: 'auto' }}>
+                                                                    <Box sx={{ minWidth: 600 }}>
+                                                                        <Box sx={{ ...installRowsSx, py: 0.875, backgroundColor: palette.panelSoft, borderBottom: `1px solid ${palette.border}` }}>
+                                                                            <Typography sx={{ pl: 1.5, fontSize: 12, color: palette.subtleText }}>{t('appStorePage.install.accessTable.service')}</Typography>
+                                                                            <Typography sx={{ fontSize: 12, color: palette.subtleText }}>{t('appStorePage.install.accessTable.port')}</Typography>
+                                                                            <Typography sx={{ fontSize: 12, color: palette.subtleText }}>{t('appStorePage.install.accessTable.domain')}</Typography>
+                                                                        </Box>
+                                                                        {publicGroups.length > 0 ? (
+                                                                            <Box sx={{ ...installRowsSx }}>{renderRows(publicGroups)}</Box>
+                                                                        ) : null}
+                                                                        {showOtherServices && otherGroups.length > 0 ? (
+                                                                            <Box sx={{ ...installRowsSx, borderTop: publicGroups.length > 0 ? `1px solid ${palette.border}` : 0 }}>{renderRows(otherGroups)}</Box>
+                                                                        ) : null}
+                                                                        {otherGroups.length > 0 ? (
+                                                                            <Box sx={{ display: 'flex', justifyContent: 'flex-end', px: 1.5, pt: 0.125, pb: 0.5 }}>
+                                                                                <Button
+                                                                                    aria-expanded={showOtherServices}
+                                                                                    aria-label={t(showOtherServices ? 'appStorePage.install.hideOtherServices' : 'appStorePage.install.showOtherServices')}
+                                                                                    onClick={() => setShowOtherServices((shown) => !shown)}
+                                                                                    sx={{ minWidth: 0, minHeight: 26, px: 0, py: 0, gap: 0.5, borderRadius: 0, color: palette.subtleText, fontSize: 12, fontWeight: 400, textTransform: 'none', '&:hover': { color: palette.accent, backgroundColor: 'transparent' } }}
+                                                                                >
+                                                                                    {t(showOtherServices ? 'appStorePage.install.hideOtherServices' : 'appStorePage.install.showOtherServices')}
+                                                                                    <ChevronDown aria-hidden="true" size={14} style={{ transform: showOtherServices ? 'rotate(180deg)' : undefined }} />
+                                                                                </Button>
+                                                                            </Box>
+                                                                        ) : null}
+                                                                    </Box>
+                                                                </Box>
+                                                            ) : null}
+                                                        </Box>
+                                                    )
+                                                })() : null}
+
+                                                {installStep === 0 ? (<Box>
+                                                    {installDistributions.length > 1 && <Box sx={{ mb: 2 }}>
+                                                        <Typography id="app-store-install-edition-label" sx={{ mb: 0.5, fontSize: 14, fontWeight: 400, color: palette.subtleText }}>{t('appStorePage.install.distributionLabel')}</Typography>
+                                                        <TextField
+                                                            select fullWidth size="small" sx={versionFieldSx}
+                                                            value={selectedDist}
+                                                            slotProps={{ select: { MenuProps: installDialogSelectMenuProps, labelId: 'app-store-install-edition-label' } }}
+                                                            onChange={(event) => {
+                                                                const dist = event.target.value
+                                                                const versions = installDistributions.find((item) => item.dist === dist)?.versions ?? []
+                                                                setSelectedDist(dist)
+                                                                setSelectedVersion(getDefaultAppStoreInstallVersion(versions))
+                                                                setRegistryUsername('')
+                                                                setRegistryPassword('')
+                                                                setInstallError(null)
+                                                                setSelectedInstallProfile(null)
+                                                                setInstallSettings(selectedApp.settings ?? {})
+                                                            }}
+                                                        >
+                                                            {installDistributions.map(({ dist }) => (
+                                                                <MenuItem key={dist} value={dist}>{t(`appStorePage.install.editionNames.${dist}`, { defaultValue: dist })}</MenuItem>
+                                                            ))}
+                                                        </TextField>
+                                                    </Box>}
+                                                    <Typography sx={{ mb: 0.5, fontSize: 14, fontWeight: 400, color: palette.subtleText }}>{t('appStorePage.install.versionLabel')}</Typography>
+                                                    {availableVersions.length > 1 ? (
+                                                        <TextField
+                                                            select
+                                                            fullWidth
+                                                            size="small"
+                                                            value={selectedVersion}
+                                                            onChange={(event) => {
+                                                                setInstallError(null)
+                                                                setSelectedVersion(event.target.value)
+                                                                setRegistryUsername('')
+                                                                setRegistryPassword('')
+                                                            }}
+                                                            sx={versionFieldSx}
+                                                            slotProps={{
+                                                                select: {
+                                                                    MenuProps: installDialogSelectMenuProps,
+                                                                    renderValue: (value) => (
+                                                                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, width: '100%' }}>
+                                                                            <span>{String(value)}</span>
+                                                                            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, ml: 'auto' }}>
+                                                                                {prewarmStatusNode}
+                                                                            </Box>
+                                                                        </Box>
+                                                                    ),
+                                                                },
+                                                            }}
+                                                        >
+                                                            {availableVersions.map((version) => (
+                                                                <MenuItem key={version} value={version}>
+                                                                    {version}
                                                                 </MenuItem>
                                                             ))}
-                                                    </TextField>
-
-                                                    {isExternalDatabaseProfile ? (
+                                                        </TextField>
+                                                    ) : (
+                                                        <TextField
+                                                            fullWidth
+                                                            size="small"
+                                                            value={effectiveVersionLabel}
+                                                            slotProps={{
+                                                                input: {
+                                                                    readOnly: true,
+                                                                    endAdornment: prewarmStatusNode ? (
+                                                                        <InputAdornment position="end" sx={{ gap: 1 }}>
+                                                                            {prewarmStatusNode}
+                                                                        </InputAdornment>
+                                                                    ) : undefined,
+                                                                },
+                                                            }}
+                                                            sx={{
+                                                                ...versionFieldSx,
+                                                                '& .MuiOutlinedInput-root': {
+                                                                    ...installDialogFieldSx['& .MuiOutlinedInput-root'],
+                                                                    backgroundColor: palette.panelSoft,
+                                                                },
+                                                                '& .MuiInputBase-input': {
+                                                                    ...appStoreControlTextSx,
+                                                                    color: palette.text,
+                                                                    WebkitTextFillColor: palette.text,
+                                                                },
+                                                            }}
+                                                        />
+                                                    )}
+                                                    {showLatestVersionWarning ? (
+                                                        <Box component="span" sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mt: 0.75, fontSize: 12, color: palette.warning }}>
+                                                            <SvgIcon viewBox="0 0 24 24" sx={{ fontSize: 15, color: palette.warning }}>
+                                                                <path d="M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z" />
+                                                            </SvgIcon>
+                                                            {t('appStorePage.install.latestVersionWarning')}
+                                                        </Box>
+                                                    ) : null}
+                                                    {serviceInstallErrorMessage ? (
+                                                        <Alert severity="warning" sx={{ mt: 1.25, borderRadius: 0 }}>
+                                                            {serviceInstallErrorMessage}
+                                                        </Alert>
+                                                    ) : null}
+                                                    {requiresImageAuth ? (
                                                         <Box
                                                             component="fieldset"
                                                             sx={{
@@ -4042,166 +5174,547 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
                                                             }}
                                                         >
                                                             <Typography component="legend" sx={{ px: 0.75, fontSize: 14, fontWeight: 500, color: palette.text, backgroundColor: palette.panelSoft }}>
-                                                                {t('appStorePage.install.databaseProfile.connection')}
+                                                                {t('appStorePage.install.registryAuth.title')}
                                                             </Typography>
-                                                            <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: 'repeat(6, minmax(0, 1fr))' }, gap: 1.25 }}>
-                                                                {displayedProfileInstallSettings.map(([key, value]) => (
-                                                                    <Box
-                                                                        key={key}
-                                                                        sx={{
-                                                                            gridColumn: {
-                                                                                xs: 'span 1',
-                                                                                md: key === 'W9_DB_HOST_SET' ? 'span 3' : key === 'W9_DB_PORT_SET' ? 'span 1' : key === 'W9_DB_NAME_SET' ? 'span 2' : 'span 3',
+                                                            <Typography sx={{ mb: 1.25, fontSize: 12.5, lineHeight: 1.55, color: palette.subtleText }}>
+                                                                {t('appStorePage.install.registryAuth.description', { registry: imageAuthRegistry || 'registry' })}
+                                                            </Typography>
+                                                            <Box sx={{
+                                                                display: 'grid',
+                                                                gap: 1.25,
+                                                                gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, minmax(0, 1fr))' },
+                                                            }}>
+                                                                <Box sx={{ minWidth: 0 }}>
+                                                                    <Typography sx={{ mb: 0.5, fontSize: 14, fontWeight: 400, color: palette.subtleText }}>
+                                                                        {t('appStorePage.install.registryAuth.username')}
+                                                                    </Typography>
+                                                                    <TextField
+                                                                        fullWidth
+                                                                        autoComplete="off"
+                                                                        size="small"
+                                                                        placeholder={t('appStorePage.install.registryAuth.usernamePlaceholder')}
+                                                                        value={registryUsername}
+                                                                        error={Boolean(installFieldErrors.registryAuth)}
+                                                                        onChange={(event) => {
+                                                                            setRegistryUsername(event.target.value)
+                                                                            if (installFieldErrors.registryAuth) {
+                                                                                setInstallFieldErrors((currentValue) => ({ ...currentValue, registryAuth: undefined }))
+                                                                            }
+                                                                        }}
+                                                                        sx={externalDatabaseFieldSx}
+                                                                    />
+                                                                </Box>
+                                                                <Box sx={{ minWidth: 0 }}>
+                                                                    <Typography sx={{ mb: 0.5, fontSize: 14, fontWeight: 400, color: palette.subtleText }}>
+                                                                        {t('appStorePage.install.registryAuth.password')}
+                                                                    </Typography>
+                                                                    <TextField
+                                                                        fullWidth
+                                                                        autoComplete="new-password"
+                                                                        size="small"
+                                                                        type={isRegistryPasswordVisible ? 'text' : 'password'}
+                                                                        placeholder={t('appStorePage.install.registryAuth.passwordPlaceholder')}
+                                                                        value={registryPassword}
+                                                                        error={Boolean(installFieldErrors.registryAuth)}
+                                                                        onChange={(event) => {
+                                                                            setRegistryPassword(event.target.value)
+                                                                            if (installFieldErrors.registryAuth) {
+                                                                                setInstallFieldErrors((currentValue) => ({ ...currentValue, registryAuth: undefined }))
+                                                                            }
+                                                                        }}
+                                                                        slotProps={{
+                                                                            input: {
+                                                                                endAdornment: (
+                                                                                    <InputAdornment position="end">
+                                                                                        <IconButton
+                                                                                            aria-label={isRegistryPasswordVisible ? t('appStorePage.install.databaseProfile.hidePassword') : t('appStorePage.install.databaseProfile.showPassword')}
+                                                                                            edge="end"
+                                                                                            onClick={() => setIsRegistryPasswordVisible((currentValue) => !currentValue)}
+                                                                                        >
+                                                                                            <DatabasePasswordVisibilityIcon visible={isRegistryPasswordVisible} />
+                                                                                        </IconButton>
+                                                                                    </InputAdornment>
+                                                                                ),
                                                                             },
                                                                         }}
-                                                                    >
-                                                                        <Typography sx={{ mb: 0.75, fontSize: 14, fontWeight: 400, color: palette.subtleText }}>{getDatabaseSettingLabel(key)}</Typography>
-                                                                        <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1 }}>
-                                                                            <TextField
-                                                                                error={Boolean(installFieldErrors.settings?.[key])}
-                                                                                fullWidth
-                                                                                inputRef={(element) => {
-                                                                                    installSettingInputRefs.current[key] = element
+                                                                        sx={externalDatabaseFieldSx}
+                                                                    />
+                                                                </Box>
+                                                            </Box>
+                                                            {installFieldErrors.registryAuth ? (
+                                                                <Typography role="alert" sx={{ mt: 1, fontSize: 12.5, lineHeight: 1.5, color: palette.danger }}>
+                                                                    {installFieldErrors.registryAuth}
+                                                                </Typography>
+                                                            ) : null}
+                                                        </Box>
+                                                    ) : null}
+                                                </Box>) : null}
+
+                                                {installStep === 0 ? (<>
+                                                    {Object.keys(selectedAppProfiles).length > 0 && databaseOptions.length === 0 ? (
+                                                        <Box sx={{ pt: 0.5 }}>
+                                                            <Typography sx={{ mb: 0.5, fontSize: 14, fontWeight: 400, color: palette.subtleText }}>
+                                                                {t('appStorePage.install.databaseProfile.label')}
+                                                            </Typography>
+                                                            <TextField
+                                                                select
+                                                                fullWidth
+                                                                size="small"
+                                                                value={selectedInstallProfile ?? ''}
+                                                                helperText={isExternalDatabaseProfile && externalDatabaseHelp ? (
+                                                                    <Box component="span" sx={{ display: 'flex', alignItems: 'flex-start', gap: 0.5 }}>
+                                                                        <SvgIcon viewBox="0 0 24 24" sx={{ mt: '1px', flexShrink: 0, fontSize: 15, color: palette.warning }}>
+                                                                            <path d="M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z" />
+                                                                        </SvgIcon>
+                                                                        <Box component="span">{externalDatabaseHelp}</Box>
+                                                                    </Box>
+                                                                ) : undefined}
+                                                                onChange={(event) => {
+                                                                    const profile = event.target.value || null
+                                                                    setInstallError(null)
+                                                                    setInstallFieldErrors({})
+                                                                    setPortCheckStates({})
+                                                                    setTestedDatabaseConnectionSignature(null)
+                                                                    if (profile) {
+                                                                        setProfileInstallSettings((currentValue) => {
+                                                                            const userModifiedSharedSettings = Object.fromEntries(
+                                                                                Object.entries(installSettings).filter(([key, value]) => (
+                                                                                    !externalDatabaseSettingKeys.includes(key)
+                                                                                    && value !== selectedAppSettings[key]
+                                                                                )),
+                                                                            )
+                                                                            return {
+                                                                                ...currentValue,
+                                                                                [profile]: {
+                                                                                    ...(currentValue[profile] ?? selectedAppProfiles[profile]?.settings ?? {}),
+                                                                                    ...userModifiedSharedSettings,
+                                                                                },
+                                                                            }
+                                                                        })
+                                                                    }
+                                                                    setSelectedInstallProfile(profile)
+                                                                }}
+                                                                sx={{
+                                                                    ...installDialogFieldSx,
+                                                                    '& .MuiSelect-select': { ...appStoreControlTextSx, color: palette.text },
+                                                                    '& .MuiFormHelperText-root': {
+                                                                        color: palette.warning,
+                                                                        whiteSpace: 'normal',
+                                                                        overflowWrap: 'anywhere',
+                                                                        lineHeight: 1.5,
+                                                                    },
+                                                                }}
+                                                                slotProps={{ select: { MenuProps: installDialogSelectMenuProps, displayEmpty: true } }}
+                                                            >
+                                                                <MenuItem value="">{t('appStorePage.install.databaseProfile.builtIn')}</MenuItem>
+                                                                {Object.entries(selectedAppProfiles)
+                                                                    .map(([profile, metadata]) => (
+                                                                        <MenuItem key={profile} value={profile}>
+                                                                            {metadata.is_external_database
+                                                                                ? t('appStorePage.install.databaseProfile.custom')
+                                                                                : profile.replace(/-/g, ' ')}
+                                                                        </MenuItem>
+                                                                    ))}
+                                                            </TextField>
+
+                                                            {isExternalDatabaseProfile ? (
+                                                                <Box
+                                                                    component="fieldset"
+                                                                    sx={{
+                                                                        mt: 1.5,
+                                                                        p: { xs: 1.25, md: 1.5 },
+                                                                        border: `1px solid ${palette.border}`,
+                                                                        borderRadius: '4px',
+                                                                        backgroundColor: palette.panelSoft,
+                                                                        minWidth: 0,
+                                                                    }}
+                                                                >
+                                                                    <Typography component="legend" sx={{ px: 0.75, fontSize: 14, fontWeight: 500, color: palette.text, backgroundColor: palette.panelSoft }}>
+                                                                        {t('appStorePage.install.databaseProfile.connection')}
+                                                                    </Typography>
+                                                                    <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: 'repeat(6, minmax(0, 1fr))' }, gap: 1.25 }}>
+                                                                        {displayedProfileInstallSettings.map(([key, value]) => (
+                                                                            <Box
+                                                                                key={key}
+                                                                                sx={{
+                                                                                    gridColumn: {
+                                                                                        xs: 'span 1',
+                                                                                        md: key === 'W9_DB_HOST_SET' ? 'span 3' : key === 'W9_DB_PORT_SET' ? 'span 1' : key === 'W9_DB_NAME_SET' ? 'span 2' : 'span 3',
+                                                                                    },
                                                                                 }}
-                                                                                size="small"
-                                                                                type={key === 'W9_DB_PASSWORD_SET' && !isDatabasePasswordVisible ? 'password' : 'text'}
-                                                                                value={value}
-                                                                                onChange={(event) => {
-                                                                                    const profile = selectedInstallProfile
-                                                                                    if (!profile) {
-                                                                                        return
-                                                                                    }
-                                                                                    setInstallFieldErrors((currentValue) => ({
-                                                                                        ...currentValue,
-                                                                                        settings: currentValue.settings ? { ...currentValue.settings, [key]: undefined } : currentValue.settings,
-                                                                                    }))
-                                                                                    setInstallError(null)
-                                                                                    setTestedDatabaseConnectionSignature(null)
+                                                                            >
+                                                                                <Typography sx={{ mb: 0.5, fontSize: 14, fontWeight: 400, color: palette.subtleText }}>{getDatabaseSettingLabel(key)}</Typography>
+                                                                                <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1 }}>
+                                                                                    <TextField
+                                                                                        error={Boolean(installFieldErrors.settings?.[key])}
+                                                                                        fullWidth
+                                                                                        inputRef={(element) => {
+                                                                                            installSettingInputRefs.current[key] = element
+                                                                                        }}
+                                                                                        size="small"
+                                                                                        type={key === 'W9_DB_PASSWORD_SET' && !isDatabasePasswordVisible ? 'password' : 'text'}
+                                                                                        value={value}
+                                                                                        onChange={(event) => {
+                                                                                            const profile = selectedInstallProfile
+                                                                                            if (!profile) {
+                                                                                                return
+                                                                                            }
+                                                                                            setInstallFieldErrors((currentValue) => ({
+                                                                                                ...currentValue,
+                                                                                                settings: currentValue.settings ? { ...currentValue.settings, [key]: undefined } : currentValue.settings,
+                                                                                            }))
+                                                                                            setInstallError(null)
+                                                                                            setTestedDatabaseConnectionSignature(null)
+                                                                                            setProfileInstallSettings((currentValue) => ({
+                                                                                                ...currentValue,
+                                                                                                [profile]: {
+                                                                                                    ...(currentValue[profile] ?? selectedProfileTemplateSettings),
+                                                                                                    [key]: event.target.value,
+                                                                                                },
+                                                                                            }))
+                                                                                        }}
+                                                                                        slotProps={{
+                                                                                            input: key === 'W9_DB_PASSWORD_SET' ? {
+                                                                                                endAdornment: (
+                                                                                                    <InputAdornment position="end">
+                                                                                                        <IconButton
+                                                                                                            aria-label={isDatabasePasswordVisible ? t('appStorePage.install.databaseProfile.hidePassword') : t('appStorePage.install.databaseProfile.showPassword')}
+                                                                                                            edge="end"
+                                                                                                            onClick={() => setIsDatabasePasswordVisible((currentValue) => !currentValue)}
+                                                                                                        >
+                                                                                                            <DatabasePasswordVisibilityIcon visible={isDatabasePasswordVisible} />
+                                                                                                        </IconButton>
+                                                                                                    </InputAdornment>
+                                                                                                ),
+                                                                                            } : undefined,
+                                                                                            htmlInput: key.toLowerCase().includes('port')
+                                                                                                ? { inputMode: 'numeric', pattern: '[0-9]*' }
+                                                                                                : undefined,
+                                                                                        }}
+                                                                                        sx={{
+                                                                                            ...installDialogFieldSx,
+                                                                                            '& .MuiInputBase-input': {
+                                                                                                ...appStoreControlTextSx,
+                                                                                                color: palette.text,
+                                                                                                WebkitTextFillColor: palette.text,
+                                                                                            },
+                                                                                        }}
+                                                                                    />
+                                                                                    {key === 'W9_DB_PASSWORD_SET' ? (
+                                                                                        <Button
+                                                                                            disabled={isTestingDatabase}
+                                                                                            onClick={async () => {
+                                                                                                const databaseErrors = getExternalDatabaseValidationErrors(effectiveInstallSettings, displayedProfileInstallSettings.map(([key]) => key))
+                                                                                                if (Object.keys(databaseErrors).length > 0) {
+                                                                                                    setInstallFieldErrors({ settings: databaseErrors })
+                                                                                                    setInstallError(Object.values(databaseErrors)[0] ?? null)
+                                                                                                    installSettingInputRefs.current[Object.keys(databaseErrors)[0]]?.focus()
+                                                                                                    return
+                                                                                                }
+                                                                                                setIsTestingDatabase(true)
+                                                                                                setInstallError(null)
+                                                                                                setInstallFeedback(null)
+                                                                                                try {
+                                                                                                    if (!selectedInstallProfile) {
+                                                                                                        return
+                                                                                                    }
+                                                                                                    await testExternalDatabaseConnection(selectedApp, selectedVersion, selectedInstallProfile, effectiveInstallSettings)
+                                                                                                    setTestedDatabaseConnectionSignature(getDatabaseConnectionSignature(selectedInstallProfile, effectiveInstallSettings, displayedProfileInstallSettings.map(([key]) => key)))
+                                                                                                    setInstallFeedback({ severity: 'success', message: t('appStorePage.install.databaseConnection.success') })
+                                                                                                } catch (error) {
+                                                                                                    const message = error instanceof Error ? error.message : t('appStorePage.install.databaseConnection.failed')
+                                                                                                    setInstallToastRevision((currentValue) => currentValue + 1)
+                                                                                                    setInstallError(
+                                                                                                        /Unable to connect to the specified database\.?/i.test(message)
+                                                                                                            ? t('appStorePage.install.databaseConnection.failed')
+                                                                                                            : message,
+                                                                                                    )
+                                                                                                } finally {
+                                                                                                    setIsTestingDatabase(false)
+                                                                                                }
+                                                                                            }}
+                                                                                            variant="outlined"
+                                                                                            size="small"
+                                                                                            sx={{ flexShrink: 0, minWidth: 96, height: 40, borderRadius: '4px', textTransform: 'none' }}
+                                                                                        >
+                                                                                            {isTestingDatabase ? t('appStorePage.install.databaseConnection.testing') : t('appStorePage.install.databaseConnection.test')}
+                                                                                        </Button>
+                                                                                    ) : null}
+                                                                                </Box>
+                                                                            </Box>
+                                                                        ))}
+                                                                    </Box>
+                                                                </Box>
+                                                            ) : null}
+                                                        </Box>
+                                                    ) : null}
+                                                    {databaseOptions.length > 0 ? (
+                                                        <Box sx={{ pt: 0.5, display: 'grid', gap: 1.5 }}>
+                                                            {databaseOptions.map((option) => {
+                                                                const mode = externalDatabaseModeOf(option)
+                                                                const form = externalDatabaseFormOf(option)
+                                                                const isExternal = mode === 'external'
+                                                                const fieldError = (field: keyof ExternalDatabaseFormValue) => (
+                                                                    installFieldErrors.externalDatabases?.[`${option.service}.${field}`]
+                                                                )
+                                                                const updateField = (field: keyof ExternalDatabaseFormValue, value: string) => (
+                                                                    updateExternalDatabaseForm(option.service, { [field]: value })
+                                                                )
+                                                                const isTesting = externalDatabaseTestingService === option.service
+                                                                const isTested = testedExternalDatabaseSignatures[option.service] === externalDatabaseFormSignature(option.service, form)
+                                                                return (
+                                                                    <Box key={option.service}>
+                                                                        <Typography sx={{ mb: 0.5, fontSize: 14, fontWeight: 400, color: palette.subtleText }}>
+                                                                            {t('appStorePage.install.databaseProfile.label')}
+                                                                        </Typography>
+                                                                        <TextField
+                                                                            select
+                                                                            fullWidth
+                                                                            size="small"
+                                                                            value={mode}
+                                                                            onChange={(event) => updateExternalDatabaseMode(option.service, event.target.value as 'internal' | 'external')}
+                                                                            sx={{
+                                                                                ...externalDatabaseFieldSx,
+                                                                                '& .MuiSelect-select': { ...appStoreControlTextSx, color: palette.text },
+                                                                            }}
+                                                                            slotProps={{ select: { MenuProps: installDialogSelectMenuProps } }}
+                                                                        >
+                                                                            {!option.external_only ? (
+                                                                                <MenuItem value="internal">{t('appStorePage.install.databaseProfile.builtIn')}</MenuItem>
+                                                                            ) : null}
+                                                                            <MenuItem value="external">{t('appStorePage.install.databaseProfile.custom')}</MenuItem>
+                                                                        </TextField>
+
+                                                                        {isExternal && option.note ? (
+                                                                            <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 0.5, mt: 0.75, color: palette.warning, fontSize: 12, lineHeight: 1.5 }}>
+                                                                                <SvgIcon viewBox="0 0 24 24" sx={{ mt: '1px', flexShrink: 0, fontSize: 15, color: palette.warning }}>
+                                                                                    <path d="M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z" />
+                                                                                </SvgIcon>
+                                                                                <Box component="span" sx={{ overflowWrap: 'anywhere' }}>{option.note}</Box>
+                                                                            </Box>
+                                                                        ) : null}
+
+                                                                        {isExternal ? (
+                                                                            <Box
+                                                                                component="fieldset"
+                                                                                sx={{
+                                                                                    mt: 1.5,
+                                                                                    p: { xs: 1.25, md: 1.5 },
+                                                                                    border: `1px solid ${palette.border}`,
+                                                                                    borderRadius: '4px',
+                                                                                    backgroundColor: palette.panelSoft,
+                                                                                    minWidth: 0,
+                                                                                }}
+                                                                            >
+                                                                                <Typography component="legend" sx={{ px: 0.75, fontSize: 14, fontWeight: 500, color: palette.text, backgroundColor: palette.panelSoft }}>
+                                                                                    {t('appStorePage.install.databaseProfile.connection')}
+                                                                                </Typography>
+                                                                                <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: 'repeat(6, minmax(0, 1fr))' }, gap: 1.25 }}>
+                                                                                    <Box sx={{ gridColumn: { xs: 'span 1', md: 'span 3' }, minWidth: 0 }}>
+                                                                                        <Typography sx={{ mb: 0.5, fontSize: 14, fontWeight: 400, color: palette.subtleText }}>{externalDatabaseFieldLabel(option, 'host')}</Typography>
+                                                                                        <TextField
+                                                                                            fullWidth
+                                                                                            size="small"
+                                                                                            value={form.host}
+                                                                                            error={Boolean(fieldError('host'))}
+                                                                                            helperText={fieldError('host')}
+                                                                                            onChange={(event) => updateField('host', event.target.value)}
+                                                                                            sx={externalDatabaseFieldSx}
+                                                                                        />
+                                                                                    </Box>
+                                                                                    <Box sx={{ gridColumn: { xs: 'span 1', md: 'span 1' }, minWidth: 0 }}>
+                                                                                        <Typography sx={{ mb: 0.5, fontSize: 14, fontWeight: 400, color: palette.subtleText }}>{externalDatabaseFieldLabel(option, 'port')}</Typography>
+                                                                                        <TextField
+                                                                                            fullWidth
+                                                                                            size="small"
+                                                                                            value={form.port}
+                                                                                            error={Boolean(fieldError('port'))}
+                                                                                            helperText={fieldError('port')}
+                                                                                            onChange={(event) => updateField('port', event.target.value.replace(/\D/g, '').slice(0, 5))}
+                                                                                            slotProps={{ htmlInput: { inputMode: 'numeric', pattern: '[0-9]*' } }}
+                                                                                            sx={externalDatabaseFieldSx}
+                                                                                        />
+                                                                                    </Box>
+                                                                                    <Box sx={{ gridColumn: { xs: 'span 1', md: 'span 2' }, minWidth: 0 }}>
+                                                                                        <Typography sx={{ mb: 0.5, fontSize: 14, fontWeight: 400, color: palette.subtleText }}>{externalDatabaseFieldLabel(option, 'database')}</Typography>
+                                                                                        <TextField
+                                                                                            fullWidth
+                                                                                            size="small"
+                                                                                            value={form.database}
+                                                                                            error={Boolean(fieldError('database'))}
+                                                                                            helperText={fieldError('database')}
+                                                                                            onChange={(event) => updateField('database', event.target.value)}
+                                                                                            sx={externalDatabaseFieldSx}
+                                                                                        />
+                                                                                    </Box>
+                                                                                    <Box sx={{ gridColumn: { xs: 'span 1', md: 'span 3' }, minWidth: 0 }}>
+                                                                                        <Typography sx={{ mb: 0.5, fontSize: 14, fontWeight: 400, color: palette.subtleText }}>{externalDatabaseFieldLabel(option, 'user')}</Typography>
+                                                                                        <TextField
+                                                                                            fullWidth
+                                                                                            size="small"
+                                                                                            value={form.user}
+                                                                                            error={Boolean(fieldError('user'))}
+                                                                                            helperText={fieldError('user')}
+                                                                                            onChange={(event) => updateField('user', event.target.value)}
+                                                                                            sx={externalDatabaseFieldSx}
+                                                                                        />
+                                                                                    </Box>
+                                                                                    <Box sx={{ gridColumn: { xs: 'span 1', md: 'span 2' }, minWidth: 0 }}>
+                                                                                        <Typography sx={{ mb: 0.5, fontSize: 14, fontWeight: 400, color: palette.subtleText }}>{externalDatabaseFieldLabel(option, 'password')}</Typography>
+                                                                                        <TextField
+                                                                                            fullWidth
+                                                                                            size="small"
+                                                                                            type={isDatabasePasswordVisible ? 'text' : 'password'}
+                                                                                            value={form.password}
+                                                                                            error={Boolean(fieldError('password'))}
+                                                                                            helperText={fieldError('password')}
+                                                                                            onChange={(event) => updateField('password', event.target.value)}
+                                                                                            slotProps={{
+                                                                                                input: {
+                                                                                                    endAdornment: (
+                                                                                                        <InputAdornment position="end">
+                                                                                                            <IconButton
+                                                                                                                aria-label={isDatabasePasswordVisible ? t('appStorePage.install.databaseProfile.hidePassword') : t('appStorePage.install.databaseProfile.showPassword')}
+                                                                                                                edge="end"
+                                                                                                                onClick={() => setIsDatabasePasswordVisible((currentValue) => !currentValue)}
+                                                                                                            >
+                                                                                                                <DatabasePasswordVisibilityIcon visible={isDatabasePasswordVisible} />
+                                                                                                            </IconButton>
+                                                                                                        </InputAdornment>
+                                                                                                    ),
+                                                                                                },
+                                                                                            }}
+                                                                                            sx={externalDatabaseFieldSx}
+                                                                                        />
+                                                                                    </Box>
+                                                                                    <Box sx={{ gridColumn: { xs: 'span 1', md: 'span 1' }, display: 'flex', alignItems: 'flex-start', justifyContent: 'flex-end', pt: { xs: 0, md: '25px' } }}>
+                                                                                        <Button
+                                                                                            variant="outlined"
+                                                                                            size="small"
+                                                                                            color={isTested ? 'success' : 'primary'}
+                                                                                            disabled={isTesting}
+                                                                                            onClick={() => void handleTestExternalDatabase(option)}
+                                                                                            sx={{ width: { xs: '100%', md: 96 }, minWidth: 96, height: 40, borderRadius: '4px', textTransform: 'none' }}
+                                                                                        >
+                                                                                            {isTesting
+                                                                                                ? t('appStorePage.install.databaseConnection.testing')
+                                                                                                : isTested
+                                                                                                    ? t('appStorePage.install.databaseConnection.tested')
+                                                                                                    : t('appStorePage.install.databaseConnection.test')}
+                                                                                        </Button>
+                                                                                    </Box>
+                                                                                </Box>
+                                                                            </Box>
+                                                                        ) : null}
+                                                                    </Box>
+                                                                )
+                                                            })}
+                                                        </Box>
+                                                    ) : null}
+                                                    {portRangeExhausted ? (
+                                                        <Alert severity="warning" sx={{ fontSize: 13, gridColumn: '1 / -1' }}>
+                                                            {t('appStorePage.install.portRange.exhaustedPrefix')}
+                                                            <Link
+                                                                component={RouterLink}
+                                                                to="/settings#application-ports"
+                                                                sx={{ color: 'inherit', textDecoration: 'underline', textUnderlineOffset: '2px' }}
+                                                            >
+                                                                {t('appStorePage.install.portRange.exhaustedLink')}
+                                                            </Link>
+                                                            {t('appStorePage.install.portRange.exhaustedSuffix')}
+                                                        </Alert>
+                                                    ) : null}
+
+                                                    {sharedInstallSettings.map(([key, value]) => (
+                                                        <Box key={key}>
+                                                            {(() => {
+                                                                const isPortField = isPortSettingKey(key, { externalDatabase: isExternalDatabaseProfile })
+                                                                // Port fields stay disabled while the platform assigns their ports, so a
+                                                                // manual value can never race the suggestion response.
+                                                                const isPortAllocationPending = isPortField && isPortSuggestionPending
+
+                                                                return (
+                                                                    <>
+                                                                        <Typography sx={{ mb: 0.5, fontSize: 14, fontWeight: 400, color: palette.subtleText }}>{getInstallSettingLabel(key, t)}</Typography>
+                                                                        <TextField
+                                                                            disabled={isPortAllocationPending}
+                                                                            error={Boolean(installFieldErrors.settings?.[key])}
+                                                                            fullWidth
+                                                                            inputRef={(element) => {
+                                                                                installSettingInputRefs.current[key] = element
+                                                                            }}
+                                                                            size="small"
+                                                                            type={key.endsWith('_PASSWORD_SET') ? 'password' : 'text'}
+                                                                            value={value}
+                                                                            onChange={(event) => {
+                                                                                setInstallFieldErrors((currentValue) => ({
+                                                                                    ...currentValue,
+                                                                                    settings: currentValue.settings ? { ...currentValue.settings, [key]: undefined } : currentValue.settings,
+                                                                                }))
+                                                                                setInstallError(null)
+                                                                                clearPortCheckState(key)
+                                                                                if (selectedInstallProfile) {
                                                                                     setProfileInstallSettings((currentValue) => ({
                                                                                         ...currentValue,
-                                                                                        [profile]: {
-                                                                                            ...(currentValue[profile] ?? selectedProfileTemplateSettings),
+                                                                                        [selectedInstallProfile]: {
+                                                                                            ...(currentValue[selectedInstallProfile] ?? selectedProfileTemplateSettings),
                                                                                             [key]: event.target.value,
                                                                                         },
                                                                                     }))
-                                                                                }}
-                                                                                slotProps={{
-                                                                                    input: key === 'W9_DB_PASSWORD_SET' ? {
-                                                                                        endAdornment: (
-                                                                                            <InputAdornment position="end">
-                                                                                                <IconButton
-                                                                                                    aria-label={isDatabasePasswordVisible ? t('appStorePage.install.databaseProfile.hidePassword') : t('appStorePage.install.databaseProfile.showPassword')}
-                                                                                                    edge="end"
-                                                                                                    onClick={() => setIsDatabasePasswordVisible((currentValue) => !currentValue)}
-                                                                                                >
-                                                                                                    <DatabasePasswordVisibilityIcon visible={isDatabasePasswordVisible} />
-                                                                                                </IconButton>
-                                                                                            </InputAdornment>
-                                                                                        ),
-                                                                                    } : undefined,
-                                                                                    htmlInput: key.toLowerCase().includes('port')
-                                                                                        ? { inputMode: 'numeric', pattern: '[0-9]*' }
-                                                                                        : undefined,
-                                                                                }}
-                                                                                sx={{
-                                                                                    ...installDialogFieldSx,
-                                                                                    '& .MuiInputBase-input': {
-                                                                                        ...appStoreControlTextSx,
-                                                                                        color: palette.text,
-                                                                                        WebkitTextFillColor: palette.text,
-                                                                                    },
-                                                                                }}
-                                                                            />
-                                                                            {key === 'W9_DB_PASSWORD_SET' ? (
-                                                                                <Button
-                                                                                    disabled={isTestingDatabase}
-                                                                                    onClick={async () => {
-                                                                                        const databaseErrors = getExternalDatabaseValidationErrors(effectiveInstallSettings, displayedProfileInstallSettings.map(([key]) => key))
-                                                                                        if (Object.keys(databaseErrors).length > 0) {
-                                                                                            setInstallFieldErrors({ settings: databaseErrors })
-                                                                                            setInstallError(Object.values(databaseErrors)[0] ?? null)
-                                                                                            installSettingInputRefs.current[Object.keys(databaseErrors)[0]]?.focus()
-                                                                                            return
-                                                                                        }
-                                                                                        setIsTestingDatabase(true)
-                                                                                        setInstallError(null)
-                                                                                        setInstallFeedback(null)
-                                                                                        try {
-                                                                                            if (!selectedInstallProfile) {
-                                                                                                return
-                                                                                            }
-                                                                                            await testExternalDatabaseConnection(selectedApp, selectedVersion, selectedInstallProfile, effectiveInstallSettings)
-                                                                                            setTestedDatabaseConnectionSignature(getDatabaseConnectionSignature(selectedInstallProfile, effectiveInstallSettings, displayedProfileInstallSettings.map(([key]) => key)))
-                                                                                            setInstallFeedback({ severity: 'success', message: t('appStorePage.install.databaseConnection.success') })
-                                                                                        } catch (error) {
-                                                                                            const message = error instanceof Error ? error.message : t('appStorePage.install.databaseConnection.failed')
-                                                                                            setInstallToastRevision((currentValue) => currentValue + 1)
-                                                                                            setInstallError(
-                                                                                                /Unable to connect to the specified database\.?/i.test(message)
-                                                                                                    ? t('appStorePage.install.databaseConnection.failed')
-                                                                                                    : message,
-                                                                                            )
-                                                                                        } finally {
-                                                                                            setIsTestingDatabase(false)
-                                                                                        }
-                                                                                    }}
-                                                                                    variant="outlined"
-                                                                                    size="small"
-                                                                                    sx={{ flexShrink: 0, minWidth: 96, height: 40, borderRadius: '4px', textTransform: 'none' }}
-                                                                                >
-                                                                                    {isTestingDatabase ? t('appStorePage.install.databaseConnection.testing') : t('appStorePage.install.databaseConnection.test')}
-                                                                                </Button>
-                                                                            ) : null}
-                                                                        </Box>
-                                                                    </Box>
-                                                                ))}
-                                                            </Box>
+                                                                                } else {
+                                                                                    setInstallSettings((currentValue) => ({
+                                                                                        ...currentValue,
+                                                                                        [key]: event.target.value,
+                                                                                    }))
+                                                                                }
+                                                                            }}
+                                                                            placeholder={isPortAllocationPending ? t('appStorePage.install.portAllocating') : undefined}
+                                                                            slotProps={{
+                                                                                input: isPortField ? { endAdornment: renderPortCheckAdornment(key, value) } : undefined,
+                                                                                htmlInput: key.toLowerCase().includes('port')
+                                                                                    ? {
+                                                                                        inputMode: 'numeric',
+                                                                                        pattern: '[0-9]*',
+                                                                                    }
+                                                                                    : undefined,
+                                                                            }}
+                                                                            sx={{
+                                                                                ...installDialogFieldSx,
+                                                                                '& .MuiInputBase-input': {
+                                                                                    ...appStoreControlTextSx,
+                                                                                    color: palette.text,
+                                                                                    WebkitTextFillColor: palette.text,
+                                                                                },
+                                                                            }}
+                                                                        />
+                                                                    </>
+                                                                )
+                                                            })()}
                                                         </Box>
-                                                    ) : null}
-                                                </Box>
-                                            ) : null}
+                                                    ))}
+                                                </>) : null}
 
+                                            </Box>
                                         </Box>
                                     )}
                                 </DialogContent>
                                 {installPreparationPending ? <Box role="status" aria-label={t('appStorePage.installPreparation.loading')} sx={{ position: 'absolute', inset: 0, zIndex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 1.25, backgroundColor: palette.dialogBg }}>{showInstallPreparation ? <><CircularProgress size={24} /><Typography sx={{ fontSize: 14, color: palette.subtleText }}>{t('appStorePage.installPreparation.loading')}</Typography></> : null}</Box> : null}
                             </Box>
-                            <DialogActions sx={{ px: 2.5, py: 2, flexShrink: 0, borderTop: `1px solid ${palette.border}`, backgroundColor: palette.dialogBg }}>
-                                <Button
-                                    color="inherit"
-                                    onClick={handleCloseModal}
-                                    variant="contained"
-                                    sx={{
-                                        minWidth: 68,
-                                        backgroundColor: palette.actionBg,
-                                        color: palette.subtleText,
-                                        borderRadius: 0,
-                                        boxShadow: 'none',
-                                        '&:hover': { backgroundColor: palette.actionHover, boxShadow: 'none', color: palette.text },
-                                    }}
-                                >
-                                    {t('appStorePage.actions.close')}
-                                </Button>
-                                <Button
-                                    onClick={() => void handleToggleFavorite(selectedApp.key, { closeDetail: true })}
-                                    variant="contained"
-                                    color="inherit"
-                                    aria-label={favoriteSet.has((selectedApp.key ?? '').toLowerCase()) ? t('appStorePage.actions.unfavorite') : t('appStorePage.actions.favorite')}
-                                    sx={{
-                                        minWidth: 68,
-                                        backgroundColor: palette.actionBg,
-                                        color: palette.text,
-                                        borderRadius: 0,
-                                        border: `1px solid ${palette.border}`,
-                                        boxShadow: 'none',
-                                        '&:hover': { backgroundColor: palette.actionHover, boxShadow: 'none' },
-                                    }}
-                                >
-                                    {favoriteSet.has((selectedApp.key ?? '').toLowerCase()) ? t('appStorePage.actions.unfavorite') : t('appStorePage.actions.favorite')}
-                                </Button>
+                            <DialogActions sx={{ px: 2.5, py: 1.25, flexShrink: 0, borderTop: `1px solid ${palette.border}`, backgroundColor: palette.dialogBg }}>
+                                {isInstallMode && installStep === 1 ? (
+                                    <Button
+                                        onClick={() => setInstallStep(0)}
+                                        variant="text"
+                                        sx={{ minWidth: 0, px: 0.75, mr: 1, fontSize: 13, color: palette.subtleText }}
+                                    >
+                                        {t('appStorePage.install.steps.previous')}
+                                    </Button>
+                                ) : null}
+                                <Box sx={{ flex: 1 }} />
                                 {!isInstallMode ? (
                                     <Button
                                         onClick={() => {
+                                            setInstallStep(0)
                                             setIsInstallMode(true)
                                         }}
                                         variant="contained"
@@ -4209,31 +5722,58 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
                                     >
                                         {t('appStorePage.actions.install')}
                                     </Button>
+                                ) : installStep === 0 ? (
+                                    <Button
+                                        disabled={!installSelectionValid}
+                                        onClick={() => {
+                                            const normalized = normalizeInstallName(installName)
+                                            if (!isInstallNameValid(normalized)) {
+                                                setInstallFieldErrors((currentValue) => ({
+                                                    ...currentValue,
+                                                    appId: t('appStorePage.install.validation.appIdRequired'),
+                                                }))
+                                                appIdInputRef.current?.focus()
+                                                return
+                                            }
+                                            setInstallFieldErrors((currentValue) => ({ ...currentValue, appId: undefined }))
+                                            if (!registryAuthValid) {
+                                                setInstallFieldErrors((currentValue) => ({
+                                                    ...currentValue,
+                                                    registryAuth: t('appStorePage.install.registryAuth.required'),
+                                                }))
+                                                setInstallError(t('appStorePage.install.registryAuth.required'))
+                                                return
+                                            }
+                                            if (!getV3ExternalDatabaseSelections()) {
+                                                return
+                                            }
+                                            if (isExternalDatabaseProfile) {
+                                                const databaseErrors = getExternalDatabaseValidationErrors(
+                                                    effectiveInstallSettings,
+                                                    displayedProfileInstallSettings.map(([key]) => key),
+                                                )
+                                                if (Object.keys(databaseErrors).length > 0) {
+                                                    setInstallFieldErrors((currentValue) => ({ ...currentValue, settings: databaseErrors }))
+                                                    setInstallError(Object.values(databaseErrors)[0] ?? null)
+                                                    installSettingInputRefs.current[Object.keys(databaseErrors)[0]]?.focus()
+                                                    return
+                                                }
+                                            }
+                                            if (!hasAccessStep) {
+                                                void handleInstallSubmit()
+                                                return
+                                            }
+                                            setIsPreparingDomains(true)
+                                            void prepareServiceDomains(normalized).then(() => setInstallStep(1))
+                                                .finally(() => setIsPreparingDomains(false))
+                                        }}
+                                        variant="contained"
+                                        sx={{ minWidth: 68, borderRadius: 0, boxShadow: 'none' }}
+                                    >
+                                        {hasAccessStep ? t('appStorePage.install.steps.next') : t('appStorePage.actions.install')}
+                                    </Button>
                                 ) : (
                                     <>
-                                        {!installPreparationPending && !imageCheckFailed ? (
-                                            <Button
-                                                disabled={isSubmittingPrewarm || isPrewarmActive || !prewarmStatus}
-                                                onClick={requestImagePrewarm}
-                                                variant="contained"
-                                                color="inherit"
-                                                sx={{
-                                                    minWidth: 68,
-                                                    backgroundColor: palette.actionBg,
-                                                    color: palette.text,
-                                                    borderRadius: 0,
-                                                    border: `1px solid ${palette.border}`,
-                                                    boxShadow: 'none',
-                                                    '&:hover': { backgroundColor: palette.actionHover, boxShadow: 'none' },
-                                                }}
-                                            >
-                                                {isSubmittingPrewarm
-                                                    ? t('appStorePage.install.prewarm.submitting')
-                                                    : isPrewarmActive
-                                                        ? t(`appStorePage.install.prewarm.${PREWARM_LABEL_KEYS[prewarmQueueState!]}`)
-                                                        : t(`appStorePage.install.prewarm.${prewarmQueueState === 'cancelled' || prewarmQueueState === 'failed' ? 'retry' : isPrewarmReady ? 'update' : 'action'}`)}
-                                            </Button>
-                                        ) : null}
                                         <Button
                                             disabled={isSubmittingInstall || installPreparationPending || imageCheckFailed || (selectedApp?.app_origin !== 'local' && areAppStoreAssetsUnavailable)}
                                             onClick={() => {
@@ -4321,7 +5861,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
                                 <SurfaceNoticeAlert
                                     severity={appStoreNotice.severity}
                                     title={t(appStoreNotice.titleKey)}
-                                    detail={appStoreNoticeDetail}
+                                    detail={appStoreNoticeContent}
                                     darkMode={isDarkMode}
                                 />
                             ) : null}
@@ -4411,6 +5951,88 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
                     </DialogActions>
                 </AppStoreScopedOverlay>
             </Box>
+
+            <AppStoreScopedOverlay
+                open={Boolean(domainWarningDomains)}
+                scopeRect={contentViewportRect}
+                onClose={() => setDomainWarningDomains(null)}
+                maxWidth={460}
+                verticalPlacement="top"
+                darkMode={isDarkMode}
+            >
+                <DialogTitle sx={{ px: { xs: 2, md: 2.5 }, py: { xs: 1.5, md: 1.75 }, flexShrink: 0, backgroundColor: palette.dialogBg }}>
+                    <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1.5 }}>
+                        <Typography sx={{ fontSize: 18, fontWeight: 600, lineHeight: 1.2, color: palette.text }}>
+                            {t('appStorePage.install.domainWarningTitle')}
+                        </Typography>
+                        <IconButton
+                            color="inherit"
+                            onClick={() => setDomainWarningDomains(null)}
+                            size="small"
+                            sx={{ width: 34, height: 34, color: palette.subtleText, borderRadius: '999px', backgroundColor: 'transparent', '&:hover': { backgroundColor: 'transparent', color: palette.text, opacity: 0.84 } }}
+                            title={t('appStorePage.actions.close')}
+                            aria-label={t('appStorePage.actions.close')}
+                        >
+                            <CloseIcon />
+                        </IconButton>
+                    </Box>
+                </DialogTitle>
+                <DialogContent
+                    dividers
+                    sx={{
+                        px: { xs: 2, md: 2.5 },
+                        py: 2,
+                        backgroundColor: palette.dialogBg,
+                        '&.MuiDialogContent-dividers': {
+                            borderTopColor: palette.border,
+                            borderBottomColor: palette.border,
+                        },
+                    }}
+                >
+                    <Typography sx={{ fontSize: 14, color: palette.subtleText, lineHeight: 1.7, mb: 1 }}>
+                        {t('appStorePage.install.domainWarningDescription')}
+                    </Typography>
+                    <Box component="ul" sx={{ m: 0, pl: 2.25 }}>
+                        {(domainWarningDomains ?? []).map((item) => (
+                            <Box component="li" key={item.domain} sx={{ fontSize: 13, color: palette.text, lineHeight: 1.9 }}>
+                                {item.domain}
+                                <Box component="span" sx={{ color: palette.subtleText }}>
+                                    {' — '}
+                                    {t(`appStorePage.install.domainCheck.${item.status}`)}
+                                </Box>
+                            </Box>
+                        ))}
+                    </Box>
+                </DialogContent>
+                <DialogActions sx={{ px: 2.5, py: 1.5, borderTop: `1px solid ${palette.border}`, backgroundColor: palette.dialogBg }}>
+                    <Button
+                        color="inherit"
+                        onClick={() => setDomainWarningDomains(null)}
+                        variant="contained"
+                        sx={{
+                            minWidth: 68,
+                            backgroundColor: palette.actionBg,
+                            color: palette.subtleText,
+                            borderRadius: 0,
+                            boxShadow: 'none',
+                            '&:hover': { backgroundColor: palette.actionHover, boxShadow: 'none', color: palette.text },
+                        }}
+                    >
+                        {t('appStorePage.install.domainWarningCancel')}
+                    </Button>
+                    <Button
+                        variant="contained"
+                        onClick={() => {
+                            domainWarningAcceptedRef.current = true
+                            setDomainWarningDomains(null)
+                            void handleInstallSubmit()
+                        }}
+                        sx={{ minWidth: 92, borderRadius: 0, textTransform: 'none', boxShadow: 'none' }}
+                    >
+                        {t('appStorePage.install.domainWarningContinue')}
+                    </Button>
+                </DialogActions>
+            </AppStoreScopedOverlay>
 
             <PrewarmResumeDialog
                 open={prewarmResumeOpen}

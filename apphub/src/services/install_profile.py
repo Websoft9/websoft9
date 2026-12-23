@@ -5,9 +5,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-from ruamel.yaml import YAML
-
 from src.core.exception import CustomException
+from src.services.compose_format import format_compose_document, load_compose_document
 from src.services.external_database import (
     EXTERNAL_DATABASE_CONNECTION_SETTING_KEYS,
     EXTERNAL_DATABASE_PROFILE,
@@ -15,12 +14,6 @@ from src.services.external_database import (
     external_database_allowed,
     external_database_declaration,
 )
-
-_COMPOSE_YAML = YAML()
-_COMPOSE_YAML.preserve_quotes = True
-_COMPOSE_YAML.width = 4096
-_COMPOSE_YAML.indent(mapping=2, sequence=4, offset=2)
-
 
 _PROFILE_NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 _PROFILE_COMPOSE_PATTERN = re.compile(r"^docker-compose\.([a-z0-9][a-z0-9-]*)\.yml$")
@@ -108,6 +101,9 @@ def _read_env_values(env_path: Path) -> dict[str, str]:
 
 
 def get_external_database_type(app_directory: str | Path) -> str:
+    declaration = external_database_declaration(app_directory)
+    if declaration and declaration.get("drivers") == ["mysql"]:
+        return "mysql"
     database_type = _read_env_values(Path(app_directory) / ".env").get("W9_DB_EXPOSE", "")
     database_type = database_type.split(",", 1)[0].strip().strip("\"'").lower()
     if database_type not in {"mysql", "postgresql"}:
@@ -176,7 +172,7 @@ def _remove_external_services(compose_path: Path, excluded_services: set[str]) -
     if not excluded_services:
         return
 
-    compose = _COMPOSE_YAML.load(compose_path.read_text(encoding="utf-8")) or {}
+    compose = load_compose_document(compose_path.read_text(encoding="utf-8")) or {}
     services = compose.get("services") or {}
     declared_volumes = set((compose.get("volumes") or {}).keys())
     removed_volumes: set[str] = set()
@@ -208,7 +204,7 @@ def _remove_external_services(compose_path: Path, excluded_services: set[str]) -
         if not volumes:
             compose.pop("volumes")
 
-    _COMPOSE_YAML.dump(compose, compose_path)
+    compose_path.write_text(format_compose_document(compose), encoding="utf-8")
 
 
 def validate_profile_settings(app_directory: str | Path, profile: str | None, settings: dict | None) -> None:
@@ -254,7 +250,7 @@ def validate_external_database_connection(
 
     if database_type == "postgresql":
         return _validate_postgresql_connection(host, normalized_port, database_name or "postgres", username, password)
-    if database_type != "mysql":
+    if database_type not in {"mysql", "mariadb"}:
         raise CustomException(400, "Invalid Request", "The application does not support this external database type.")
     if not isinstance(database_name, str) or not database_name.strip():
         raise CustomException(400, "Invalid Request", "External database connection information is required.")

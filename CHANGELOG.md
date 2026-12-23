@@ -5,6 +5,20 @@ All notable changes to Websoft9 are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.4.7] - 2026-12-23
+
+### Added
+- App Store supports service selection, external databases, and private registries for compatible apps.
+- The file editor supports more languages and JSON formatting.
+
+### Changed
+- My Apps loads faster and simplifies port, domain, and Root URL management.
+- After upgrading, IP-based consoles support both HTTP and HTTPS when a valid certificate is available.
+
+### Fixed
+- Strengthened management API authentication and API key protection.
+- Improved app installation, redeployment, status refresh, and timeout handling.
+
 ## [2.4.6] - 2026-12-01
 
 ### Changed

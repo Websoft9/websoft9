@@ -1,10 +1,11 @@
-import { yaml as yamlLanguage } from '@codemirror/lang-yaml'
 import { Alert, Box, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Tooltip, Typography } from '@mui/material'
+import { EditorView } from '@codemirror/view'
 import CodeMirror from '@uiw/react-codemirror'
 import { ArrowLeft, CornerLeftUp, ExternalLink, FileCode2, FileText, Folder, RefreshCw, RotateCcw, Save } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { codeMirrorLanguageExtensions, detectCodeEditorLanguage, formatCodeEditorContent } from '../../shared/code-editor-language'
 import { getSurfacePalette } from '../../shared/design-system/surface-theme'
 
 /** Minimum gap between two background refreshes triggered by window focus. */
@@ -102,7 +103,7 @@ export function MyAppComposeWorkspace({
 
     const isEditing = editingPath !== ''
     const isDirty = isEditing && draftContent !== originalContent
-    const isYamlFile = /\.ya?ml$/i.test(editingPath)
+    const isJsonFile = detectCodeEditorLanguage(editingPath) === 'json'
 
     const lastBackgroundRefreshRef = useRef(0)
     const draftContentRef = useRef(draftContent)
@@ -110,8 +111,8 @@ export function MyAppComposeWorkspace({
     const [pendingDiscard, setPendingDiscard] = useState<{ run: () => void } | null>(null)
 
     const editorExtensions = useMemo(() => {
-        return isYamlFile ? [yamlLanguage()] : []
-    }, [isYamlFile])
+        return [EditorView.lineWrapping, ...codeMirrorLanguageExtensions(editingPath)]
+    }, [editingPath])
 
     const dirSegments = useMemo(() => {
         return currentDir.split('/').filter(Boolean)
@@ -177,8 +178,9 @@ export function MyAppComposeWorkspace({
                 throw new Error(await parseError(response, t('myAppsDetailPage.tabs.compose.workspace.loadFileFailed')))
             }
             const data = (await response.json()) as RepositoryFileContentResponse
+            const displayContent = formatCodeEditorContent(data.path, data.content)
             if (silent) {
-                if (data.path === editingPath && data.sha === fileSha && data.content === originalContent) {
+                if (data.path === editingPath && data.sha === fileSha && displayContent === originalContent) {
                     // Nothing changed upstream: keep the editor mounted so the cursor,
                     // scroll position and folds survive the refresh.
                     return
@@ -190,8 +192,8 @@ export function MyAppComposeWorkspace({
             }
             setEditingPath(data.path)
             setFileSha(data.sha)
-            setOriginalContent(data.content)
-            setDraftContent(data.content)
+            setOriginalContent(displayContent)
+            setDraftContent(displayContent)
         } catch (err) {
             if (!silent) {
                 setFileError(
@@ -725,6 +727,20 @@ export function MyAppComposeWorkspace({
                             </Box>
 
                             <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75 }}>
+                                {isJsonFile ? (
+                                    <Button
+                                        size="small"
+                                        variant="text"
+                                        disabled={savingMode !== null || fileLoading}
+                                        onClick={() => {
+                                            const formatted = formatCodeEditorContent(editingPath, draftContent)
+                                            if (formatted !== draftContent) setDraftContent(formatted)
+                                        }}
+                                        sx={{ textTransform: 'none', borderRadius: 0, fontSize: 12, color: palette.subtleText }}
+                                    >
+                                        {t('myAppsDetailPage.tabs.compose.workspace.formatJson')}
+                                    </Button>
+                                ) : null}
                                 {isDirty ? (
                                     <Button
                                         size="small"

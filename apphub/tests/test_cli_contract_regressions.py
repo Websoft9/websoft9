@@ -224,7 +224,7 @@ def test_db_list_is_readonly_and_propagates_upstream_failure(monkeypatch):
     result = CliRunner().invoke(cli, ["app", "database", "list", "--json"])
     assert result.exit_code == 1
     assert json.loads(result.stdout)["code"] == "DEPENDENCY_UNAVAILABLE"
-    source.assert_called_once_with(None, "en", reconcile_stale=False, readonly_install_state=True)
+    source.assert_called_once_with(None, "en", reconcile_stale=False, readonly_install_state=True, include_volumes=False)
 
 
 def test_container_stats_uses_selected_portainer_endpoint(monkeypatch):

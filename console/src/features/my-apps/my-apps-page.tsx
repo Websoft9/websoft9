@@ -26,10 +26,9 @@ import { SurfaceDialog, SurfaceFeedbackToast } from '../../shared/design-system/
 import { getSurfacePalette } from '../../shared/design-system/surface-theme'
 import { useContentScopeRect, getContentScopeContainer, type ContentScopeRect } from '../../shared/hooks/useContentScopeRect'
 import { useConnectionUnavailable } from '../../shared/connection/connection-provider'
-import { isPlatformUnavailableError } from '../../shared/lib/api-error'
+import { isPlatformUnavailableError, isRequestAbortError, resolveApiErrorMessage } from '../../shared/lib/api-error'
 import { clearMyAppsDetailOverlayIntent, markMyAppsDetailOverlayIntent } from './my-app-detail-overlay-intent'
 import { useMyApps, type MyApp } from './use-my-apps'
-import { fetchMyAppDetail } from './use-my-app-detail'
 import { LegacyMyAppLogo } from './my-app-media'
 import { buildInstallLogRows, formatInstallSourceReason, getInstallError, getInstallExportText, getInstallSourceGroups, getInstallSourceSummary, getInstallSteps } from './install-log-model'
 import './my-apps-page.css'
@@ -108,8 +107,8 @@ function IconTrash() {
 // =====================
 async function parseJsonError(response: Response, fallback: string) {
     try {
-        const body = (await response.json()) as { details?: string; message?: string }
-        return body.details || body.message || fallback
+        const body = (await response.json()) as { code?: string; details?: string; message?: string }
+        return resolveApiErrorMessage(body, fallback)
     } catch {
         return fallback
     }
@@ -596,9 +595,8 @@ export function MyAppsPage() {
     const [actionBusy, setActionBusy] = useState(false)
     const [feedback, setFeedback] = useState<ActionFeedback | null>(null)
     const [manualRefreshing, setManualRefreshing] = useState(false)
-    const prefetchedActiveAppSignatureRef = useRef<string | null>(null)
 
-    const { data, error, isLoading, refetch } = useMyApps()
+    const { data, error, isLoading, refetch, refreshNow } = useMyApps()
     const apps = data ?? []
     const locale = i18n.resolvedLanguage ?? i18n.language ?? 'en'
     const apiLocale = locale.toLowerCase().startsWith('zh') ? 'zh' : 'en'
@@ -638,52 +636,11 @@ export function MyAppsPage() {
         }
         setManualRefreshing(true)
         try {
-            await refetch()
+            await refreshNow()
         } finally {
             setManualRefreshing(false)
         }
     }
-
-    useEffect(() => {
-        if (apps.length === 0) return
-
-        const activeApps = apps.filter((app) => app.status === 1)
-        if (activeApps.length === 0) return
-
-        const prefetchTargets = activeApps.slice(0, 6)
-        const prefetchSignature = `${apiLocale}:${prefetchTargets.map((app) => app.app_id).join('|')}`
-        if (prefetchedActiveAppSignatureRef.current === prefetchSignature) {
-            return
-        }
-        prefetchedActiveAppSignatureRef.current = prefetchSignature
-
-        const schedule = typeof window !== 'undefined' && 'requestIdleCallback' in window
-            ? window.requestIdleCallback.bind(window)
-            : (callback: IdleRequestCallback) => window.setTimeout(() => callback({
-                didTimeout: false,
-                timeRemaining: () => 0,
-            } as IdleDeadline), 250)
-
-        const cancel = (handle: number) => {
-            if (typeof window !== 'undefined' && 'cancelIdleCallback' in window) {
-                window.cancelIdleCallback(handle)
-                return
-            }
-            clearTimeout(handle)
-        }
-
-        const handle = schedule(() => {
-            prefetchTargets.forEach((app) => {
-                void queryClient.prefetchQuery({
-                    queryKey: ['my-app-detail', app.app_id, apiLocale],
-                    queryFn: async () => fetchMyAppDetail(app.app_id, apiLocale),
-                    staleTime: 10_000,
-                })
-            })
-        })
-
-        return () => cancel(handle)
-    }, [apiLocale, apps, queryClient])
 
     // Auto-trigger detail/log dialog after setup wizard completes
     const setupAutoTriggeredRef = useRef(false)
@@ -773,7 +730,12 @@ export function MyAppsPage() {
             setFeedback({ severity: 'success', message: t('myAppsPage.dialog.actionSuccess') })
             await refetch()
         } catch (err) {
-            setFeedback({ severity: 'warning', message: err instanceof Error ? err.message : t('myAppsPage.dialog.actionFailed') })
+            setFeedback({
+                severity: 'warning',
+                message: isRequestAbortError(err)
+                    ? t('myAppsPage.dialog.actionTimeout')
+                    : err instanceof Error ? err.message : t('myAppsPage.dialog.actionFailed'),
+            })
         } finally {
             setActionBusy(false)
         }
@@ -808,7 +770,12 @@ export function MyAppsPage() {
             setFeedback({ severity: 'success', message: t('myAppsPage.dialog.actionSuccess') })
             await refetch()
         } catch (err) {
-            setFeedback({ severity: 'warning', message: err instanceof Error ? err.message : t('myAppsPage.dialog.actionFailed') })
+            setFeedback({
+                severity: 'warning',
+                message: isRequestAbortError(err)
+                    ? t('myAppsPage.dialog.actionTimeout')
+                    : err instanceof Error ? err.message : t('myAppsPage.dialog.actionFailed'),
+            })
         } finally {
             setActionBusy(false)
         }

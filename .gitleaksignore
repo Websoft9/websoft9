@@ -1,0 +1,2 @@
+# Historical test fixture with a placeholder JWT signature.
+97c38397b2f6f257842bc71a06c5e66b93a6d584:apphub/tests/test_service_package.py:jwt:550

@@ -8,7 +8,6 @@ a separate management surface because their update, edit, and redeploy flows dif
 """
 
 import contextlib
-import json
 import os
 import shutil
 import tempfile
@@ -32,23 +31,10 @@ from src.utils.env_file import format_env_assignment, parse_env_values
 from src.utils.file_manager import FileHelper
 
 _COMPOSE_DIST = "compose"
-_COMPOSE_METADATA_PATH = ".websoft9/compose-metadata.json"
 
 
 def _get_endpoint_id(portainer: PortainerManager, endpoint_id: int | None) -> int:
     return endpoint_id if endpoint_id is not None else portainer.get_local_endpoint_id()
-
-
-def _read_compose_metadata(gitea: GiteaManager, app_id: str) -> dict:
-    """Read internal compose metadata from the app's Gitea repository."""
-    try:
-        raw_content = gitea.get_file_raw_from_repo(app_id, _COMPOSE_METADATA_PATH)
-        if not raw_content:
-            return {}
-        payload = json.loads(raw_content)
-        return payload if isinstance(payload, dict) else {}
-    except Exception:
-        return {}
 
 
 def _is_compose_app(portainer: PortainerManager, app_id: str, endpoint_id: int) -> bool:

@@ -21,6 +21,8 @@ from src.services.app_status import (
     remove_installation_logs,
     start_app_installation,
 )
+from src.services.apps_stream_cache import apps_stream_cache
+from src.services.compose_format import format_compose_text
 from src.services.gitea_manager import GiteaManager
 from src.services.integration_credentials import IntegrationCredentialProvider
 from src.services.portainer_manager import PortainerManager
@@ -28,8 +30,6 @@ from src.services.proxy_manager import ProxyManager
 from src.utils.env_file import format_env_assignment
 from src.utils.file_manager import FileHelper
 from src.utils.password_generator import PasswordGenerator
-
-COMPOSE_METADATA_PATH = ".websoft9/compose-metadata.json"
 
 _W9_NETWORK = os.getenv("W9_NETWORK", "websoft9")
 
@@ -238,7 +238,7 @@ def install_compose_application(
 
         FileHelper.write_file(
             os.path.join(workspace_path, "docker-compose.yml"),
-            yaml.dump(compose_document, default_flow_style=False, allow_unicode=True, sort_keys=False),
+            format_compose_text(yaml.dump(compose_document, default_flow_style=False, allow_unicode=True, sort_keys=False)),
         )
 
         env_content = "".join(format_env_assignment(entry.key, entry.value) for entry in payload.env)
@@ -313,5 +313,6 @@ def install_compose_application(
         logger.error(f"Compose installation failed for {app_id}: {exc}")
         raise CustomException() from exc
     finally:
+        apps_stream_cache.invalidate(app_id)
         if workspace_path and os.path.isdir(os.path.dirname(workspace_path)):
             shutil.rmtree(os.path.dirname(workspace_path), ignore_errors=True)

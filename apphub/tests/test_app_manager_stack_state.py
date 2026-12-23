@@ -100,9 +100,53 @@ def test_get_apps_marks_active_stack_without_containers_as_error(monkeypatch):
     assert apps[0].error == 'No containers were created for this stack.'
 
 
-def test_get_app_by_id_marks_active_stack_without_containers_as_error(monkeypatch):
+def test_get_apps_recognizes_package_metadata_without_access_snapshot(monkeypatch):
     _patch_dependencies(monkeypatch)
     _clear_install_state()
+    (stack,) = FakePortainerManager().get_stacks(21)
+    stack['GitConfig'] = {'URL': 'https://git.example.test/app'}
+    monkeypatch.setattr(FakePortainerManager, 'get_stacks', lambda *_: [stack])
+    monkeypatch.setattr(
+        AppManger,
+        '_derive_app_identity',
+        lambda *args, **kwargs: {
+            'app_name': 'sample',
+            'dist': 'community',
+            'version': '1.0',
+        },
+    )
+
+    (app,) = AppManger().get_apps(endpointId=21)
+
+    assert (app.app_name, app.app_dist, app.app_version) == ('sample', 'community', '1.0')
+    assert not app.is_compose_app
+    assert not app.has_service_access
+
+
+@pytest.mark.parametrize(
+    "template,has_access",
+    [
+        ({}, None),
+        ({"services": {"worker": {"scope": "none"}}}, False),
+        (
+            {
+                "services": {
+                    "cache": {
+                        "scope": "public",
+                        "ports": [
+                            {"port": 6379, "public": False, "endpoints": [{"scheme": "redis"}]},
+                        ],
+                    }
+                }
+            },
+            True,
+        ),
+    ],
+)
+def test_get_app_by_id_preserves_declared_access_without_containers(monkeypatch, template, has_access):
+    _patch_dependencies(monkeypatch)
+    _clear_install_state()
+    monkeypatch.setattr(AppManger, '_read_installed_template', staticmethod(lambda *_: template))
 
     app = AppManger().get_app_by_id('php_t87jd', endpointId=21)
 
@@ -110,6 +154,7 @@ def test_get_app_by_id_marks_active_stack_without_containers_as_error(monkeypatc
     assert app.status == 4
     assert app.error == 'No containers were created for this stack.'
     assert app.containers == []
+    assert app.has_access is has_access
 
 
 def test_get_apps_preserves_original_install_error(monkeypatch):
@@ -131,6 +176,28 @@ def test_get_apps_preserves_original_install_error(monkeypatch):
         apps[0].error
         == 'Failed to deploy a stack: compose up operation failed: network websoft9 declared as external, but could not be found'
     )
+
+
+def test_get_apps_keeps_installing_snapshot_when_task_finishes_mid_request(monkeypatch, tmp_path):
+    configure_install_state_store(str(tmp_path))
+    _patch_dependencies(monkeypatch)
+    _clear_install_state()
+
+    tracking_id = start_app_installation('php_t87jd', 'wordpress')
+    original_get_stacks = FakePortainerManager.get_stacks
+
+    def stacks_after_removal(self, endpoint_id: int):
+        appInstalling.pop(tracking_id, None)
+        return original_get_stacks(self, endpoint_id)
+
+    monkeypatch.setattr(FakePortainerManager, 'get_stacks', stacks_after_removal)
+
+    apps = AppManger().get_apps(endpointId=21)
+
+    assert len(apps) == 1
+    assert apps[0].app_id == 'php_t87jd'
+    assert apps[0].status == 3
+    assert apps[0].tracking_id == tracking_id
 
 
 def test_get_apps_turns_stale_install_into_visible_error(monkeypatch, tmp_path):
@@ -223,7 +290,6 @@ def test_detail_query_cannot_delete_failure_record(monkeypatch, tmp_path):
         'error': 'Proxy configuration failed',
     }
     manager = AppManger()
-    monkeypatch.setattr(manager, '_read_compose_metadata_safe', lambda app_id: {})
     detail = manager.get_app_by_id('php_t87jd', endpointId=21)
     assert detail.error == 'Proxy configuration failed'
     assert 'failed-install' in appInstallingError

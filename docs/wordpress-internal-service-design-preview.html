@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="zh-CN">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>WordPress 安装 · 内部服务访问设计稿</title>
+    <style>
+        :root {
+            color-scheme: light;
+            --ink: #20302e;
+            --muted: #596966;
+            --line: #dce5e1;
+            --accent: #136c58;
+        }
+
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            margin: 0;
+            background: #edf2ef;
+            color: var(--ink);
+            font: 14px/1.5 'Noto Sans SC', 'Microsoft YaHei', sans-serif;
+        }
+
+        main {
+            width: min(840px, calc(100% - 32px));
+            margin: 40px auto;
+        }
+
+        .caption {
+            margin: 0 0 10px;
+            color: var(--muted);
+            font-size: 13px;
+        }
+
+        .dialog {
+            background: white;
+            border: 1px solid var(--line);
+            border-radius: 8px;
+            box-shadow: 0 12px 32px #223a3010;
+        }
+
+        header,
+        .content {
+            padding: 20px 24px;
+        }
+
+        header {
+            border-bottom: 1px solid var(--line);
+        }
+
+        h1,
+        h2 {
+            margin: 0;
+            font-size: 18px;
+        }
+
+        h2 {
+            margin-bottom: 10px;
+            font-size: 14px;
+        }
+
+        .steps {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 18px;
+            margin: 12px 0 0;
+            color: var(--muted);
+            font-size: 13px;
+        }
+
+        .steps strong {
+            color: var(--accent);
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            table-layout: fixed;
+        }
+
+        th,
+        td {
+            padding: 11px 10px;
+            text-align: left;
+            vertical-align: top;
+            overflow-wrap: anywhere;
+        }
+
+        th {
+            background: #f3f6f4;
+            font-weight: 600;
+        }
+
+        th:nth-child(1) {
+            width: 24%;
+        }
+
+        th:nth-child(2) {
+            width: 34%;
+        }
+
+        td {
+            border-bottom: 1px solid var(--line);
+        }
+
+        small {
+            display: block;
+            color: var(--muted);
+        }
+
+        code {
+            font-size: 13px;
+        }
+
+        .port {
+            display: inline-flex;
+            flex-wrap: wrap;
+            gap: 4px 12px;
+            align-items: baseline;
+        }
+
+        .port small {
+            font-size: 13px;
+        }
+
+        details {
+            margin-top: 24px;
+            border-block: 1px solid var(--line);
+        }
+
+        summary {
+            display: flex;
+            align-items: center;
+            gap: 9px;
+            min-height: 48px;
+            font-weight: 600;
+            cursor: pointer;
+            list-style: none;
+        }
+
+        summary::-webkit-details-marker {
+            display: none;
+        }
+
+        summary::before {
+            content: '';
+            width: 7px;
+            height: 7px;
+            margin: 0 3px;
+            border: solid var(--muted);
+            border-width: 0 2px 2px 0;
+            transform: rotate(-45deg);
+        }
+
+        details[open] summary::before {
+            transform: translateY(-2px) rotate(45deg);
+        }
+
+        .settings {
+            margin: 0 0 16px 21px;
+            padding: 12px 14px;
+            border-left: 2px solid var(--line);
+        }
+
+        .service,
+        .mapping {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 8px 14px;
+        }
+
+        .mapping {
+            margin-top: 10px;
+        }
+
+        .mapping input[type='checkbox'] {
+            margin: 0;
+            width: 16px;
+            height: 16px;
+            accent-color: var(--accent);
+        }
+
+        .host-port {
+            display: none;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 8px;
+        }
+
+        .mapping:has(:checked) .host-port {
+            display: inline-flex;
+        }
+
+        input[type='number'] {
+            width: 110px;
+            padding: 5px 8px;
+            border: 1px solid #aebeba;
+            border-radius: 4px;
+            font: inherit;
+        }
+
+        :focus-visible {
+            outline: 2px solid var(--accent);
+            outline-offset: 3px;
+        }
+
+        @media (max-width: 520px) {
+            main {
+                width: calc(100% - 20px);
+                margin-top: 18px;
+            }
+
+            header,
+            .content {
+                padding: 14px;
+            }
+
+            th,
+            td {
+                padding: 8px 6px;
+            }
+
+            table {
+                font-size: 12px;
+            }
+        }
+    </style>
+</head>
+
+<body>
+    <main>
+        <p class="caption">交互设计稿</p>
+        <article class="dialog" aria-labelledby="install-title">
+            <header>
+                <h1 id="install-title">安装 WordPress</h1>
+                <p class="steps"><strong>1. 访问配置</strong><span>2. 应用配置</span></p>
+            </header>
+            <div class="content">
+                <h2>公共服务</h2>
+                <table aria-label="公共服务">
+                    <thead>
+                        <tr>
+                            <th scope="col">服务</th>
+                            <th scope="col">开放公网端口访问</th>
+                            <th scope="col">域名</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td><strong>WordPress</strong><small>web · admin</small></td>
+                            <td><span class="port"><code>80/TCP</code><small>未开放</small></span></td>
+                            <td>wordpress.example.com</td>
+                        </tr>
+                    </tbody>
+                </table>
+                <details>
+                    <summary>内部服务访问</summary>
+                    <div class="settings">
+                        <div class="service"><strong>MySQL</strong><code>3306/TCP</code></div>
+                        <div class="mapping">
+                            <input type="checkbox" id="publish-port">
+                            <label for="publish-port">映射到宿主机</label>
+                            <label class="host-port">宿主机端口 <input type="number" min="1" max="65535"
+                                    placeholder="例如 13306"></label>
+                        </div>
+                    </div>
+                </details>
+            </div>
+        </article>
+    </main>
+</body>
+
+</html>

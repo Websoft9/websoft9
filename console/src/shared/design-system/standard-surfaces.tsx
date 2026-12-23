@@ -154,6 +154,7 @@ export function SurfaceDialog({ children, paperSx, scope = 'viewport', scopeRect
                             color: palette.text,
                             border: `1px solid ${palette.borderStrong}`,
                             overflow: 'hidden',
+                            '& .MuiAlert-root': { borderRadius: 0 },
                         },
                         ...(Array.isArray(paperSx) ? paperSx : paperSx ? [paperSx] : []),
                     ],
@@ -229,7 +230,7 @@ export function SurfaceNoticeAlert({ severity, title, detail, action, darkMode =
             : {}
 
     return (
-        <Alert action={action} severity={severity} variant="outlined" sx={{ borderRadius: '2px', alignItems: 'flex-start', backgroundColor: palette.panelBg, color: palette.text, borderColor: palette.borderStrong, ...errorSurface }}>
+        <Alert action={action} severity={severity} variant="outlined" sx={{ borderRadius: 0, alignItems: 'flex-start', backgroundColor: palette.panelBg, color: palette.text, borderColor: palette.borderStrong, ...errorSurface }}>
             <Typography sx={{ fontWeight: 600, color: palette.text }}>{title}</Typography>
             <Typography variant="body2" sx={{ color: palette.subtleText }}>{detail}</Typography>
         </Alert>
@@ -252,19 +253,13 @@ export function SurfaceFeedbackToast({ open, severity, message, onClose, scope =
         }
     }, [message, severity])
 
-    // When the snackbar closes and the exit animation finishes, clear preserved state
-    const handleExited = () => {
-        setVisibleMessage('')
-    }
-
     return (
         <Snackbar
             autoHideDuration={autoHideDuration}
             disableWindowBlurListener
             onClose={onClose}
-            open={open}
+            open={open && Boolean(message.trim())}
             resumeHideDuration={2500}
-            slotProps={{ transition: { onExited: handleExited } }}
             anchorOrigin={{ vertical: 'top', horizontal: 'center' }}
             sx={
                 scope === 'content' && scopeRect
@@ -302,7 +297,7 @@ export function SurfaceFeedbackToast({ open, severity, message, onClose, scope =
                     width: 'auto',
                     minWidth: 0,
                     maxWidth: 'min(1200px, calc(100vw - 48px))',
-                    borderRadius: '2px',
+                    borderRadius: 0,
                     boxShadow: darkMode ? `0 10px 24px ${palette.overlay}` : '0 10px 24px rgba(15, 23, 42, 0.18)',
                     overflow: 'visible',
                     '& .MuiAlert-message': {

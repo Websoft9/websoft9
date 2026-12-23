@@ -1,10 +1,8 @@
 import {
-    Alert,
     Button,
     Checkbox,
     CircularProgress,
     IconButton,
-    Snackbar,
     Stack,
     SvgIcon,
     TextField,
@@ -13,7 +11,7 @@ import {
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ChangeEvent, type MouseEvent as ReactMouseEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { SurfaceDialog } from '../../shared/design-system/standard-surfaces'
+import { SurfaceDialog, SurfaceFeedbackToast } from '../../shared/design-system/standard-surfaces'
 import { getSurfacePalette } from '../../shared/design-system/surface-theme'
 import '../terminal/terminal-page.css'
 
@@ -1646,31 +1644,15 @@ export function VolumeFileManagerDialog({
                 </SurfaceDialog>
             </SurfaceDialog>
 
-            <Snackbar
+            <SurfaceFeedbackToast
                 open={feedback !== null}
-                onClose={() => setFeedback(null)}
-                autoHideDuration={4000}
-                anchorOrigin={{ vertical: 'top', horizontal: 'center' }}
-                sx={
-                    scopeRect
-                        ? {
-                            position: 'fixed',
-                            top: Math.max(scopeRect.top + 20, 20),
-                            left: `${scopeRect.left}px !important`,
-                            width: `${scopeRect.width}px !important`,
-                            display: 'flex',
-                            justifyContent: 'center',
-                            transform: 'none !important',
-                            right: 'auto !important',
-                            zIndex: 1712,
-                        }
-                        : { zIndex: 1712 }
-                }
-            >
-                <Alert onClose={() => setFeedback(null)} severity="error" variant="filled" sx={{ width: 'fit-content', maxWidth: 'min(760px, calc(100vw - 32px))' }}>
-                    {feedback?.message ?? ''}
-                </Alert>
-            </Snackbar>
+                onClose={(_, reason) => { if (reason !== 'clickaway') setFeedback(null) }}
+                message={feedback?.message ?? ''}
+                severity="error"
+                scope={scopeRect ? 'content' : 'viewport'}
+                scopeRect={scopeRect}
+                zIndex={1712}
+            />
         </>
     )
 }

@@ -63,12 +63,16 @@ jobs:
           fetch-depth: 0
 
       - name: Run Gitleaks
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$BASE_SHA" HEAD
           docker run --rm \
             -v "$GITHUB_WORKSPACE:/repo" \
             -w /repo \
             zricethezav/gitleaks:v8.30.1 \
-            detect --source=/repo --redact
+            git --redact=100 --log-opts="${BASE_SHA}..HEAD" /repo
 
   # ── Change detection (skip irrelevant jobs) ──
   changes:
@@ -727,9 +731,17 @@ jobs:
             "channel": "dev",
             "catalogArchive": "catalog-dev.zip",
             "libraryPackage": "../library/library-dev.zip",
+            "appsIndex": "../library/apps-index.json",
+            "libraryDeltaFiles": {
+              "library": "../library/library-delta-bootstrap-to-2026.06.05.180000.json",
+              "apps": "../library/apps-delta-bootstrap-to-2026.06.05.180000.json"
+            },
             "checksum": {
               "catalogArchive": "catalog-dev.zip.sha256",
-              "libraryPackage": "../library/library-dev.zip.sha256"
+              "libraryPackage": "../library/library-dev.zip.sha256",
+              "appsIndex": "../library/apps-index.json.sha256",
+              "libraryDelta": "../library/library-delta-bootstrap-to-2026.06.05.180000.json.sha256",
+              "appsDelta": "../library/apps-delta-bootstrap-to-2026.06.05.180000.json.sha256"
             },
             "compatibility": {
               "legacyPluginPaths": true,
@@ -745,8 +757,16 @@ jobs:
             "datasetVersion": "2026.06.05.180000",
             "channel": "dev",
             "libraryPackage": "library-dev.zip",
+            "appsIndex": "apps-index.json",
+            "deltaFiles": {
+              "library": "library-delta-bootstrap-to-2026.06.05.180000.json",
+              "apps": "apps-delta-bootstrap-to-2026.06.05.180000.json"
+            },
             "checksum": {
-              "libraryPackage": "library-dev.zip.sha256"
+              "libraryPackage": "library-dev.zip.sha256",
+              "appsIndex": "apps-index.json.sha256",
+              "libraryDelta": "library-delta-bootstrap-to-2026.06.05.180000.json.sha256",
+              "appsDelta": "apps-delta-bootstrap-to-2026.06.05.180000.json.sha256"
             },
             "compatibility": {
               "legacyPluginPaths": true,
@@ -756,6 +776,8 @@ jobs:
           }
           EOF
           bash scripts/switch_appstore_dataset_manifest.sh --catalog-dir "$base/catalog" --library-dir "$base/library" --dataset-version 2026.06.05.180000
+          cmp "$base/catalog/manifest-2026.06.05.180000.json" "$base/catalog/manifest.json"
+          cmp "$base/library/manifest-2026.06.05.180000.json" "$base/library/manifest.json"
 
       - name: Smoke test dataset version listing helper
         run: |

@@ -5,7 +5,7 @@ import shutil
 import time
 from typing import Optional
 
-from src.core.exception import CustomException
+from src.core.exception import CustomException, remote_service_error
 from src.core.logger import logger
 from src.external.portainer_api import PortainerAPI
 from src.services.git_url_resolver import normalize_runtime_git_url
@@ -121,7 +121,7 @@ class PortainerManager:
             logger.error(f"Check endpoint:{endpoint_id} exists error: {response.status_code}:{response.text}")
             raise CustomException()
 
-    def check_stack_exists(self, stack_name: str, endpoint_id: int):
+    def check_stack_exists(self, stack_name: str, endpoint_id: int | None):
         """
         Check stack exists
 
@@ -371,7 +371,7 @@ class PortainerManager:
         response = self.portainer.remove_stack(stack_id, endpoint_id)
         if response.status_code != 204:
             logger.error(f"Remove stack:{stack_id} error: {response.status_code}:{response.text}")
-            raise CustomException()
+            raise remote_service_error(response.text)
 
     def remove_vloumes(self, stack_name: str, endpoint_id: int):
         """
@@ -403,7 +403,7 @@ class PortainerManager:
         response = self.portainer.remove_stack(stack_id, endpoint_id)
         if response.status_code != 204:
             logger.error(f"Remove stack:{stack_id} error: {response.status_code}:{response.text}")
-            raise CustomException()
+            raise remote_service_error(response.text)
 
         # remove volumes
         try:
@@ -487,7 +487,7 @@ class PortainerManager:
                 # 带上 Portainer 的原因,否则调用方只能看到 "Internal Server Error"
                 message = _extract_portainer_error_message(response.text)
                 logger.error(f"Remove volume:{volume_name} error: {response.status_code}:{message}")
-                raise CustomException(status_code=400, message="Invalid Request", details=message)
+                raise remote_service_error(response.text, status_code=400, message="Invalid Request")
 
     def up_stack(self, stack_id: int, endpoint_id: int):
         """
@@ -502,7 +502,7 @@ class PortainerManager:
             raise CustomException(400, "Invalid Request", "The app is already running")
         elif response.status_code != 200:
             logger.error(f"Up stack:{stack_id} error: {response.status_code}:{response.text}")
-            raise CustomException()
+            raise remote_service_error(response.text)
 
     def down_stack(self, stack_id: int, endpoint_id: int):
         """
@@ -517,7 +517,7 @@ class PortainerManager:
             raise CustomException(400, "Invalid Request", "The app is already uninstalled")
         elif response.status_code != 200:
             logger.error(f"Down stack:{stack_id} error: {response.status_code}:{response.text}")
-            raise CustomException()
+            raise remote_service_error(response.text)
 
     def stop_stack(self, stack_name: str, endpoint_id: int):
         """
@@ -538,12 +538,12 @@ class PortainerManager:
                 elif stop_response.status_code != 204:
                     message = _extract_portainer_error_message(stop_response.text)
                     logger.error(f"Stop container:{container_id} error: {stop_response.status_code}:{message}")
-                    raise CustomException(status_code=400, message="Invalid Request", details=message)
+                    raise remote_service_error(stop_response.text, status_code=400, message="Invalid Request")
         else:
             logger.error(
                 f"Get containers by stack name:{stack_name} error: {containers_response.status_code}:{containers_response.text}"
             )
-            raise CustomException()
+            raise remote_service_error(containers_response.text)
 
     def start_stack(self, stack_name: str, endpoint_id: int):
         """
@@ -564,12 +564,12 @@ class PortainerManager:
                 elif start_response.status_code != 204:
                     message = _extract_portainer_error_message(start_response.text)
                     logger.error(f"Start container:{container_id} error: {start_response.status_code}:{message}")
-                    raise CustomException(status_code=400, message="Invalid Request", details=message)
+                    raise remote_service_error(start_response.text, status_code=400, message="Invalid Request")
         else:
             logger.error(
                 f"Get containers by stack name:{stack_name} error: {containers_response.status_code}:{containers_response.text}"
             )
-            raise CustomException()
+            raise remote_service_error(containers_response.text)
 
     def restart_stack(self, stack_name: str, endpoint_id: int):
         """
@@ -591,12 +591,12 @@ class PortainerManager:
                 if restart_response.status_code != 204:
                     message = _extract_portainer_error_message(restart_response.text)
                     logger.error(f"Restart container:{container_id} error: {restart_response.status_code}:{message}")
-                    raise CustomException(status_code=400, message="Invalid Request", details=message)
+                    raise remote_service_error(restart_response.text, status_code=400, message="Invalid Request")
         else:
             logger.error(
                 f"Get containers by stack name:{stack_name} error: {containers_response.status_code}:{containers_response.text}"
             )
-            raise CustomException()
+            raise remote_service_error(containers_response.text)
 
     def get_containers(self, endpoint_id: int):
         """

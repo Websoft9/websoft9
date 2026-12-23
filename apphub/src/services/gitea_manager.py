@@ -11,7 +11,7 @@ from urllib.parse import urlparse, urlunparse
 from dotenv.parser import parse_stream
 from git import Repo
 
-from src.core.exception import CustomException
+from src.core.exception import CustomException, remote_service_error
 from src.core.logger import logger
 from src.external.gitea_api import GiteaAPI
 from src.services.integration_credentials import IntegrationCredentialProvider
@@ -648,7 +648,7 @@ class GiteaManager:
         response = self.gitea.remove_repo(repo_name)
         if response.status_code != 204:
             logger.error(f"Remove repo:{repo_name} error:{response.status_code}:{response.text}")
-            raise CustomException()
+            raise remote_service_error(response.text)
 
     def get_file_raw_from_repo(self, repo_name: str, file_path: str):
         """

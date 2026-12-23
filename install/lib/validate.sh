@@ -170,9 +170,17 @@ validate_integration_session() {
     return 0
   fi
 
-  local i
-  for i in $(seq 1 10); do
-    if _container_local_post_probe "http://127.0.0.1:9000/api/integrations/${integration_key}/session"; then
+  local _
+  for _ in $(seq 1 10); do
+    if ! container_running "$MODERN_CONTAINER_NAME"; then
+      return 1
+    fi
+    if docker exec "$MODERN_CONTAINER_NAME" python3 -c '
+import sys
+sys.path.insert(0, "/websoft9/apphub")
+from src.services.integration_session_bridge import IntegrationSessionBridge
+IntegrationSessionBridge().bootstrap(sys.argv[1])
+' "$integration_key" >/dev/null 2>&1; then
       log_info "${integration_key} integration session bootstrap passed"
       return 0
     fi

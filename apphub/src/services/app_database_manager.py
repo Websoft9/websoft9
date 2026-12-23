@@ -16,6 +16,7 @@ import os
 import re
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 import yaml
 
@@ -29,25 +30,59 @@ from src.schemas.appDatabase import (
 )
 from src.services.external_database import read_datasource
 from src.services.gitea_manager import GiteaManager
+from src.services.installed_app_state import InstalledAppSnapshot, load_installed_app_snapshot
 from src.services.portainer_manager import PortainerManager
-
-USAGE_VALUES = ("application", "initialization", "administration")
-USAGE_SET = set(USAGE_VALUES)
 
 _EXPANSION = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(?:(:-|-)([^}]*))?\}|([A-Za-z_][A-Za-z0-9_]*))")
 
 _BUNDLED_TYPES = Path(__file__).with_name("database-types.json")
 _TYPES_ENV = "WEBSOFT9_DATABASE_TYPES_PATH"
 
-_TOOLS: dict[str, list[dict[str, str]]] = {
-    "mysql": [{"label": "phpMyAdmin", "app_key": "phpmyadmin"}, {"label": "CloudBeaver", "app_key": "cloudbeaver"}],
-    "mariadb": [{"label": "phpMyAdmin", "app_key": "phpmyadmin"}, {"label": "CloudBeaver", "app_key": "cloudbeaver"}],
-    "postgresql": [{"label": "pgAdmin", "app_key": "pgadmin"}, {"label": "CloudBeaver", "app_key": "cloudbeaver"}],
-    "mongodb": [{"label": "MongoCompass", "app_key": "mongocompass"}],
-    "oracle": [{"label": "CloudBeaver", "app_key": "cloudbeaver"}],
-    "sqlserver": [{"label": "CloudBeaver", "app_key": "cloudbeaver"}],
-    "redis": [{"label": "RedisInsight", "app_key": "redisinsight"}],
-}
+_TOOL_LABEL_CACHE: dict[str, tuple[tuple[int, int], dict[str, str]]] = {}
+
+
+def _humanize_tool_key(app_key: str) -> str:
+    parts = [part for part in re.split(r"[-_]+", app_key) if part]
+    return " ".join(part[:1].upper() + part[1:] for part in parts) or app_key
+
+
+def _tool_labels() -> dict[str, str]:
+    """Read display names for tool app keys from the App Store product catalog."""
+    try:
+        media_path = ConfigManager("system.ini").get_value("app_media", "path")
+    except Exception:
+        return {}
+    if not isinstance(media_path, str) or not media_path:
+        return {}
+    for filename in ("product_zh.json", "product_en.json"):
+        path = Path(media_path) / filename
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        signature = (stat.st_mtime_ns, stat.st_size)
+        cached = _TOOL_LABEL_CACHE.get(str(path))
+        labels: dict[str, str]
+        if cached and cached[0] == signature:
+            labels = cached[1]
+        else:
+            try:
+                payload = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            labels = {}
+            if isinstance(payload, list):
+                for item in payload:
+                    if not isinstance(item, dict):
+                        continue
+                    key = item.get("key")
+                    label = item.get("trademark") or item.get("name") or item.get("title")
+                    if isinstance(key, str) and key.strip() and isinstance(label, str) and label.strip():
+                        labels[key.strip().lower()] = label.strip()
+            _TOOL_LABEL_CACHE[str(path)] = (signature, labels)
+        if labels:
+            return labels
+    return {}
 
 
 def parse_env_text(text: str | None) -> dict[str, str]:
@@ -215,28 +250,56 @@ class ContainerProbe:
 class AppDatabaseManager:
     """Read ``database[]`` from the app repository and resolve it for display."""
 
-    def get_databases(self, app_id: str, endpoint_id: int | None = None) -> AppDatabasesResponse:
-        variables = self._read_variables(app_id)
+    def get_databases(
+        self, app_id: str, endpoint_id: int | None = None, *, snapshot: InstalledAppSnapshot | None = None
+    ) -> AppDatabasesResponse:
+        snapshot = (
+            snapshot
+            if snapshot is not None
+            else load_installed_app_snapshot(app_id, prefetch=False, repository_factory=GiteaManager)
+        )
+        variables = self._read_variables(app_id, snapshot)
         declaration, mode = self._extract_declaration(variables)
         if mode != "v2":
             return AppDatabasesResponse(app_id=app_id, declaration=mode, components=[])
 
-        project_env = self._project_env(app_id)
-        external_active = (project_env.get("W9_DATABASE_MODE") or "").strip().lower() == "external"
+        project_env = self._project_env(app_id, snapshot)
+        legacy_external = (project_env.get("W9_DATABASE_MODE") or "").strip().lower() == "external"
         dictionary = self._type_dictionary()
-        compose_services = self._compose_services(app_id)
+        tool_labels = _tool_labels()
+        compose_services = self._compose_services(app_id, snapshot)
+        if variables and variables.get("name") == "wordpress" and "services" in variables:
+            legacy_external = "wordpress" in compose_services and "mysql" not in compose_services
         probe = ContainerProbe(app_id, endpoint_id)
 
         components: list[AppDatabaseComponent] = []
+        any_external = False
         for item in declaration:
+            component_id = str(item.get("id") or "").strip()
+            providers = [provider for provider in item.get("providers") or [] if isinstance(provider, dict)]
+            external_provider = next((provider for provider in providers if provider.get("type") == "external"), None)
+            internal = next((provider for provider in providers if provider.get("type") == "internal"), None)
+            internal_service = str(internal.get("service") or component_id).strip() if internal else ""
+            component_external = bool(
+                external_provider is not None
+                and (
+                    (internal_service and internal_service not in compose_services)
+                    or (internal is None and self._external_bindings_present(item, project_env))
+                    or legacy_external
+                )
+            )
+            any_external = any_external or component_external
             component = self._resolve_component(
                 app_id=app_id,
                 raw=item,
                 dictionary=dictionary,
                 compose_services=compose_services,
                 project_env=project_env,
-                external_active=external_active,
+                external_active=component_external,
+                external_driver=self._external_driver(item, project_env) if component_external else None,
                 probe=probe,
+                snapshot=snapshot,
+                tool_labels=tool_labels,
             )
             if component is not None:
                 components.append(component)
@@ -244,13 +307,65 @@ class AppDatabaseManager:
         return AppDatabasesResponse(
             app_id=app_id,
             declaration="v2",
-            external_active=external_active,
+            external_active=any_external or legacy_external,
             components=components,
         )
 
     # ── declaration ──────────────────────────────────────────────────────
 
-    def _read_variables(self, app_id: str) -> dict[str, Any] | None:
+    @staticmethod
+    def _external_bindings_present(component: dict[str, Any], project_env: dict[str, str]) -> bool:
+        for binding in component.get("bindings") or []:
+            if not isinstance(binding, dict):
+                continue
+            name = binding.get("name")
+            if isinstance(name, str) and name and str(project_env.get(name) or "").strip():
+                return True
+        datasource = component.get("datasource")
+        if isinstance(datasource, dict):
+            variables = datasource.get("variables")
+            sources = variables if isinstance(variables, dict) else datasource
+            for key, raw in sources.items():
+                if (
+                    isinstance(raw, str)
+                    and str(project_env.get(raw) or "").strip()
+                    and key in {"host", "port", "database", "name", "user", "password", "url", "name_key"}
+                ):
+                    return True
+        return False
+
+    @staticmethod
+    def _external_driver(component: dict[str, Any], project_env: dict[str, str]) -> str | None:
+        providers = [item for item in component.get("providers") or [] if isinstance(item, dict)]
+        external = next((item for item in providers if item.get("type") == "external"), None)
+        drivers = [
+            str(item).strip() for item in (external or {}).get("drivers") or [] if isinstance(item, str) and item.strip()
+        ]
+        for binding in component.get("bindings") or []:
+            if not isinstance(binding, dict):
+                continue
+            name, expression = binding.get("name"), binding.get("value")
+            if not isinstance(name, str) or not isinstance(expression, str) or "{url}" not in expression:
+                continue
+            value = str(project_env.get(name) or "").strip()
+            scheme = urlsplit(value).scheme.lower() if "://" in value else ""
+            if scheme in {"postgres", "postgresql"}:
+                return "postgresql"
+            if scheme == "mysql":
+                return "mysql"
+            if scheme == "mariadb":
+                return "mariadb"
+        if len(drivers) == 1:
+            return drivers[0]
+        if drivers:
+            return "external"
+        internal = next((item for item in providers if item.get("type") == "internal"), None)
+        driver = internal.get("driver") if isinstance(internal, dict) else None
+        return driver if isinstance(driver, str) else None
+
+    def _read_variables(self, app_id: str, snapshot: InstalledAppSnapshot | None = None) -> dict[str, Any] | None:
+        if snapshot is not None:
+            return snapshot.template or None
         try:
             raw = GiteaManager().get_file_raw_from_repo(app_id, "variables.json")
         except Exception as exc:  # pragma: no cover - transport failures only
@@ -267,6 +382,94 @@ class AppDatabaseManager:
 
     @staticmethod
     def _extract_declaration(variables: dict[str, Any] | None) -> tuple[list[dict[str, Any]], str]:
+        if variables and variables.get("name") == "mysql" and isinstance(variables.get("services"), dict):
+            service = variables["services"].get("mysql")
+            if isinstance(service, dict) and any(
+                endpoint.get("scheme") == "mysql" and "db" in endpoint.get("roles", [])
+                for port in service.get("ports", [])
+                if isinstance(port, dict) and port.get("port") == 3306
+                for endpoint in port.get("endpoints", [])
+                if isinstance(endpoint, dict)
+            ):
+                return [
+                    {
+                        "id": "mysql",
+                        "type": "mysql",
+                        "names": [],
+                        "users": [{"user": "root", "password": "${MYSQL_ROOT_PASSWORD}"}],
+                        "providers": [{"type": "internal", "service": "mysql", "driver": "mysql"}],
+                    }
+                ], "v2"
+        if variables and variables.get("name") == "wordpress" and "services" in variables:
+            from src.services.external_database import external_database_declaration_from_variables
+
+            external = external_database_declaration_from_variables(variables)
+            if external:
+                return [
+                    {
+                        "id": "mysql",
+                        "type": "mysql",
+                        "datasource": external["datasource"],
+                        "providers": [{"type": "internal", "service": "mysql"}, {"type": "external", "drivers": ["mysql"]}],
+                    }
+                ], "v2"
+        services = variables.get("services") if isinstance(variables, dict) else None
+        if isinstance(services, dict):
+            # Services packages declare their bundled datastores per service. Any service with an
+            # internal provider is a database the Data view must show, whatever the application is.
+            declared_components: list[dict[str, Any]] = []
+            for name, service in services.items():
+                if not isinstance(name, str) or not isinstance(service, dict):
+                    continue
+                providers = service.get("providers")
+                provider_items = providers if isinstance(providers, list) else []
+                internal = next(
+                    (
+                        provider
+                        for provider in provider_items
+                        if isinstance(provider, dict)
+                        and provider.get("type") == "internal"
+                        and isinstance(provider.get("driver"), str)
+                    ),
+                    None,
+                )
+                external = next(
+                    (
+                        provider
+                        for provider in provider_items
+                        if isinstance(provider, dict) and provider.get("type") == "external"
+                    ),
+                    None,
+                )
+                if internal is None and external is None:
+                    continue
+                driver = (internal or {}).get("driver") if isinstance(internal, dict) else None
+                if not isinstance(driver, str) or not driver:
+                    drivers = (external or {}).get("drivers") if isinstance(external, dict) else None
+                    driver = str(drivers[0]).strip() if isinstance(drivers, list) and drivers else "unknown"
+                component: dict[str, Any] = {"id": name, "type": driver, "providers": []}
+                if internal is not None:
+                    component["providers"].append({"type": "internal", "service": name, "driver": driver})
+                if external is not None:
+                    external_drivers = external.get("drivers")
+                    component["providers"].append(
+                        {
+                            "type": "external",
+                            "drivers": [item for item in external_drivers if isinstance(item, str)]
+                            if isinstance(external_drivers, list)
+                            else [],
+                        }
+                    )
+                databases = service.get("databases")
+                if isinstance(databases, list) and databases:
+                    component["name"] = [item for item in databases if isinstance(item, (str, dict))]
+                if isinstance(service.get("users"), list):
+                    component["users"] = [item for item in service["users"] if isinstance(item, dict)]
+                if isinstance(service.get("bindings"), list):
+                    component["bindings"] = [item for item in service["bindings"] if isinstance(item, dict)]
+                declared_components.append(component)
+            if declared_components:
+                return declared_components, "v2"
         if not variables or "database" not in variables:
             return [], "missing"
         raw = variables.get("database")
@@ -279,20 +482,28 @@ class AppDatabaseManager:
 
     # ── instance configuration ───────────────────────────────────────────
 
-    def _project_env(self, app_id: str) -> dict[str, str]:
+    def _project_env(self, app_id: str, snapshot: InstalledAppSnapshot | None = None) -> dict[str, str]:
+        if snapshot is not None:
+            return snapshot.env
         try:
             return parse_env_text(GiteaManager().get_file_raw_from_repo(app_id, ".env"))
         except Exception as exc:  # pragma: no cover - transport failures only
             logger.warning(f"Failed to read .env for {app_id}: {exc}")
             return {}
 
-    def _repo_file(self, app_id: str, path: str) -> str:
+    def _repo_file(self, app_id: str, path: str, snapshot: InstalledAppSnapshot | None = None) -> str:
+        if snapshot is not None:
+            return snapshot.raw(path)
         try:
             return GiteaManager().get_file_raw_from_repo(app_id, path) or ""
         except Exception:
             return ""
 
-    def _compose_services(self, app_id: str) -> dict[str, Any]:
+    def _compose_services(self, app_id: str, snapshot: InstalledAppSnapshot | None = None) -> dict[str, Any]:
+        if snapshot is not None:
+            document = snapshot.compose
+            services = document.get("services") if isinstance(document, dict) else None
+            return services if isinstance(services, dict) else {}
         for name in ("docker-compose.yml", "docker-compose.yaml"):
             try:
                 raw = GiteaManager().get_file_raw_from_repo(app_id, name)
@@ -315,6 +526,7 @@ class AppDatabaseManager:
         services: dict[str, Any],
         service: str | None,
         project_env: dict[str, str] | None = None,
+        snapshot: InstalledAppSnapshot | None = None,
     ) -> dict[str, str]:
         """Merge the service's ``env_file`` entries and its ``environment``."""
         if not service:
@@ -331,7 +543,7 @@ class AppDatabaseManager:
             path = entry.get("path") if isinstance(entry, dict) else entry
             if not isinstance(path, str) or not path or path.startswith("/") or ".." in Path(path).parts:
                 continue
-            env.update(parse_env_text(self._repo_file(app_id, path)))
+            env.update(parse_env_text(self._repo_file(app_id, path, snapshot)))
 
         declared_environment: dict[str, str] = {}
         environment = definition.get("environment")
@@ -393,7 +605,10 @@ class AppDatabaseManager:
         compose_services: dict[str, Any],
         project_env: dict[str, str],
         external_active: bool,
+        external_driver: str | None,
         probe: ContainerProbe,
+        snapshot: InstalledAppSnapshot | None = None,
+        tool_labels: dict[str, str] | None = None,
     ) -> AppDatabaseComponent | None:
         component_id = str(raw.get("id") or "").strip()
         providers = [item for item in raw.get("providers") or [] if isinstance(item, dict)]
@@ -414,7 +629,13 @@ class AppDatabaseManager:
 
         if has_external and external_active:
             return _resolve_external_component(
-                raw=raw, component_id=component_id, driver=driver, service=service, project_env=project_env
+                raw=raw,
+                component_id=component_id,
+                driver=external_driver or driver,
+                service=service,
+                project_env=project_env,
+                dictionary=dictionary,
+                tool_labels=tool_labels,
             )
         if internal is None:
             # External-only component that the instance has not configured yet.
@@ -429,7 +650,7 @@ class AppDatabaseManager:
         type_definition: dict[str, Any] = declared_type if isinstance(declared_type, dict) else {}
         resolver = EnvironmentResolver(
             project_env=project_env,
-            compose_env=self._compose_env(app_id, compose_services, service or None, project_env),
+            compose_env=self._compose_env(app_id, compose_services, service or None, project_env, snapshot),
             container_env=probe.env_for(service or None),
         )
 
@@ -462,12 +683,97 @@ class AppDatabaseManager:
             accounts=accounts,
             auth=auth,
             unknown_fields=unknown_fields,
-            tools=_tools_for(driver),
+            tools=_tools_for(driver, dictionary, tool_labels),
         )
 
 
-def _tools_for(driver: str) -> list[AppDatabaseTool]:
-    return [AppDatabaseTool(label=item["label"], app_key=item["app_key"]) for item in _TOOLS.get(driver, [])]
+def _tools_for(
+    driver: str,
+    dictionary: dict[str, Any] | None = None,
+    labels: dict[str, str] | None = None,
+) -> list[AppDatabaseTool]:
+    entry = (dictionary or {}).get(driver.lower()) if isinstance(dictionary, dict) else None
+    if entry is None and isinstance(dictionary, dict):
+        entry = dictionary.get(driver)
+    raw = entry.get("tools") if isinstance(entry, dict) else None
+    if not isinstance(raw, list):
+        return []
+    tools: list[AppDatabaseTool] = []
+    seen: set[str] = set()
+    for item in raw:
+        label = ""
+        if isinstance(item, dict):
+            app_key = item.get("app_key") or item.get("key") or ""
+            raw_label = item.get("label")
+            label = raw_label.strip() if isinstance(raw_label, str) else ""
+        elif isinstance(item, str):
+            app_key = item
+        else:
+            continue
+        app_key = app_key.strip() if isinstance(app_key, str) else ""
+        if not app_key or app_key.lower() in seen:
+            continue
+        seen.add(app_key.lower())
+        display = label or (labels or {}).get(app_key.lower()) or _humanize_tool_key(app_key)
+        tools.append(AppDatabaseTool(label=display, app_key=app_key))
+    return tools
+
+
+_V3_BINDING_TOKEN = re.compile(r"(?<!\$)\{([^{}]+)\}")
+
+
+def _read_v3_bindings(bindings: list[Any], project_env: dict[str, str]) -> dict[str, str]:
+    values: dict[str, str] = {}
+    for binding in bindings:
+        if not isinstance(binding, dict):
+            continue
+        name = binding.get("name")
+        template = binding.get("value")
+        if not isinstance(name, str) or not isinstance(template, str) or name not in project_env:
+            continue
+        raw = project_env.get(name) or ""
+        tokens = tuple(match[1] for match in _V3_BINDING_TOKEN.finditer(template))
+        if not tokens:
+            continue
+        if tokens == ("url",):
+            parsed = urlsplit(raw)
+            if parsed.hostname:
+                values.setdefault("host", parsed.hostname)
+            if parsed.port:
+                values.setdefault("port", str(parsed.port))
+            if parsed.username:
+                values.setdefault("user", unquote(parsed.username))
+            if parsed.password is not None:
+                values.setdefault("password", unquote(parsed.password))
+            database = parsed.path.lstrip("/")
+            if database:
+                values.setdefault("name", unquote(database))
+            continue
+        if tokens == ("host", "port") or template.strip() == "{host}:{port}":
+            raw_host = raw.strip()
+            if raw_host.startswith("["):
+                host_part, separator, rest = raw_host.partition("]:")
+                host = host_part + "]" if separator else raw_host
+                port = rest.split("/", 1)[0] if separator else ""
+            else:
+                host, separator, port = raw_host.rpartition(":")
+                if not separator or not port.isdigit():
+                    host, port = raw_host, ""
+            if host:
+                values.setdefault("host", host)
+            if port:
+                values.setdefault("port", port)
+        elif tokens == ("host",):
+            values.setdefault("host", raw.strip())
+        elif tokens == ("port",):
+            values.setdefault("port", raw.strip())
+        elif tokens == ("database",):
+            values.setdefault("name", raw)
+        elif tokens == ("user",):
+            values.setdefault("user", raw)
+        elif tokens == ("password",):
+            values.setdefault("password", raw)
+    return values
 
 
 def _resolve_external_component(
@@ -477,6 +783,8 @@ def _resolve_external_component(
     driver: str,
     service: str,
     project_env: dict[str, str],
+    dictionary: dict[str, Any] | None = None,
+    tool_labels: dict[str, str] | None = None,
 ) -> AppDatabaseComponent:
     """Read the connection an external installation actually uses.
 
@@ -487,6 +795,8 @@ def _resolve_external_component(
     """
     datasource = raw.get("datasource")
     mapped = read_datasource(datasource, project_env) if isinstance(datasource, dict) else {}
+    if not mapped and isinstance(raw.get("bindings"), list):
+        mapped = _read_v3_bindings(raw["bindings"], project_env)
 
     def value(semantic: str, legacy_key: str) -> str:
         return (mapped.get(semantic) or "").strip() or (project_env.get(legacy_key) or "").strip()
@@ -524,7 +834,7 @@ def _resolve_external_component(
         accounts=accounts,
         auth=auth,
         unknown_fields=unknown_fields,
-        tools=_tools_for(driver),
+        tools=_tools_for(driver, dictionary, tool_labels),
     )
 
 
@@ -559,13 +869,28 @@ def _declared(raw: dict[str, Any], key: str, fallback: Any) -> Any:
     return raw[key] if key in raw else fallback
 
 
+def _resolve_source(item: Any, resolver: EnvironmentResolver) -> str | None:
+    if isinstance(item, str):
+        return resolver.resolve(item)
+    if not isinstance(item, dict):
+        return None
+    source = item.get("source")
+    raw = item.get("value")
+    if source == "literal":
+        return raw if isinstance(raw, str) and raw else None
+    if source == "env" and isinstance(raw, str) and raw:
+        return resolver.resolve("${" + raw + "}")
+    return None
+
+
 def _resolve_names(raw: dict[str, Any], type_definition: dict[str, Any], resolver: EnvironmentResolver) -> list[str]:
-    declared = _declared(raw, "name", type_definition.get("name") or [])
+    fallback = type_definition.get("name")
+    if fallback is None:
+        fallback = type_definition.get("databases")
+    declared = _declared(raw, "name", fallback or [])
     names: list[str] = []
     for item in declared or []:
-        if not isinstance(item, str):
-            continue
-        value = resolver.resolve(item)
+        value = _resolve_source(item, resolver)
         if value and value not in names:
             names.append(value)
     return names
@@ -579,14 +904,13 @@ def _resolve_accounts(
     for item in declared or []:
         if not isinstance(item, dict):
             continue
-        user = resolver.resolve(str(item.get("user") or ""))
+        user = _resolve_source(item.get("user"), resolver)
         if not user:
             continue
-        password: str | None = None
-        raw_password = item.get("password")
-        if isinstance(raw_password, str) and raw_password:
-            password = resolver.resolve(raw_password)
-        usage = [value for value in item.get("usage") or [] if isinstance(value, str) and value in USAGE_SET]
+        password = _resolve_source(item.get("password"), resolver) if item.get("password") is not None else None
+        usage = list(
+            dict.fromkeys(value.strip() for value in item.get("usage") or [] if isinstance(value, str) and value.strip())
+        )
         accounts.append(AppDatabaseAccount(user=user, usage=usage, password=password))
 
     if not declared:

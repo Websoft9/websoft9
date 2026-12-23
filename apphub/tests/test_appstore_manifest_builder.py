@@ -132,6 +132,118 @@ def test_build_manifests_includes_complete_wordpress_metadata(tmp_path):
     assert wordpress["help"] == {"en": "https://example.test/help"}
 
 
+def test_official_manifest_projects_versions_of_a_distribution_index(tmp_path):
+    media_root = tmp_path / "media"
+    media_json = media_root / "json"
+    media_json.mkdir(parents=True)
+    for locale in ("en", "zh"):
+        _write_product(media_json / f"product_{locale}.json", "oracle")
+    library = tmp_path / "library"
+    index = library / "apps" / "oracle"
+    editions = [{"dist": "community", "version": ["21.3.0-xe", "latest"]}, {"dist": "enterprise", "version": ["latest"]}]
+    index.mkdir(parents=True)
+    (index / "variables.json").write_text(json.dumps({"name": "oracle", "edition": editions}))
+    for edition, service in zip(editions, ("oracleex", "oracle"), strict=True):
+        root = index / edition["dist"]
+        root.mkdir()
+        (root / ".env").write_text("")
+        (root / "variables.json").write_text(
+            json.dumps(
+                {
+                    "name": "oracle",
+                    "edition": [edition],
+                    "services": {
+                        service: {
+                            "scope": "public",
+                            "ports": [
+                                {
+                                    "port": 5500,
+                                    "public": True,
+                                    "endpoints": [{"scheme": "https", "roles": ["admin"], "path": "/em/"}],
+                                },
+                                {"port": 1521, "public": True, "endpoints": [{"scheme": "oracle", "roles": ["db"]}]},
+                            ],
+                        },
+                    },
+                }
+            )
+        )
+        (root / "docker-compose.yml").write_text(f"services:\n  {service}:\n    image: {service}:latest\n")
+
+    runtime_assets.build_and_publish_app_store_manifests(media_root, library)
+    app = json.loads((media_json / "app-store-manifest_en.json").read_text())["apps"][0]
+    assert app["distribution"] == [{"key": edition["dist"], "value": edition["version"]} for edition in editions]
+    assert len(app["package_revision"]) == 64
+    selections = app["service_install_versions"]
+    assert set(selections["community"]) == {"21.3.0-xe", "latest"}
+    assert selections["community"]["latest"]["ports"][0]["service"] == "oracleex"
+    assert selections["enterprise"]["latest"]["ports"][0]["service"] == "oracle"
+
+
+@pytest.mark.parametrize(
+    "schema, access_content, valid",
+    [
+        ("2", None, True),
+        ("3", None, False),
+        ("3", b"verified", True),
+        ("3", b"tampered", False),
+    ],
+)
+def test_library_schema_three_verifies_access_types(tmp_path, monkeypatch, schema, access_content, valid):
+    metadata_folder = tmp_path / "metadata"
+    metadata_folder.mkdir()
+    (tmp_path / "library.json").write_text(json.dumps({"schemaVersion": schema}))
+    metadata = {}
+    for key, filename in runtime_assets.SHARED_DICTIONARIES:
+        value = access_content if key == "accessTypes" else b"verified"
+        if value is not None:
+            (metadata_folder / filename).write_bytes(value)
+            metadata[key] = {"path": f"metadata/{filename}", "sha256": hashlib.sha256(b"verified").hexdigest()}
+    bundle = {
+        "library_manifest": {"schemaVersion": schema, "metadata": metadata},
+        "library_manifest_url": "https://example.test/library/manifest.json",
+    }
+    monkeypatch.setattr(runtime_assets, "fetch_library_apps_index_payload", lambda bundle: None)
+
+    runtime_assets.check_schema_version(schema, "library")
+    if valid:
+        runtime_assets.verify_library_source(tmp_path, bundle, full_package=True)
+    else:
+        with pytest.raises(runtime_assets.AppStoreTransientError, match="accessTypes"):
+            runtime_assets.verify_library_source(tmp_path, bundle, full_package=True)
+
+
+def test_official_services_preview_does_not_require_legacy_env(tmp_path):
+    media_root = tmp_path / "media"
+    (media_root / "json").mkdir(parents=True)
+    _write_product(media_root / "json" / "product_en.json")
+    library_root = tmp_path / "library"
+    _write_wordpress_library(library_root)
+    app_dir = library_root / "apps" / "wordpress"
+    (app_dir / ".env").write_text("")
+    (app_dir / "variables.json").write_text(
+        json.dumps(
+            {
+                "edition": [{"dist": "community", "version": ["6.6"]}],
+                "services": {
+                    "wordpress": {
+                        "scope": "public",
+                        "ports": [
+                            {"port": 443, "public": False, "endpoints": [{"scheme": "https", "path": "/"}]},
+                        ],
+                    }
+                },
+            }
+        )
+    )
+
+    preview = runtime_assets.build_app_store_manifest(media_root / "json", library_root / "apps", "en")
+
+    (app,) = preview["apps"]
+    assert app["is_web_app"] is True
+    assert app["default_scheme"] == "https"
+
+
 def test_build_manifest_adds_library_catalog_metadata_without_changing_product_entries(tmp_path):
     media_root = tmp_path / "media"
     media_json = media_root / "json"

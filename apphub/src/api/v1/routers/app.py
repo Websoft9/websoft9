@@ -1,8 +1,9 @@
 import asyncio
 import datetime
 import json
+from pathlib import Path as FilePath
 from threading import Thread
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, TypedDict
 
 from fastapi import APIRouter, Body, Depends, Path, Query, Request, Response
 from fastapi.responses import StreamingResponse
@@ -16,6 +17,7 @@ from src.schemas.appAccess import (
     AppAccessCustomCertificateRequest,
     AppAccessDomainBindingRequest,
     AppAccessOverviewResponse,
+    AppAccessPortsUpdateRequest,
     AppAccessProfile,
     AppAccessProfileUpdateRequest,
     AppAccessRootUrlRequest,
@@ -42,24 +44,28 @@ from src.schemas.errorResponse import ErrorResponse
 from src.schemas.scheduledTasks import ImagePrewarmRequest
 from src.services.app_access_manager import AppAccessManager
 from src.services.app_database_manager import AppDatabaseManager
+from src.services.app_install_service import accept_store_install
 from src.services.app_manager import AppManger
 from src.services.app_status import get_app_custom_fields, request_install_cancel, save_app_custom_fields
 from src.services.apps_stream_cache import apps_stream_cache
 from src.services.appstore_availability import require_appstore_assets
-from src.services.common_check import install_validate
 from src.services.compose_install import (
     install_compose_application,
     prepare_compose_install_tracking,
     validate_compose_installation,
 )
-from src.services.external_database import filter_external_database_profiles
+from src.services.external_database import (
+    filter_external_database_profiles,
+    v3_external_database_service_allows,
+)
 from src.services.gitea_manager import GiteaManager
-from src.services.image_prewarm import ImagePrewarmService
+from src.services.image_prewarm import ImagePrewarmService, prewarm_selection_key
 from src.services.install_profile import (
     get_external_database_type,
     is_external_database_profile,
     validate_external_database_connection,
 )
+from src.services.installed_app_state import share_installed_app_reads
 from src.services.local_app_store import (
     get_local_app_store_apps,
     reload_app_store_catalog,
@@ -70,6 +76,11 @@ from src.services.product_auth import ProductAuthService, get_product_session_to
 from src.services.scheduled_tasks import ScheduledTaskService
 
 router = APIRouter()
+
+
+class _DomainRemovalOptions(TypedDict, total=False):
+    fallback: str
+    replacement_domain: str
 
 
 @router.post(
@@ -85,12 +96,14 @@ router = APIRouter()
 def enqueue_app_image_prewarm(payload: ImagePrewarmRequest, session_token: Optional[str] = Depends(get_product_session_token)):
     service = ScheduledTaskService()
     operator = service.auth_service._require_authenticated_operator(session_token)
-    require_appstore_assets()
-    existing = service.get_prewarm_task(session_token, payload.app_name, payload.version)
+    if payload.origin == "official":
+        require_appstore_assets()
+    version_key = prewarm_selection_key(payload.version, payload.dist, payload.origin)
+    existing = service.get_prewarm_task(session_token, payload.app_name, version_key)
     if existing and existing["queue_state"] in {"success", "failed", "cancelled"}:
         task = service.retry_prewarm(session_token, existing["task_id"], refresh=payload.refresh)
     else:
-        task = service.enqueue_prewarm(session_token, payload.app_name, payload.version, refresh=payload.refresh)
+        task = service.enqueue_prewarm(session_token, payload.app_name, version_key, refresh=payload.refresh)
     service.dispatch_prewarm()
     return service._public_task(service._get_task(str(operator["id"]), task["task_id"]))
 
@@ -107,9 +120,13 @@ def get_app_image_prewarm_status(
     app_name: str = Query(...),
     version: str = Query(...),
     session_token: Optional[str] = Depends(get_product_session_token),
+    dist: str = "community",
+    origin: str = "official",
 ):
-    status = ImagePrewarmService().status(app_name, version)
-    status["task"] = ScheduledTaskService().get_prewarm_task(session_token, app_name, version)
+    version_key = prewarm_selection_key(version, dist, origin)
+    status = ImagePrewarmService().status(app_name, version_key)
+    status["version"] = version
+    status["task"] = ScheduledTaskService().get_prewarm_task(session_token, app_name, version_key)
     return status
 
 
@@ -181,8 +198,11 @@ def refresh_local_apps():
 def get_apps(
     endpointId: int = Query(None, description="Endpoint ID to get apps from. If not set, get apps from the local endpoint"),
     locale: str = Query("en", description="Language used to resolve installed app media", pattern="^(zh|en)(-[A-Za-z]{2})?$"),
+    refresh: bool = False,
 ):
-    return AppManger().get_apps(endpointId, locale)
+    if refresh:
+        apps_stream_cache.invalidate()
+    return apps_stream_cache.get_snapshot(endpointId, locale, allow_stale=False).apps
 
 
 @router.get(
@@ -210,7 +230,7 @@ async def stream_apps(
             sleep_seconds = 5.0
 
             try:
-                snapshot = apps_stream_cache.get_snapshot(endpointId, locale, force_refresh=last_digest is None)
+                snapshot = await asyncio.to_thread(apps_stream_cache.get_snapshot, endpointId, locale)
                 sleep_seconds = min(max(snapshot.refresh_interval_seconds, 1.0), 5.0)
 
                 if snapshot.digest != last_digest:
@@ -273,7 +293,8 @@ def get_app_by_id(
     ),
     locale: str = Query("en", description="Language used to resolve installed app media", pattern="^(zh|en)(-[A-Za-z]{2})?$"),
 ):
-    return AppManger().get_app_by_id(app_id, endpointId, locale)
+    with share_installed_app_reads(endpointId):
+        return AppManger().get_app_by_id(app_id, endpointId, locale)
 
 
 @router.get(
@@ -287,10 +308,12 @@ def get_app_by_id(
     },
 )
 def get_app_access(
+    request: Request,
     app_id: str = Path(..., description="App ID to inspect access for"),
     endpointId: int = Query(None, description="Endpoint ID to inspect app details from. If not set, use the local endpoint"),
 ):
-    return AppAccessManager().get_access_overview(app_id, endpointId)
+    with share_installed_app_reads(endpointId):
+        return AppAccessManager().get_access_overview(app_id, endpointId, public_host=request.url.hostname)
 
 
 @router.get(
@@ -311,7 +334,8 @@ def get_app_databases(
     app_id: str = Path(..., description="App ID to inspect databases for"),
     endpointId: int = Query(None, description="Endpoint ID to inspect the app from. If not set, use the local endpoint"),
 ):
-    return AppDatabaseManager().get_databases(app_id, endpointId)
+    with share_installed_app_reads(endpointId):
+        return AppDatabaseManager().get_databases(app_id, endpointId)
 
 
 @router.post(
@@ -322,7 +346,7 @@ def get_app_databases(
 def read_app_credential(
     response: Response,
     app_id: str = Path(...),
-    field: str = Path(..., pattern="^(username|password|token)$"),
+    field: str = Path(..., pattern=r"^(?:setup-)?(?:username|password|token)(?:-[1-9][0-9]*)?$"),
     endpointId: int = Query(None),
     session_token: Optional[str] = Depends(get_product_session_token),
 ):
@@ -391,7 +415,40 @@ def save_app_access_domains(
     endpointId: int = Query(None, description="Endpoint ID to inspect app details from. If not set, use the local endpoint"),
 ):
     return AppAccessManager().save_domain_binding(
-        app_id, payload.domain_names, payload.certificate_id, payload.ssl_forced, payload.proxy_id, endpointId
+        app_id,
+        payload.domain_names,
+        payload.certificate_id,
+        payload.ssl_forced,
+        payload.proxy_id,
+        endpointId,
+        service=payload.service,
+        container_port=payload.container_port,
+    )
+
+
+@router.put(
+    "/apps/{app_id}/access/ports",
+    summary="Update App Access Ports",
+    description="Open, move, or close host ports of installed service groups and redeploy the app",
+    responses={
+        200: {"model": dict},
+        400: {"model": ErrorResponse},
+        409: {"model": ErrorResponse},
+        500: {"model": ErrorResponse},
+    },
+)
+def update_app_access_ports(
+    request: Request,
+    payload: AppAccessPortsUpdateRequest = Body(...),
+    app_id: str = Path(..., description="App ID to update access ports for"),
+    endpointId: int = Query(None, description="Endpoint ID to inspect app details from. If not set, use the local endpoint"),
+):
+    client_host = request.headers.get("Host", "")
+    return AppAccessManager().update_group_ports(
+        app_id,
+        [group.model_dump() for group in payload.groups],
+        endpointId,
+        client_host=client_host,
     )
 
 
@@ -410,7 +467,9 @@ def update_app_access_root_url(
     app_id: str = Path(..., description="App ID to update root URL for"),
     endpointId: int = Query(None, description="Endpoint ID to inspect app details from. If not set, use the local endpoint"),
 ):
-    return AppAccessManager().update_root_url(app_id, payload.domain_name, endpointId)
+    return AppAccessManager().update_root_url(
+        app_id, payload.domain_name, endpointId, service=payload.service, container_port=payload.container_port
+    )
 
 
 @router.delete(
@@ -426,11 +485,21 @@ def update_app_access_root_url(
 )
 def delete_app_access_domain(
     request: Request,
+    response: Response,
     app_id: str = Path(..., description="App ID to remove proxy binding from"),
     proxy_id: int = Path(..., description="Proxy ID to delete"),
     endpointId: int = Query(None, description="Endpoint ID to inspect app details from. If not set, use the local endpoint"),
+    fallback: str = Query("existing", pattern="^(existing|internal|publish)$"),
+    replacement_domain: str | None = Query(None, min_length=1, max_length=253),
 ):
-    AppAccessManager().delete_domain_binding(app_id, proxy_id, request.headers.get("Host", ""), endpointId)
+    manager = AppAccessManager()
+    arguments = (app_id, proxy_id, request.headers.get("Host", ""), endpointId)
+    options: _DomainRemovalOptions = {}
+    if fallback != "existing":
+        options["fallback"] = fallback
+    if replacement_domain is not None:
+        options["replacement_domain"] = replacement_domain
+    manager.delete_domain_binding(*arguments, **options)
 
 
 @router.post(
@@ -525,22 +594,7 @@ async def apps_install(
     appInstall: appInstall,
     endpointId: int = Query(None, description="Endpoint ID to install app on,if not set, install on the local endpoint"),
 ):
-    # install validate
-    install_validate(appInstall, endpointId)
-
-    app_manager = AppManger()
-    tracked_app_id, tracking_id = app_manager.create_installation_tracking(appInstall)
-
-    # install app
-    Thread(target=app_manager.install_app, args=(appInstall, endpointId, tracked_app_id, tracking_id), daemon=True).start()
-
-    # return success
-    return AppInstallAcceptedResponse(
-        message="Success",
-        details="The app is installing and can be viewed through 'My Apps.'",
-        app_id=tracked_app_id,
-        tracking_id=tracking_id,
-    )
+    return accept_store_install(appInstall, endpointId)
 
 
 @router.post(
@@ -566,25 +620,13 @@ async def local_apps_install(
     versions = [
         version
         for item in local_app.get("distribution") or []
-        for version in (item.get("value") or {} if isinstance(item, dict) else [])
-        if isinstance(item, dict) and isinstance(item.get("value"), list)
+        if isinstance(item, dict) and item.get("key") == appInstall.edition.dist and isinstance(item.get("value"), list)
+        for version in item["value"]
     ]
     if requested_version not in versions:
         raise CustomException(400, "Invalid Request", f"app_version:{requested_version} not supported by the local app store")
 
-    library_path = str(resolve_local_app_store_root() / "apps")
-    install_validate(appInstall, endpointId, library_path)
-    app_manager = AppManger()
-    tracked_app_id, tracking_id = app_manager.create_installation_tracking(appInstall)
-    Thread(
-        target=app_manager.install_app, args=(appInstall, endpointId, tracked_app_id, tracking_id, library_path), daemon=True
-    ).start()
-    return AppInstallAcceptedResponse(
-        message="Success",
-        details="The app is installing and can be viewed through 'My Apps.'",
-        app_id=tracked_app_id,
-        tracking_id=tracking_id,
-    )
+    return accept_store_install(appInstall, endpointId, str(resolve_local_app_store_root() / "apps"))
 
 
 @router.post("/apps/{app_id}/install/cancel", status_code=202, responses={409: {"model": ErrorResponse}})
@@ -606,17 +648,44 @@ def cancel_app_install(app_id: str = Path(..., description="App ID whose image p
     },
 )
 def test_external_database_install_connection(payload: ExternalDatabaseConnectionTestRequest):
-    require_appstore_assets()
-    library_path = ConfigManager("system.ini").get_value("docker_library", "path")
+    if payload.app_origin == "local":
+        if not any(app.get("key") == payload.app_name for app in get_local_app_store_apps()):
+            raise CustomException(400, "Invalid Request", "The application is not in the local app store.")
+        library_path = resolve_local_app_store_root() / "apps"
+    else:
+        require_appstore_assets()
+        library_path = ConfigManager("system.ini").get_value("docker_library", "path")
     app_directory = f"{library_path}/{payload.app_name}"
-    if not is_external_database_profile(app_directory, payload.profile):
-        raise CustomException(400, "Invalid Request", "The selected installation profile does not use an external database.")
+    if payload.service or payload.driver:
+        if not payload.service or not payload.driver:
+            raise CustomException(400, "Invalid Request", "The external database service and driver are required.")
+        try:
+            variables = json.loads(FilePath(app_directory, "variables.json").read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise CustomException(400, "Invalid Request", "The selected application package is not available.") from exc
+        if not v3_external_database_service_allows(variables, payload.service, payload.driver):
+            raise CustomException(
+                400, "Invalid Request", "The selected service does not support this external database driver."
+            )
+        database_type = payload.driver.strip().lower()
+        database_name = payload.database or payload.database_name
+    else:
+        if not payload.profile:
+            raise CustomException(
+                400, "Invalid Request", "The selected installation profile does not use an external database."
+            )
+        if not is_external_database_profile(app_directory, payload.profile):
+            raise CustomException(
+                400, "Invalid Request", "The selected installation profile does not use an external database."
+            )
+        database_type = get_external_database_type(app_directory)
+        database_name = payload.database_name
 
     actual_type = validate_external_database_connection(
-        get_external_database_type(app_directory),
+        database_type,
         payload.host,
         payload.port,
-        payload.database_name,
+        database_name,
         payload.username,
         payload.password,
     )
@@ -641,6 +710,7 @@ async def install_compose_app(
 ):
     validate_compose_installation(payload)
     tracked_app_id, tracking_id = prepare_compose_install_tracking(payload)
+    apps_stream_cache.invalidate(tracked_app_id)
     Thread(target=install_compose_application, args=(payload, endpointId, tracked_app_id, tracking_id), daemon=True).start()
     return ComposeInstallAcceptedResponse(
         message="Success",
@@ -829,6 +899,7 @@ async def app_redeploy(
                 }
             )
         finally:
+            apps_stream_cache.invalidate(app_id)
             # 确保流结束
             await queue.put({"type": "end"})  # 冗余保障
 

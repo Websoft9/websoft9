@@ -69,6 +69,7 @@ class AppStoreSyncManager:
             "syncStatus": state.get("syncStatus", "ready"),
             "incompatibility": state.get("incompatibility"),
             "lastSyncError": state.get("lastSyncError"),
+            "lastSyncErrorCode": state.get("lastSyncErrorCode"),
             "lastSyncAttemptAt": state.get("lastSyncAttemptAt"),
             "catalogSchemaVersion": state.get("catalogSchemaVersion"),
             "librarySchemaVersion": state.get("librarySchemaVersion"),

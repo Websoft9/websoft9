@@ -229,13 +229,21 @@ os.replace(temporary_path, path)
 PY
 }
 
+run_appstore_sync_script() {
+  if [[ -x "$appstore_sync_script" ]]; then
+    "$appstore_sync_script" "$@"
+  else
+    python3 "$appstore_sync_script" "$@"
+  fi
+}
+
 sync_appstore_assets() {
   local output_file
 
   output_file="$(mktemp)"
 
   log_event "info" "appstore-sync.start" "phase=runtime-bootstrap action=sync-appstore-assets"
-  if "$appstore_sync_script" >"$output_file" 2>&1; then
+  if run_appstore_sync_script >"$output_file" 2>&1; then
     log_appstore_sync_output "info" "appstore-sync.output" "$output_file"
     rm -f "$output_file"
     write_appstore_startup_state "completed" "runtime appstore synchronization completed"
@@ -525,7 +533,7 @@ main() {
   ensure_data_managed_paths
   log_event "info" "runtime.start" "Starting Websoft9 converged product runtime"
   write_status "starting" "bootstrap started"
-  if ! "$appstore_sync_script" --recover-only; then
+  if ! run_appstore_sync_script --recover-only; then
     log_event "warning" "appstore-recovery.unavailable" "No verified Appstore baseline; official browsing and installation remain blocked until sync succeeds"
   fi
   export WEBSOFT9_PRODUCT_AUTH_CREDENTIAL_PATH="$product_auth_credential_path"

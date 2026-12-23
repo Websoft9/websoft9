@@ -278,3 +278,22 @@ def test_env_helper_preserves_non_secret_default_expressions(tmp_path, monkeypat
     env_path = tmp_path / ".env"
     env_path.write_text("KEY=${OTHER:-fallback}\n" + extra)
     assert EnvHelper(str(env_path)).get_value("KEY") == expected
+
+
+def test_env_helper_allows_compose_interpolation_only_when_requested(tmp_path):
+    from src.core.envHelper import EnvHelper
+
+    env_path = tmp_path / ".env"
+    env_path.write_text("HOST=localhost\nPORT=9002\n")
+    helper = EnvHelper(str(env_path))
+
+    helper.set_value(
+        "LISTENERS",
+        "PLAINTEXT_HOST://${HOST}:${PORT},cost $5",
+        compose_interpolation=True,
+    )
+    helper.set_value("LITERAL", "${HOST}", compose_interpolation=False)
+
+    content = env_path.read_text()
+    assert 'LISTENERS="PLAINTEXT_HOST://${HOST}:${PORT},cost $$5"\n' in content
+    assert "LITERAL='${HOST}'\n" in content

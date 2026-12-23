@@ -1,5 +1,5 @@
-import { useEffect } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useRef } from 'react'
+import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 
 export type MyAppLogStage = {
@@ -14,6 +14,9 @@ export type MyApp = {
     app_name?: string | null
     logo_url?: string | null
     app_dist?: string | null
+    has_service_access?: boolean
+    has_access?: boolean | null
+    has_databases?: boolean
     app_version?: string | null
     app_official: boolean
     is_compose_app?: boolean
@@ -135,8 +138,8 @@ function mapLocaleToApiLocale(locale: string) {
     return locale.toLowerCase().startsWith('zh') ? 'zh' : 'en'
 }
 
-async function fetchMyApps(apiLocale: string) {
-    const response = await fetch(`/api/apps?locale=${encodeURIComponent(apiLocale)}`, {
+async function fetchMyApps(apiLocale: string, refresh = false) {
+    const response = await fetch(`/api/apps?locale=${encodeURIComponent(apiLocale)}${refresh ? '&refresh=true' : ''}`, {
         credentials: 'include',
         headers: {
             Accept: 'application/json',
@@ -156,7 +159,11 @@ function buildMyAppsStreamUrl(apiLocale: string) {
     return `/api/apps/stream?locale=${encodeURIComponent(apiLocale)}`
 }
 
-function mergeMyAppSummaryIntoDetail(previousData: MyApp, app: MyApp): MyApp {
+export function usesServiceAccessTables(app: Pick<MyApp, 'has_access' | 'has_service_access'>): boolean {
+    return app.has_access ?? Boolean(app.has_service_access)
+}
+
+export function mergeMyAppSummaryIntoDetail(previousData: MyApp, app: MyApp): MyApp {
     return {
         ...previousData,
         ...app,
@@ -164,12 +171,41 @@ function mergeMyAppSummaryIntoDetail(previousData: MyApp, app: MyApp): MyApp {
         logo_url: app.logo_url ?? previousData.logo_url,
         app_dist: app.app_dist ?? previousData.app_dist,
         app_version: app.app_version ?? previousData.app_version,
+        has_access: previousData.has_access,
+        has_databases: previousData.has_databases,
+        has_service_access: previousData.has_service_access,
         env: Object.keys(app.env ?? {}).length > 0 ? app.env : previousData.env,
         gitConfig: app.gitConfig ?? previousData.gitConfig,
         volumes: (app.volumes ?? []).length > 0 ? app.volumes : previousData.volumes,
         error: app.error ?? previousData.error,
         logs: app.logs ?? previousData.logs,
     }
+}
+
+const pendingDetails = new WeakMap<object, { latest?: MyApp }>()
+
+export async function loadDetailWithSnapshots(client: QueryClient, key: readonly unknown[], load: () => Promise<MyApp>) {
+    const query = client.getQueryCache().find({ queryKey: key })
+    if (!query) return load()
+    const pending: { latest?: MyApp } = {}
+    pendingDetails.set(query, pending)
+    try {
+        const detail = await load()
+        return pending.latest ? mergeMyAppSummaryIntoDetail(detail, pending.latest) : detail
+    } finally {
+        if (pendingDetails.get(query) === pending) pendingDetails.delete(query)
+    }
+}
+
+export function updateDetailFromSnapshot(queryClient: QueryClient, app: MyApp, apiLocale: string) {
+    const key = ['my-app-detail', app.app_id, apiLocale]
+    const query = queryClient.getQueryCache().find<MyApp>({ queryKey: key })
+    if (!query) return
+    const pending = pendingDetails.get(query)
+    if (pending) pending.latest = app
+    const state = query.state
+    if (!state?.data || state.isInvalidated || state.status !== 'success') return
+    queryClient.setQueryData(key, mergeMyAppSummaryIntoDetail(state.data, app), { updatedAt: state.dataUpdatedAt })
 }
 
 export function useMyApps() {
@@ -189,20 +225,7 @@ export function useMyApps() {
             const normalizedApps = sortMyApps(deduplicateApps(apps))
             queryClient.setQueryData<MyApp[]>(['my-apps', apiLocale], normalizedApps)
 
-            normalizedApps.forEach((app) => {
-                const detailQueryKey = ['my-app-detail', app.app_id, apiLocale]
-                if (!queryClient.getQueryState(detailQueryKey)) {
-                    return
-                }
-
-                queryClient.setQueryData(detailQueryKey, (previousData: MyApp | undefined) => {
-                    if (!previousData) {
-                        return app
-                    }
-
-                    return mergeMyAppSummaryIntoDetail(previousData, app)
-                })
-            })
+            normalizedApps.forEach((app) => updateDetailFromSnapshot(queryClient, app, apiLocale))
         }
 
         const handleSnapshot = (event: Event) => {
@@ -224,9 +247,14 @@ export function useMyApps() {
         }
     }, [apiLocale, queryClient, supportsEventSource])
 
-    return useQuery<MyApp[], MyAppsError>({
+    const manualRefresh = useRef(false)
+    const query = useQuery<MyApp[], MyAppsError>({
         queryKey: ['my-apps', apiLocale],
-        queryFn: () => fetchMyApps(apiLocale),
+        queryFn: () => {
+            const refresh = manualRefresh.current
+            manualRefresh.current = false
+            return fetchMyApps(apiLocale, refresh)
+        },
         select: (apps) => sortMyApps(deduplicateApps(apps)),
         staleTime: supportsEventSource ? 10_000 : 2_000,
         refetchInterval: supportsEventSource
@@ -236,4 +264,10 @@ export function useMyApps() {
                 return apps.some((app) => app.status === 3) ? 3_000 : 5_000
             },
     })
+    async function refreshNow() {
+        await queryClient.cancelQueries({ queryKey: ['my-apps', apiLocale], exact: true })
+        manualRefresh.current = true
+        return query.refetch()
+    }
+    return { ...query, refreshNow }
 }

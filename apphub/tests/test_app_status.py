@@ -29,7 +29,7 @@ from src.services.app_status import (
 def test_install_tracking_persists_across_store_reconfigure(tmp_path):
     configure_install_state_store(str(tmp_path))
 
-    tracking_id = start_app_installation("php_demo", "PHP", reserved_ports={9011})
+    tracking_id = start_app_installation("php_demo", "PHP", reserved_ports={9011, "5140/tcp", "5140/udp"})
     add_installing_logs(tracking_id, "Initializing installation", "")
     add_installing_logs(tracking_id, "Pulling docker image", {"status": "Pulling", "id": "sha256:demo"})
 
@@ -37,7 +37,7 @@ def test_install_tracking_persists_across_store_reconfigure(tmp_path):
 
     installing = dict(appInstalling.items())[tracking_id]
     assert installing["app_id"] == "php_demo"
-    assert installing["reserved_ports"] == {9011}
+    assert installing["reserved_ports"] == {9011, "5140/tcp", "5140/udp"}
     assert [stage["title"] for stage in installing["logs"]] == [
         "Initializing installation",
         "Pulling docker image",

@@ -119,7 +119,7 @@ COPY --from=portainer-init-builder /build/init_portainer /usr/local/bin/init_por
 COPY version.json /websoft9/version.json
 COPY apphub /websoft9/apphub
 COPY docker/scripts/platform-stamp-image-version.py /websoft9/platform-stamp-image-version.py
-RUN PYTHONPATH=/websoft9/apphub python3 /websoft9/platform-stamp-image-version.py
+RUN python3 /websoft9/platform-stamp-image-version.py
 COPY --from=console-builder /build/console/dist /etc/websoft9/console
 # Runtime source of truth for the platform nginx zone definitions. The data
 # root is bind-mounted from the host at runtime, so the npm start scripts

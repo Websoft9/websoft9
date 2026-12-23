@@ -213,12 +213,34 @@ class PullAttempt:
     auth_config: dict[str, str] | None = None
 
 
+def _registry_host(reference: str) -> str:
+    first, separator, _ = reference.partition("/")
+    if separator and ("." in first or ":" in first or first == "localhost"):
+        return first
+    return "registry-1.docker.io"
+
+
+def _registry_auth_config(reference: str, registry_auth: "Mapping[str, str] | None") -> dict[str, str] | None:
+    if not registry_auth:
+        return None
+    username = str(registry_auth.get("username") or "").strip()
+    password = str(registry_auth.get("password") or "")
+    if not username or not password:
+        return None
+    host = _registry_host(reference)
+    expected_host = str(registry_auth.get("serveraddress") or "").strip()
+    if expected_host and expected_host != host:
+        return None
+    return {"username": username, "password": password, "serveraddress": expected_host or host}
+
+
 def build_pull_plan(
     reference: str,
     *,
     accelerators: "Sequence[str | Accelerator] | None" = None,
     alias_tags: list[str] | None = None,
     use_ecr_public: bool = False,
+    registry_auth: "Mapping[str, str] | None" = None,
 ) -> list[PullAttempt]:
     """Order direct, optional Amazon ECR Public, then the operator's accelerators.
 
@@ -226,7 +248,14 @@ def build_pull_plan(
     own registry or the operator's accelerators rather than an AWS mirror of Docker Hub.
     Both pull transports share this list, so their order and credentials cannot drift.
     """
-    plan = [PullAttempt(reference=reference, label="direct pull", source="direct")]
+    plan = [
+        PullAttempt(
+            reference=reference,
+            label="direct pull",
+            source="direct",
+            auth_config=_registry_auth_config(reference, registry_auth),
+        )
+    ]
     if use_ecr_public:
         for ecr_reference in ecr_candidates(reference, alias_tags):
             plan.append(
@@ -366,6 +395,7 @@ def pull_with_fallback(
     alias_tags: list[str] | None = None,
     accelerators: "Sequence[str | Accelerator] | None" = None,
     use_ecr_public: bool = False,
+    registry_auth: "Mapping[str, str] | None" = None,
     on_progress=None,
     is_cancelled=None,
 ) -> PulledImage:
@@ -383,6 +413,7 @@ def pull_with_fallback(
         accelerators=accelerators,
         alias_tags=alias_tags,
         use_ecr_public=use_ecr_public,
+        registry_auth=registry_auth,
     )
 
     for attempt in plan:
@@ -401,6 +432,7 @@ async def pull_with_fallback_async(
     *,
     alias_tags: list[str] | None = None,
     accelerators: "Sequence[str | Accelerator] | None" = None,
+    registry_auth: "Mapping[str, str] | None" = None,
     use_ecr_public: bool = False,
     log=None,
 ) -> str:
@@ -416,6 +448,7 @@ async def pull_with_fallback_async(
         reference,
         accelerators=accelerators,
         alias_tags=alias_tags,
+        registry_auth=registry_auth,
         use_ecr_public=use_ecr_public,
     ):
         try:

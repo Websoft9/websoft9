@@ -1,4 +1,4 @@
-import type { AppDatabaseComponent } from './use-app-databases'
+import type { AppDatabaseComponent, AppDatabaseTool } from './use-app-databases'
 
 /**
  * Pure view-model for the "Data → Database" table.
@@ -21,9 +21,13 @@ export type AppDatabaseRow = {
     usage: string[]
     password: string | null
     auth: AppDatabaseComponent['auth']
-    /** True for the first row of a component; its cells span the whole group. */
+    tools: AppDatabaseTool[]
+    /** True for the first row of a component; its host and names span the whole group. */
     groupStart: boolean
     groupSize: number
+    typeSpan: number
+    portSpan: number
+    toolsSpan: number
 }
 
 const driverLabels: Record<string, string> = {
@@ -40,6 +44,7 @@ const driverLabels: Record<string, string> = {
     chroma: 'Chroma',
     weaviate: 'Weaviate',
     solr: 'Solr',
+    external: 'External database',
 }
 
 const roleKeys: Record<string, string> = {
@@ -66,7 +71,7 @@ export function formatDatabaseNames(driver: string, names: string[]) {
  * filling the cell with "not declared".
  */
 export function formatDatabaseRoles(usage: string[], t: (key: string, options?: Record<string, unknown>) => string) {
-    const labels = usage.filter((value) => roleKeys[value]).map((value) => t(roleKeys[value]))
+    const labels = usage.map((value) => roleKeys[value] ? t(roleKeys[value]) : value).filter(Boolean)
     return labels.join(' / ')
 }
 
@@ -76,9 +81,13 @@ export function formatDatabaseRoles(usage: string[], t: (key: string, options?: 
  * whether the instance has no authentication or the accounts are unknown.
  */
 export function buildDatabaseRows(components: AppDatabaseComponent[]): AppDatabaseRow[] {
-    const rows: AppDatabaseRow[] = []
+    const groups = new Map<string, AppDatabaseRow[]>()
 
     for (const component of components) {
+        const groupKey = JSON.stringify([component.driver, component.mode])
+        const rows = groups.get(groupKey) ?? []
+        groups.set(groupKey, rows)
+
         const base = {
             componentId: component.id,
             driver: component.driver,
@@ -87,6 +96,7 @@ export function buildDatabaseRows(components: AppDatabaseComponent[]): AppDataba
             port: component.port,
             names: component.names,
             auth: component.auth,
+            tools: component.tools,
         }
 
         const accounts = component.accounts.length === 0 ? [null] : component.accounts
@@ -101,9 +111,36 @@ export function buildDatabaseRows(components: AppDatabaseComponent[]): AppDataba
                 password: component.auth === 'unknown' ? null : (account?.password ?? null),
                 groupStart: index === 0,
                 groupSize: accounts.length,
+                typeSpan: 0,
+                portSpan: 0,
+                toolsSpan: 0,
             })
         })
     }
 
-    return rows
+    return Array.from(groups.values()).flatMap((rows) => {
+        rows[0].typeSpan = rows.length
+        spanSharedCells(rows, 'portSpan', (row) => row.port)
+        spanSharedCells(rows, 'toolsSpan', (row) => JSON.stringify(
+            row.tools.map((tool) => JSON.stringify([tool.app_key, tool.label])).sort(),
+        ))
+        return rows
+    })
+}
+
+function spanSharedCells(
+    rows: AppDatabaseRow[],
+    column: 'portSpan' | 'toolsSpan',
+    getValue: (row: AppDatabaseRow) => string | number | null,
+) {
+    let start = 0
+    let value = getValue(rows[start])
+    for (let index = 1; index < rows.length; index += 1) {
+        const nextValue = getValue(rows[index])
+        if (nextValue === value) continue
+        rows[start][column] = index - start
+        start = index
+        value = nextValue
+    }
+    rows[start][column] = rows.length - start
 }

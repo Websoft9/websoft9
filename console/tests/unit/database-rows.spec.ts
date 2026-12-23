@@ -109,6 +109,42 @@ test.describe('database table rows', () => {
         expect(rows[1].names).toEqual(['0', '1'])
     })
 
+    test('same-type instances share matching ports and tools but keep their hosts and credentials', () => {
+        const tools = [{ label: 'RedisInsight', app_key: 'redisinsight' }, { label: 'CloudBeaver', app_key: 'cloudbeaver' }]
+        const rows = buildDatabaseRows([
+            component({ id: 'redis-cache', driver: 'redis', host: 'cache', port: 6379, tools }),
+            component({ id: 'mariadb', driver: 'mariadb' }),
+            component({
+                id: 'redis-queue', driver: 'redis', host: 'queue', port: 6379, tools: [...tools].reverse(),
+                auth: 'password', accounts: [{ user: 'worker', usage: [], password: 'queue-password' }],
+            }),
+        ])
+
+        expect(rows.map((row) => [row.componentId, row.typeSpan, row.portSpan, row.toolsSpan])).toEqual([
+            ['redis-cache', 2, 2, 2],
+            ['redis-queue', 0, 0, 0],
+            ['mariadb', 1, 1, 1],
+        ])
+        expect(rows.slice(0, 2).map((row) => [row.host, row.groupSize, row.user, row.password])).toEqual([
+            ['cache', 1, null, null],
+            ['queue', 1, 'worker', 'queue-password'],
+        ])
+    })
+
+    test('different ports, tools, or database modes retain their own cells', () => {
+        const rows = buildDatabaseRows([
+            component({ id: 'cache', driver: 'redis', port: 6379 }),
+            component({ id: 'queue', driver: 'redis', port: 6380, tools: [{ label: 'RedisInsight', app_key: 'redisinsight' }] }),
+            component({ id: 'external', driver: 'redis', port: 6380, mode: 'external' }),
+        ])
+
+        expect(rows.map((row) => [row.typeSpan, row.portSpan, row.toolsSpan])).toEqual([
+            [2, 1, 1],
+            [0, 1, 1],
+            [1, 1, 1],
+        ])
+    })
+
     test('external components keep their mode so the table can label them', () => {
         const [external] = buildDatabaseRows([
             component({ mode: 'external', host: 'mysql_w8tab', names: ['wp'], auth: 'password', accounts: [{ user: 'root', usage: [], password: 'secret' }] }),
@@ -117,6 +153,17 @@ test.describe('database table rows', () => {
 
         expect(external.mode).toBe('external')
         expect(internal.mode).toBe('internal')
+    })
+
+    test('recommended management tools travel with each row', () => {
+        const [row] = buildDatabaseRows([component({
+            tools: [
+                { label: 'phpMyAdmin', app_key: 'phpmyadmin' },
+                { label: 'CloudBeaver', app_key: 'cloudbeaver' },
+            ],
+        })])
+
+        expect(row.tools.map((tool) => tool.app_key)).toEqual(['phpmyadmin', 'cloudbeaver'])
     })
 })
 
@@ -154,10 +201,10 @@ test.describe('database value formatting', () => {
         )
     })
 
-    test('a declaration without roles yields nothing to render', () => {
+    test('missing roles stay empty while unknown usages keep their source value', () => {
         // The page drops the second line entirely instead of printing a
         // "not declared" placeholder under every account name.
         expect(formatDatabaseRoles([], t)).toBe('')
-        expect(formatDatabaseRoles(['unknown-usage'], t)).toBe('')
+        expect(formatDatabaseRoles(['unknown-usage'], t)).toBe('unknown-usage')
     })
 })

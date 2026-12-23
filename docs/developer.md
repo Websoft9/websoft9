@@ -143,6 +143,44 @@ No live CDN or object-store state can be certified from a local publisher checko
 The existing rollback restores files after caught failures; it is not an atomic
 multi-directory switch or a crash-safe transaction.
 
+## V3 application package consumption
+
+Use `docker-library/docs/app-package-redesign-spec.md` as the upstream contract
+and the actual package files as the source of runtime defaults. The package's
+root `services` selects the V3 installer; invalid declarations do not fall back
+to legacy. Manage installed applications from their deployed snapshot, not the
+latest catalog template with the same name.
+
+| Declaration | Consumer behavior and current limits |
+| --- | --- |
+| `providers`, `databases`, `users` | Providers describe selectable database drivers and topology. The database dictionary supplies defaults; explicit service lists override them. Keep application and administration accounts distinct. External selection removes the replaced service and its dependencies; exclusive volume and network cleanup still needs verification. |
+| Service `bindings` | Write database properties or actual instance/service addresses to native variables. The service-level `{url}` uses the selected driver's connection string template, escapes credential and database components, and brackets IPv6 hosts. It is sensitive and must not become an Access link. |
+| Port `bindings`, `endpoints` | Port bindings use their own service, target port and protocol. `{url}` is the base access URL, `{host}` the external host (with non-default web port when applicable), and `{port}` the host mapping. Bindings can add a suffix and preserve native Compose interpolation. Missing values do not overwrite the template. Endpoint roles, paths and queries describe access links, not port publication. Per-port management writes and TLS-aware recalculation are not complete. |
+| `image`, `versionEnv` | Follow edition only where declared; preserve fixed Compose images. The current installer rejects Compose profiles and version-directory overrides. Do not assume image prewarm matches topology-dependent deployments. |
+| `credentials`, `secrets` | Endpoint credentials describe what to read from the deployed instance; secrets describe what to create at first install. V3 supports `password`, `secretKey`, `hex`, `base64`, `fernet`, `jwt`, and `sha256`. In mixed libraries use `WEBSOFT9_V3_SECRET_RULES_PATH` or a `secret-rules.v3.json` sibling to publish the V3 dictionary without replacing the legacy one. The built-in fallback remains for libraries without a V3 dictionary. Same-instance V3 install retries do not yet persist generated values before deployment. |
+
+Before expanding V3 support, make the acceptance cases explicit:
+
+- Naming and networks: verify independent instances, unique names derived from
+  the package name and service keys, upstream short aliases and custom networks,
+  and unchanged identity on rebuild. Do not apply new defaults to older snapshots.
+- Access management: determine effective gateway TLS before updating bindings;
+  handle explicit per-port domain and publication changes without clearing a
+  stored address when a package permits closing its last entry. Do not infer TLS.
+- Profiles and editions: use the same effective topology for preview, prewarm,
+  and install. Unsupported profiles and version overlays must fail before deploy.
+- State: preserve both generated secret groups and existing database choices on
+  retry and upgrades; missing stored secrets on existing instances require
+  recovery, not automatic rotation. External database topology tests must
+  distinguish exclusive from shared networks and volumes.
+
+For new V3 instance Compose files, place `container_name` below `image` when
+present, indent block lists beneath their keys, and leave a blank line between
+services and top-level sections. New V3 installs set only the top-level
+`networks.default` to the external `websoft9` network. Preserve service-level
+network declarations, `network_mode`, and other top-level networks. Do not
+rewrite installed snapshots. The formatter itself does not change topology.
+
 ## Development Setup
 
 ### Shortcut: `make`

@@ -53,6 +53,7 @@ EXTERNAL_DATABASE_PROFILE = "external-db"
 SHARED_DICTIONARIES: tuple[tuple[str, str], ...] = (
     ("databaseTypes", "database-types.json"),
     ("secretRules", "secret-rules.json"),
+    ("accessTypes", "access-types.json"),
 )
 EXTERNAL_DATABASE_SETTING_KEYS = (
     "W9_DB_HOST_SET",
@@ -70,7 +71,7 @@ _V2_APPSTORE_MANIFEST_PATH = "appstore/{channel}/manifests/appstore-manifest.jso
 SUPPORTED_APPSTORE_SCHEMAS = {
     "root": frozenset({"1", "2"}),
     "catalog": frozenset({"1"}),
-    "library": frozenset({"1", "2"}),
+    "library": frozenset({"1", "2", "3"}),
 }
 LOCAL_MANIFEST_SCHEMA = "1"
 
@@ -94,6 +95,21 @@ class AppStoreTransientError(RuntimeError):
     mismatched or half-written dataset is usually a short-lived state: retrying after the cache
     window is the correct response, not falling back or aborting permanently.
     """
+
+
+def classify_sync_failure(exc: Exception) -> str:
+    """Map a sync failure to a stable code the console can translate for operators."""
+
+    if isinstance(exc, AppStoreCompatibilityError) or isinstance(exc.__cause__, AppStoreCompatibilityError):
+        return "schema"
+    if isinstance(exc, AppStoreManifestNotFoundError) or isinstance(exc.__cause__, AppStoreManifestNotFoundError):
+        return "unavailable"
+    if isinstance(exc, AppStoreTransientError):
+        message = str(exc).lower()
+        if "checksum" in message or "invalid manifest payload" in message:
+            return "integrity"
+        return "network"
+    return "unknown"
 
 
 def _parse_version(value: object, label: str) -> tuple[int, ...]:
@@ -900,8 +916,8 @@ def fetch_appstore_manifests(
         "catalog_manifest": catalog_manifest,
         "library_manifest": library_manifest,
     }
-    if appstore_manifest["schemaVersion"] == "2":
-        for entry_key, _ in SHARED_DICTIONARIES:
+    if appstore_manifest["schemaVersion"] == "2" or library_manifest.get("schemaVersion") == "3":
+        for entry_key in required_library_dictionaries(library_manifest):
             if library_dictionary_entry(bundle, entry_key) is None:
                 raise AppStoreTransientError(f"missing required {entry_key} declaration")
     return bundle
@@ -1311,7 +1327,7 @@ def _fetch_library_json(manifest_bundle: dict[str, object], key: str) -> dict[st
         check_schema_version(payload.get("schemaVersion"), "library")
     if (
         key == "appsIndex"
-        and library_manifest.get("schemaVersion") == "2"
+        and library_manifest.get("schemaVersion") in {"2", "3"}
         and payload.get("metadata") != library_manifest.get("metadata")
     ):
         raise AppStoreTransientError("appsIndex metadata does not match the library manifest")
@@ -1392,6 +1408,12 @@ def _verify_apps_tree(library_root: Path, payload: dict[str, object]) -> None:
             raise AppStoreTransientError(f"app fingerprint mismatch for {key}: expected {expected}, got {actual}")
 
 
+def required_library_dictionaries(manifest: dict) -> set[str]:
+    if manifest.get("schemaVersion") == "3":
+        return {key for key, _ in SHARED_DICTIONARIES}
+    return {"databaseTypes", "secretRules"}
+
+
 def verify_library_source(
     library_root: Path, manifest_bundle: dict[str, object] | None, *, full_package: bool = False
 ) -> None:
@@ -1400,7 +1422,7 @@ def verify_library_source(
         _verify_apps_tree(library_root, payload)
     manifest = (manifest_bundle or {}).get("library_manifest", {})
     strict_metadata = (
-        isinstance(manifest, dict) and manifest.get("schemaVersion") == "2"
+        isinstance(manifest, dict) and manifest.get("schemaVersion") in {"2", "3"}
     ) or ((manifest_bundle or {}).get("appstore_manifest") or {}).get("schemaVersion") == "2"
     metadata_path = library_root / "library.json"
     if isinstance(manifest, dict) and (strict_metadata or metadata_path.is_file()):
@@ -1415,6 +1437,8 @@ def verify_library_source(
         if full_package and strict_metadata:
             for entry_key, file_name in SHARED_DICTIONARIES:
                 entry = library_dictionary_entry(manifest_bundle, entry_key)
+                if entry is None and entry_key not in required_library_dictionaries(manifest):
+                    continue
                 dictionary = library_root / "metadata" / file_name
                 if entry is None or not dictionary.is_file() or file_sha256(dictionary) != entry["sha256"]:
                     raise AppStoreTransientError(f"embedded {entry_key} does not match the library manifest")
@@ -2527,7 +2551,7 @@ def build_app_store_manifest(media_json_root: Path, library_root: Path, locale: 
         app_dir = library_root / app_key
         variables_path = app_dir / "variables.json"
         env_path = app_dir / ".env"
-        if not app_dir.is_dir() or not variables_path.exists() or not env_path.exists():
+        if not app_dir.is_dir() or not variables_path.exists():
             skipped["missing-library-metadata"] += 1
             verbose_log(f"[platform-assets] skipping {app_key}: missing Library template, variables.json, or .env")
             continue
@@ -2538,17 +2562,23 @@ def build_app_store_manifest(media_json_root: Path, library_root: Path, locale: 
             distribution = get_distribution(variables_metadata.get("edition"))
             if not distribution:
                 raise ValueError("variables.json has no valid edition")
-            env_values = load_env_values(env_path)
-        except (OSError, json.JSONDecodeError, ValueError) as exc:
+            env_values = load_env_values(env_path) if env_path.is_file() else {}
+            from src.services.service_package import service_catalog_fields, service_install_fields, service_preview_fields
+
+            service_fields = service_catalog_fields(variables_metadata, app_dir) if (
+                "services" in variables_metadata or not env_path.is_file()
+            ) else {}
+            if not env_path.is_file() and not service_fields:
+                raise ValueError("Missing package installation templates")
+            if "services" in variables_metadata:
+                service_fields = {**service_preview_fields(variables_metadata),
+                                  **service_install_fields(variables_metadata, app_dir), **service_fields}
+        except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
             skipped["invalid-library-metadata"] += 1
             verbose_log(f"[platform-assets] skipping {app_key}: invalid Library metadata: {exc}")
             continue
         app_manifest = dict(product)
-        access_metadata = variables_metadata.get("access")
-        raw_default_scheme = access_metadata.get("defaultScheme") if isinstance(access_metadata, dict) else None
-        if isinstance(raw_default_scheme, str) and raw_default_scheme.strip().lower() in {"http", "https"}:
-            default_scheme = raw_default_scheme.strip().lower()
-        elif "W9_HTTPS_PORT" in env_values and "W9_HTTP_PORT" not in env_values:
+        if "W9_HTTPS_PORT" in env_values and "W9_HTTP_PORT" not in env_values:
             default_scheme = "https"
         else:
             default_scheme = "http"
@@ -2557,6 +2587,7 @@ def build_app_store_manifest(media_json_root: Path, library_root: Path, locale: 
             "settings": get_install_settings(env_values),
             "is_web_app": "W9_URL" in env_values,
             "default_scheme": default_scheme,
+            **service_fields,
         })
         updated_at = updated_at_by_key.get(app_key)
         if updated_at:
@@ -2919,7 +2950,71 @@ def validate_saved_asset_snapshot(state: dict[str, object], media: Path, library
             raise AppStoreTransientError(f"snapshot {entry_key} checksum mismatch")
 
 
-def reload_runtime_app_store_manifests() -> dict[str, object]:
+RELOAD_MODES = frozenset({"strict", "local"})
+
+
+def _saved_manifest_bundle(state: dict[str, object]) -> dict[str, object] | None:
+    """Rebuild the manifest bundle recorded in the sync state, when it is complete."""
+    manifests = state.get("manifests")
+    if not isinstance(manifests, dict):
+        return None
+    root = manifests.get("root")
+    catalog = manifests.get("catalog")
+    library_manifest = manifests.get("library")
+    if not isinstance(root, dict) or not isinstance(catalog, dict) or not isinstance(library_manifest, dict):
+        return None
+    index = manifests.get("appsIndex")
+    return {
+        "appstore_manifest": root,
+        "catalog_manifest": catalog,
+        "library_manifest": library_manifest,
+        "_verified_library_json": {"appsIndex": index} if isinstance(index, dict) else {},
+    }
+
+
+def validate_local_library_root(library: Path) -> None:
+    """Structural checks for a library that may hold applications which are not published yet.
+
+    The ``local`` reload mode exists so a pull request can verify an unreleased application on a
+    throw-away instance. It therefore must not compare the tree against the published contract,
+    but it still refuses entries the manifest builder cannot read safely.
+    """
+    apps_root = library / "apps"
+    if not apps_root.is_dir() or apps_root.is_symlink():
+        raise AppStoreTransientError("missing or unsafe library apps tree")
+    for path in sorted(apps_root.iterdir()):
+        if path.name.startswith("."):
+            continue
+        if path.is_symlink() or not path.is_dir():
+            raise AppStoreTransientError(f"unsafe library app entry: {path.name}")
+    for _, filename in SHARED_DICTIONARIES:
+        dictionary = library / "metadata" / filename
+        if not dictionary.is_file():
+            continue
+        try:
+            json.loads(dictionary.read_bytes())
+        except (OSError, ValueError) as exc:
+            raise AppStoreTransientError(f"invalid {filename}: {exc}") from exc
+
+
+def validate_local_reload_result(media: Path, library: Path) -> None:
+    """Checks that apply after a local reload rebuilt the browsing manifests."""
+    validate_local_library_root(library)
+    validate_runtime_asset_roots(media, library)
+
+
+def reload_runtime_app_store_manifests(mode: str = "strict") -> dict[str, object]:
+    """Rebuild the official browsing manifests from the assets already on disk.
+
+    ``strict`` requires the runtime trees to match the last verified dataset and is what
+    production refresh uses. ``local`` accepts a library that differs from the published
+    dataset (an unreleased application copied in for verification) and records the new content
+    digest together with a ``localOverlay`` marker, so the next real sync restores the
+    published assets instead of treating the overlay as a second baseline.
+    """
+    normalized_mode = (mode or "strict").strip().lower()
+    if normalized_mode not in RELOAD_MODES:
+        raise ValueError(f"unsupported Appstore reload mode: {mode}")
     lock = acquire_appstore_sync_lock(Path(os.getenv("WEBSOFT9_DATA_ROOT", "/opt/websoft9/data")))
     if lock is None:
         raise AppStoreTransientError("Appstore synchronization is running; retry the catalog refresh later")
@@ -2927,12 +3022,28 @@ def reload_runtime_app_store_manifests() -> dict[str, object]:
         state_path = _resolve_sync_state_path()
         state = load_sync_state(state_path)
         availability = load_sync_state(runtime_assets_status_path())
-        if availability.get("status") != "ready" or availability.get("datasetVersion") != state.get("datasetVersion"):
+        dataset_version = state.get("datasetVersion")
+        if not isinstance(dataset_version, str) or not dataset_version:
+            raise AppStoreTransientError("Official Appstore assets are not ready; synchronize before refreshing")
+        availability_status = availability.get("status")
+        if normalized_mode == "local":
+            # A local reload rebuilds from the library, so it may repair the state a failed
+            # strict reload left behind (that is exactly the "library changed" case). It still
+            # refuses to run while a sync owns the trees or before any dataset was verified.
+            if availability_status not in {"ready", "unavailable"}:
+                raise AppStoreTransientError("Official Appstore assets are not ready; synchronize before refreshing")
+        elif availability_status != "ready" or availability.get("datasetVersion") != dataset_version:
             raise AppStoreTransientError("Official Appstore assets are not ready; synchronize before refreshing")
         media = Path(os.getenv("WEBSOFT9_MEDIA_ROOT", "/websoft9/media"))
         library = Path(os.getenv("WEBSOFT9_LIBRARY_ROOT", "/websoft9/library"))
         try:
-            validate_saved_asset_snapshot(state, media, library)
+            if normalized_mode == "local":
+                bundle = _saved_manifest_bundle(state)
+                if bundle is not None:
+                    verify_catalog_source(media, bundle)
+                validate_local_library_root(library)
+            else:
+                validate_saved_asset_snapshot(state, media, library)
         except (OSError, ValueError, RuntimeError) as exc:
             write_runtime_assets_status("unavailable", f"Official Appstore assets failed validation: {exc}")
             raise
@@ -2942,32 +3053,56 @@ def reload_runtime_app_store_manifests() -> dict[str, object]:
         build_and_publish_app_store_manifests(staged_media, library)
         validate_runtime_asset_roots(staged_media, library)
         digest = tree_content_fingerprint(staged_media)
+        library_digest = tree_content_fingerprint(library)
+        recorded_digests = state.get("assetDigests")
+        if not isinstance(recorded_digests, dict):
+            recorded_digests = {}
         loaded = {
             locale: len(json.loads((staged_media / "json" / f"app-store-manifest_{locale}.json").read_bytes())["apps"])
             for locale in ("zh", "en")
         }
-        if digest == state["assetDigests"]["media"]:
+        media_unchanged = digest == recorded_digests.get("media")
+        library_unchanged = library_digest == recorded_digests.get("library")
+        if media_unchanged and library_unchanged:
+            if normalized_mode == "strict" and state.get("localOverlay"):
+                # A verified dataset proves the overlay is gone (the library matches the
+                # published one again), so the marker must not outlive it.
+                write_sync_state(state_path, {key: value for key, value in state.items() if key != "localOverlay"})
             return {"loaded": loaded, "errors": []}
-        snapshot_root = Path(state["snapshotRoot"])
-        targets = [
-            media,
-            snapshot_root / "staging" / state["datasetVersion"] / "media",
-            snapshot_root / "releases" / state["datasetVersion"] / "media",
-            snapshot_root / "current" / "media",
-        ]
+        if normalized_mode == "local":
+            # The overlay is transient by design: release snapshots keep the published baseline,
+            # so an image recovery or the next sync always wins over a locally loaded application.
+            targets = [media]
+        else:
+            snapshot_root = Path(state["snapshotRoot"])
+            targets = [
+                media,
+                snapshot_root / "staging" / dataset_version / "media",
+                snapshot_root / "releases" / dataset_version / "media",
+                snapshot_root / "current" / "media",
+            ]
         backups = backup_trees(targets, work / "backup")
         write_runtime_assets_status("updating", "Appstore browsing manifests are being refreshed")
         try:
             replace_media_tree(staged_media, media)
-            paths = stage_snapshot(staged_media, snapshot_root, state["datasetVersion"], "media")
-            refreshed = {
-                **state,
-                "assetDigests": {**state["assetDigests"], "media": digest},
-                "snapshots": {**state["snapshots"], "media": {key: str(value) for key, value in paths.items()}},
-            }
-            validate_saved_asset_snapshot(refreshed, media, library)
+            refreshed_digests = {**recorded_digests, "media": digest}
+            if normalized_mode == "local":
+                refreshed = {
+                    **state,
+                    "assetDigests": {**refreshed_digests, "library": library_digest},
+                    "localOverlay": True,
+                }
+                validate_local_reload_result(media, library)
+            else:
+                paths = stage_snapshot(staged_media, snapshot_root, dataset_version, "media")
+                refreshed = {key: value for key, value in state.items() if key != "localOverlay"}
+                refreshed["assetDigests"] = refreshed_digests
+                refreshed["snapshots"] = {
+                    **state["snapshots"], "media": {key: str(value) for key, value in paths.items()}
+                }
+                validate_saved_asset_snapshot(refreshed, media, library)
             write_sync_state(state_path, refreshed)
-            write_runtime_assets_status("ready", dataset_version=state["datasetVersion"])
+            write_runtime_assets_status("ready", dataset_version=dataset_version)
         except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
             rollback_ok = True
             try:
@@ -3173,9 +3308,15 @@ def main() -> int:
     previous_state: dict[str, object] = {}
     try:
         previous_state = load_sync_state(sync_state_path)
-        baseline_untrusted = bool(previous_state.get("partial")) or bool(
-            previous_state and not _local_runtime_trees_match_state(previous_state)
-        ) or (sync_mode != "build" and previous_availability.get("status") != "ready")
+        # A ``localOverlay`` marks a library that was loaded for verification instead of being
+        # synchronized, so the next sync must treat it as untrusted and restore the published
+        # dataset (and drop the marker) rather than reusing those apps as a baseline.
+        baseline_untrusted = (
+            bool(previous_state.get("partial"))
+            or bool(previous_state.get("localOverlay"))
+            or bool(previous_state and not _local_runtime_trees_match_state(previous_state))
+            or (sync_mode != "build" and previous_availability.get("status") != "ready")
+        )
         if baseline_untrusted:
             log("[platform-assets] local runtime assets do not match recorded sync state; forcing full synchronization")
             if sync_mode != "build":
@@ -3290,6 +3431,7 @@ def main() -> int:
         ):
             unchanged_state = dict(previous_state)
             unchanged_state.pop("lastSyncError", None)
+            unchanged_state.pop("lastSyncErrorCode", None)
             unchanged_state.pop("incompatibility", None)
             unchanged_state.update(
                 syncStatus="ready",
@@ -3558,6 +3700,7 @@ def main() -> int:
             restore_runtime_assets_status(previous_availability, rollback_ok)
         incompatible_state = dict(previous_state)
         incompatible_state.pop("lastSyncError", None)
+        incompatible_state.pop("lastSyncErrorCode", None)
         incompatible_state.update(
             {
                 "syncStatus": "incompatible",
@@ -3586,6 +3729,7 @@ def main() -> int:
             syncStatus="failed",
             lastSyncAttemptAt=datetime.datetime.now(datetime.timezone.utc).isoformat(),
             lastSyncError=str(exc),
+            lastSyncErrorCode=classify_sync_failure(exc),
         )
         try:
             write_sync_state(sync_state_path, failure_state)

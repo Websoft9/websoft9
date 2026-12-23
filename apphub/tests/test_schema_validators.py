@@ -97,11 +97,16 @@ def test_domain_names_accepts_distinct_hosts():
 # ── Edition / appInstall ────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("dist", ["enterprise", "", "COMMUNITY"])
-def test_edition_requires_community(dist):
+@pytest.mark.parametrize("dist", ["community", "enterprise", "COMMUNITY"])
+def test_edition_accepts_valid_distribution_identifiers(dist):
+    assert Edition(dist=dist, version="1.0.0").dist == dist
+
+
+@pytest.mark.parametrize("dist", ["", "../community", "invalid edition"])
+def test_edition_rejects_invalid_distribution_identifiers(dist):
     with pytest.raises(CustomException) as error:
         Edition(dist=dist, version="1.0.0")
-    assert "'dist' must be 'community'" in error.value.details
+    assert "Invalid distribution identifier" in error.value.details
 
 
 def test_edition_rejects_blank_version():

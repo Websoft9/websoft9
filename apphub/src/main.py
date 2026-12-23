@@ -15,6 +15,7 @@ from src.api.v1.routers import appstore_sync as api_appstore_sync
 from src.api.v1.routers import auth as api_auth
 from src.api.v1.routers import backup as api_backup
 from src.api.v1.routers import compose_app as api_compose_app
+from src.api.v1.routers import domains as api_domains
 from src.api.v1.routers import host_access as api_host_access
 from src.api.v1.routers import integrations as api_integrations
 from src.api.v1.routers import logs as api_logs
@@ -30,8 +31,9 @@ from src.core.api_key_auth import should_skip_api_key_auth
 from src.core.config import ConfigManager
 from src.core.exception import CustomException
 from src.core.logger import clear_logging_context, logger, set_request_id
-from src.core.request_auth import has_valid_internal_gateway_auth
+from src.core.request_auth import has_valid_internal_gateway_auth, require_operator_session
 from src.schemas.errorResponse import ErrorResponse
+from src.services.apps_stream_cache import apps_stream_cache
 from src.services.platform_readiness import PlatformReadinessService
 from src.services.product_runtime_state import read_release_channel
 from src.services.release_checker import ReleaseVersionChecker
@@ -117,6 +119,12 @@ async def request_logging_context(request: Request, call_next):
     set_request_id(request_id)
     try:
         response = await call_next(request)
+        if request.method in {'POST', 'PUT', 'PATCH', 'DELETE'} and response.status_code < 400:
+            route = getattr(request.scope.get('route'), 'path', '')
+            if route.startswith(('/apps/{app_id}/', '/compose-apps/{app_id}', '/backup/restore/', '/proxys/')) and not (
+                '/access/credentials/' in route or route.endswith('/custom-fields') or '/images/' in route
+            ):
+                apps_stream_cache.invalidate(request.path_params.get('app_id'))
         response.headers.setdefault("x-request-id", request_id)
         return response
     finally:
@@ -195,7 +203,7 @@ def remove_422_responses():
 async def custom_exception_handler(request, exc: CustomException):
     return JSONResponse(
         status_code=exc.status_code,
-        content=ErrorResponse(message=exc.message, details=exc.details).model_dump(),
+        content=ErrorResponse(message=exc.message, details=exc.details, code=getattr(exc, "code", None)).model_dump(),
     )
 
 
@@ -210,21 +218,24 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
     )
 
 
-app.include_router(api_app.router, tags=["apps"])
+operator_session = [Depends(require_operator_session)]
+app.include_router(api_app.router, tags=["apps"], dependencies=operator_session)
 app.include_router(api_auth.router, tags=["auth"])
 app.include_router(api_host_access.router, tags=["host-access"])
 app.include_router(api_myapp_volume_browse.router, tags=["myapp-volume-browse"])
-app.include_router(api_integrations.router, tags=["integrations"])
+app.include_router(api_integrations.router, tags=["integrations"], dependencies=operator_session)
 app.include_router(api_logs.router, tags=["logs"])
 app.include_router(api_overview.router, tags=["overview"])
 app.include_router(api_services.router, tags=["services"])
-app.include_router(api_proxy.router, tags=["proxys"])
+app.include_router(api_proxy.router, tags=["proxys"], dependencies=operator_session)
 app.include_router(api_backup.router, tags=["backup"])
-app.include_router(api_settings.router, tags=["settings"])
+app.include_router(api_settings.router, tags=["settings"], dependencies=operator_session)
+app.include_router(api_settings.internal_router, tags=["settings-internal"])
 app.include_router(api_compose_app.router, tags=["compose-apps"])
-app.include_router(api_appstore_sync.router, tags=["appstore-sync"])
+app.include_router(api_appstore_sync.router, tags=["appstore-sync"], dependencies=operator_session)
 app.include_router(api_setup_wizard.router, tags=["setup-wizard"])
 app.include_router(api_scheduled_tasks.router, tags=["scheduled-tasks"])
 app.include_router(api_ports.router, tags=["ports"])
+app.include_router(api_domains.router, tags=["domains"])
 
 remove_422_responses()

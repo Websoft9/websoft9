@@ -9,7 +9,7 @@ from typing import Any
 import jwt
 import keyring
 
-from src.core.exception import CustomException
+from src.core.exception import CustomException, is_disk_full_error, remote_service_error
 from src.core.logger import logger
 from src.external.nginx_proxy_manager_api import NginxProxyManagerAPI
 from src.services.integration_credentials import IntegrationCredentialProvider
@@ -141,6 +141,9 @@ class ProxyManager:
 
         logger.access(f"Extracted error details: {details}")
 
+        if is_disk_full_error(details):
+            raise remote_service_error(details)
+
         if response.status_code >= 500:
             logger.error(f"Nginx Proxy Manager API Error:{response.status_code}:{details}")
             raise CustomException(
@@ -154,6 +157,78 @@ class ProxyManager:
             message="Invalid Request",
             details=details,
         )
+
+    _WEBSoft9_META_KEY = "websoft9"
+    _PRIMARY_DOMAIN_META_KEY = "primary_domain"
+
+    @classmethod
+    def primary_domain_from_host(cls, proxy_host: dict | None) -> str | None:
+        if not isinstance(proxy_host, dict):
+            return None
+        meta = proxy_host.get("meta")
+        if isinstance(meta, str):
+            try:
+                meta = json.loads(meta)
+            except (TypeError, ValueError):
+                meta = None
+        if not isinstance(meta, dict):
+            return None
+        namespace = meta.get(cls._WEBSoft9_META_KEY)
+        if not isinstance(namespace, dict):
+            return None
+        domain = namespace.get(cls._PRIMARY_DOMAIN_META_KEY)
+        if not isinstance(domain, str) or not domain.strip():
+            return None
+        domain = domain.strip()
+        return domain if domain in (proxy_host.get("domain_names") or []) else None
+
+    def _update_proxy_meta(self, proxy_id: int, mutate) -> dict | None:
+        req_json = self.get_proxy_host_by_id(proxy_id)
+        if req_json is None:
+            raise CustomException(status_code=404, message="Invalid Request", details=f"Proxy host:{proxy_id} not found")
+        meta = req_json.get("meta")
+        if isinstance(meta, str):
+            try:
+                meta = json.loads(meta)
+            except (TypeError, ValueError):
+                meta = {}
+        meta = dict(meta) if isinstance(meta, dict) else {}
+        namespace = meta.get(self._WEBSoft9_META_KEY)
+        namespace = dict(namespace) if isinstance(namespace, dict) else {}
+        mutate(namespace)
+        if namespace:
+            meta[self._WEBSoft9_META_KEY] = namespace
+        else:
+            meta.pop(self._WEBSoft9_META_KEY, None)
+        req_json["meta"] = meta
+        for key in (
+            "id",
+            "created_on",
+            "modified_on",
+            "owner_user_id",
+            "enabled",
+            "certificate",
+            "owner",
+            "access_list",
+            "use_default_location",
+            "ipv6",
+        ):
+            req_json.pop(key, None)
+        response = self.nginx.update_proxy_host(proxy_id=proxy_id, json=req_json)
+        if response.status_code == 200:
+            payload = response.json()
+            return payload if isinstance(payload, dict) else None
+        self._handler_nginx_error(response)
+        return None
+
+    def set_primary_domain(self, proxy_id: int, domain: str) -> dict | None:
+        return self._update_proxy_meta(
+            proxy_id,
+            lambda namespace: namespace.__setitem__(self._PRIMARY_DOMAIN_META_KEY, domain.strip()),
+        )
+
+    def clear_primary_domain(self, proxy_id: int) -> dict | None:
+        return self._update_proxy_meta(proxy_id, lambda namespace: namespace.pop(self._PRIMARY_DOMAIN_META_KEY, None))
 
     @staticmethod
     def to_proxy_host_response(proxy_host: dict | None):
@@ -170,6 +245,7 @@ class ProxyManager:
         return {
             "proxy_id": proxy_host.get("proxy_id") or proxy_host.get("id"),
             "domain_names": proxy_host.get("domain_names", []),
+            "enabled": proxy_host.get("enabled", True),
             "certificate_id": proxy_host.get("certificate_id") or certificate.get("id"),
             "certificate_name": certificate_name,
             "ssl_forced": bool(proxy_host.get("ssl_forced")),

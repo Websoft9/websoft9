@@ -5,6 +5,7 @@ from dotenv import dotenv_values, set_key
 
 from src.core.exception import CustomException
 from src.core.logger import logger
+from src.utils.env_file import has_compose_env_reference, quote_compose_interpolated_env_value
 
 
 class EnvHelper:
@@ -50,9 +51,13 @@ class EnvHelper:
             logger.error(f"Error getting {key} from {self.dotenv_path}")
             raise CustomException() from None
 
-    def set_value(self, key, value):
+    def set_value(self, key, value, *, compose_interpolation: bool = False):
         try:
-            set_key(self.dotenv_path, key, value)
+            text = str(value)
+            if compose_interpolation and has_compose_env_reference(text):
+                set_key(self.dotenv_path, key, quote_compose_interpolated_env_value(text), quote_mode="never")
+            else:
+                set_key(self.dotenv_path, key, value)
         except Exception:
             logger.error(f"Error setting {key} in {self.dotenv_path}")
             raise CustomException() from None

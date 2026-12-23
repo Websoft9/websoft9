@@ -1,5 +1,5 @@
 import re
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from pydantic import BaseModel, Field, ValidationInfo, field_validator
 
@@ -13,8 +13,8 @@ class Edition(BaseModel):
     @field_validator('dist')
     @classmethod
     def validate_dist(cls, v):
-        if v != 'community':
-            raise CustomException(400, "Invalid Request", "'dist' must be 'community'.")
+        if not v or not v.isascii() or not v[0].isalnum() or not all(char.isalnum() or char in "._-" for char in v):
+            raise CustomException(400, "Invalid Request", "Invalid distribution identifier.")
         return v
 
     @field_validator('version')
@@ -23,6 +23,27 @@ class Edition(BaseModel):
         if not v.strip():
             raise CustomException(400, "Invalid Request", "'version' cannot be empty.")
         return v
+
+
+class InstallPortGroup(BaseModel):
+    id: str
+    mapped_port: int | None = Field(None, ge=1, le=65535)
+    domains: list[str] = Field(default_factory=list)
+    primary_domain: str | None = None
+
+
+class RegistryAuth(BaseModel):
+    username: str = Field(..., min_length=1, max_length=256)
+    password: str = Field(..., min_length=1, max_length=1024)
+
+
+class ExternalDatabaseConfig(BaseModel):
+    driver: str = Field(..., min_length=1, max_length=64)
+    host: str = Field(..., min_length=1, max_length=253)
+    port: int = Field(..., ge=1, le=65535)
+    database: Optional[str] = Field(None, max_length=128)
+    user: str = Field(..., min_length=1, max_length=128)
+    password: str = Field(..., min_length=1, max_length=1024)
 
 
 class appInstall(BaseModel):
@@ -53,6 +74,14 @@ class appInstall(BaseModel):
         None, description="The settings for the app", json_schema_extra={"example": {"W9_HTTP_PORT_SET": "9001"}}
     )
     profile: Optional[str] = Field(None, description="Optional locally published installation profile")
+    external_databases: Optional[dict[str, ExternalDatabaseConfig]] = Field(
+        None,
+        description="V3 external database selections keyed by database service key.",
+    )
+    port_groups: list[InstallPortGroup] | None = None
+    direct_host: str | None = Field(None, max_length=253)
+    package_revision: str | None = Field(None, pattern=r"^[0-9a-f]{64}$")
+    registry_auth: RegistryAuth | None = None
 
     @field_validator('app_name')
     @classmethod
@@ -82,6 +111,16 @@ class appInstall(BaseModel):
             raise CustomException(400, "Invalid Request", "Invalid installation profile.")
         return v
 
+    @field_validator('external_databases')
+    @classmethod
+    def validate_external_databases(cls, v):
+        if v is None:
+            return v
+        for service in v:
+            if not isinstance(service, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", service):
+                raise CustomException(400, "Invalid Request", "Invalid external database service.")
+        return v
+
     @field_validator('domain_names')
     @classmethod
     def validate_domain_names(cls, v: list[str], info: ValidationInfo) -> list[str]:
@@ -90,7 +129,7 @@ class appInstall(BaseModel):
             if not item.strip():
                 raise CustomException(400, "Invalid Request", "domain_names' cannot be empty string.")
 
-        if not v:
+        if not v and info.data.get('proxy_enabled'):
             raise CustomException(400, "Invalid Request", "domain_names' cannot be empty.")
 
         values = info.data or {}
@@ -107,8 +146,12 @@ class appInstall(BaseModel):
 
 class ExternalDatabaseConnectionTestRequest(BaseModel):
     app_name: str = Field(..., min_length=1)
+    app_origin: Literal["local"] | None = None
     app_version: str = Field(..., min_length=1)
-    profile: str = Field(..., min_length=1)
+    profile: Optional[str] = Field(None, min_length=1)
+    service: Optional[str] = Field(None, min_length=1)
+    driver: Optional[str] = Field(None, min_length=1)
+    database: Optional[str] = Field(None, min_length=1)
     host: str = Field(..., min_length=1)
     port: int = Field(..., ge=1, le=65535)
     database_name: Optional[str] = Field(None, min_length=1)

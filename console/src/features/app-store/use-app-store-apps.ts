@@ -28,11 +28,17 @@ async function fetchAppStoreAppsFromStaticAssets(apiLocale: string) {
 }
 
 async function fetchAppStoreApps(apiLocale: string) {
-    return fetchAppStoreWithFallback(
-        `/api/apps/available/${apiLocale}`,
-        'Failed to load app store data',
-        () => fetchAppStoreAppsFromStaticAssets(apiLocale),
-    )
+    const [official, local] = await Promise.allSettled([
+        fetchAppStoreWithFallback<AppStoreApp[]>(
+            `/api/apps/available/${apiLocale}`,
+            'Failed to load app store data',
+            () => fetchAppStoreAppsFromStaticAssets(apiLocale),
+        ),
+        fetchAppStoreJson<AppStoreApp[]>('/api/apps/local/available', 'Failed to load local apps'),
+    ])
+    const localApps = local.status === 'fulfilled' && Array.isArray(local.value) ? local.value : []
+    if (official.status === 'rejected' && localApps.length === 0) throw official.reason
+    return [...(official.status === 'fulfilled' ? official.value : []), ...localApps]
 }
 
 export function useAppStoreApps() {
