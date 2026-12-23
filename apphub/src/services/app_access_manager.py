@@ -102,6 +102,14 @@ class AppAccessManager:
         except Exception:
             return {}
 
+    def _read_nginx_proxy_config(self, app_id: str) -> str:
+        try:
+            content = GiteaManager().get_file_raw_from_repo(app_id, "src/nginx-proxy.conf")
+        except Exception as exc:
+            logger.warning(f"Unable to read nginx proxy config for {app_id}: {exc}")
+            return ""
+        return content if isinstance(content, str) else ""
+
     def get_access_overview(self, app_id: str, endpoint_id: int | None = None, *,
                             public_host: str | None = None) -> AppAccessOverviewResponse:
         snapshot = load_installed_app_snapshot(app_id, repository_factory=GiteaManager)
@@ -996,8 +1004,13 @@ class AppAccessManager:
             proxy_manager.check_proxy_host_exists(domains, exclude_proxy_id=proxy_id)
             settings = dict(domain_names=domains, forward_host=group.forward_host, forward_port=group.container_port,
                             forward_scheme=group.domain_scheme, certificate_id=certificate_id, ssl_forced=ssl_forced)
-            result = (proxy_manager.create_proxy_by_app(**settings) if proxy_id is None else
-                      proxy_manager.update_proxy_host_settings(proxy_id=proxy_id, **settings))
+            result = (
+                proxy_manager.create_proxy_by_app(
+                    **settings, advanced_config=self._read_nginx_proxy_config(app_id),
+                )
+                if proxy_id is None
+                else proxy_manager.update_proxy_host_settings(proxy_id=proxy_id, **settings)
+            )
             primary_changed = not group.primary_domain or bool(
                 previous and group.primary_domain in previous.domain_names
             )
@@ -1127,6 +1140,7 @@ class AppAccessManager:
             forward_scheme=profile.forward_scheme,
             certificate_id=certificate_id,
             ssl_forced=ssl_forced,
+            advanced_config=self._read_nginx_proxy_config(app_id),
         )
         if native_wordpress:
             try:

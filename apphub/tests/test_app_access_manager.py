@@ -204,6 +204,7 @@ def test_save_declared_domain_uses_selected_web_port(monkeypatch):
     monkeypatch.setattr(manager, "_read_template", lambda *_: {"services": {"kong": {"scope": "public", "ports": [port]}}})
     repository = Mock()
     repository.read_repo_text_file.return_value = {"sha": "original", "content": ""}
+    repository.get_file_raw_from_repo.return_value = "proxy_set_header X-Test 1;\n"
     monkeypatch.setattr(app_access_manager_module, "GiteaManager", lambda: repository)
     group = manager._declared_port_group(
         "kong", port, port["endpoints"], {}, "sample-kong",
@@ -217,6 +218,7 @@ def test_save_declared_domain_uses_selected_web_port(monkeypatch):
     redeploy.assert_called_once_with(app_access_manager_module.AppManger(), "sample", None)
     assert proxy.return_value.create_proxy_by_app.call_args.kwargs["forward_port"] == 8001
     assert proxy.return_value.create_proxy_by_app.call_args.kwargs["forward_host"] == "sample-kong"
+    assert proxy.return_value.create_proxy_by_app.call_args.kwargs["advanced_config"] == "proxy_set_header X-Test 1;\n"
     repository.update_env_variables.reset_mock()
     repository.read_repo_text_file.return_value["content"] = "KONG_ADMIN_GUI_API_URL=https://api.example.test\n"
     manager._write_declared_domain_environment("sample", SimpleNamespace(env={}), group, "api.example.test", 5)
@@ -228,6 +230,27 @@ def test_save_declared_domain_uses_selected_web_port(monkeypatch):
     with pytest.raises(app_access_manager_module.CustomException) as exc:
         manager.save_domain_binding("sample", ["api.example.test"], None, proxy_id=99, service="kong", container_port=8001)
     assert exc.value.status_code == 404
+
+
+def test_save_domain_binding_forwards_nginx_proxy_config(monkeypatch):
+    manager = AppAccessManager()
+    proxy = Mock()
+    proxy.return_value.create_proxy_by_app.return_value = {"id": 22}
+    proxy.to_proxy_host_response.side_effect = lambda result: result
+    monkeypatch.setattr(app_access_manager_module, "ProxyManager", proxy)
+    app_manager = Mock()
+    app_manager.get_app_by_id.return_value = SimpleNamespace()
+    monkeypatch.setattr(app_access_manager_module, "AppManger", lambda: app_manager)
+    profile = AppAccessProfile(enabled=True, forward_host="demo-web", forward_port=80, forward_scheme="http")
+    monkeypatch.setattr(manager, "_resolve_profile", lambda *_: profile)
+    monkeypatch.setattr(manager, "_resolve_builtin_profile", lambda *_: None)
+    monkeypatch.setattr(manager, "_get_proxy_hosts", lambda *_: [])
+    repository = Mock()
+    repository.get_file_raw_from_repo.return_value = "proxy_set_header X-Test 1;\n"
+    monkeypatch.setattr(app_access_manager_module, "GiteaManager", lambda: repository)
+
+    assert manager.save_domain_binding("demo", ["demo.example.test"], None) == {"id": 22}
+    assert proxy.return_value.create_proxy_by_app.call_args.kwargs["advanced_config"] == "proxy_set_header X-Test 1;\n"
 
 
 def test_declared_root_url_persists_in_npm_meta_without_changing_env(monkeypatch):

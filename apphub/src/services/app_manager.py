@@ -1901,10 +1901,19 @@ class AppManger:
             if declared_runtime:
                 if declared_runtime["routes"]:
                     proxy_manager = ProxyManager()
+                    advanced_config_path = os.path.join(app_tmp_dir_path, "src", "nginx-proxy.conf")
+                    advanced_config = (
+                        FileHelper.read_file(advanced_config_path)
+                        if os.path.exists(advanced_config_path)
+                        else ""
+                    )
                     for _, route_domains, target, forward_port in declared_runtime["routes"]:
                         add_installing_logs(app_uuid, "Configuring the domain", f"Configuring reverse proxy for {target}:{forward_port}")
                         forward_scheme = declared_runtime["route_schemes"][(target, forward_port)]
-                        proxy = proxy_manager.create_proxy_by_app(route_domains, target, forward_port, forward_scheme=forward_scheme)
+                        proxy = proxy_manager.create_proxy_by_app(
+                            route_domains, target, forward_port, advanced_config,
+                            forward_scheme=forward_scheme,
+                        )
                         if isinstance(proxy, dict) and proxy.get("id") is not None:
                             created_proxy_ids.append(proxy["id"])
                             primary_domain = (declared_runtime.get("route_primary_domains") or {}).get((target, forward_port))

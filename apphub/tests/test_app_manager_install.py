@@ -506,6 +506,8 @@ def test_wordpress_push_receives_declared_runtime(install, monkeypatch):
     app_dir.mkdir()
     (app_dir / '.env').write_text('WORDPRESS_DB_PASSWORD=template-default\n')
     (app_dir / 'docker-compose.yml').write_text('services: {}\n')
+    (app_dir / 'src').mkdir()
+    (app_dir / 'src' / 'nginx-proxy.conf').write_text('proxy_set_header X-Test 1;\n')
     (app_dir / 'variables.json').write_text(json.dumps({'name': 'wordpress', 'services': {
         'wordpress': {'ports': [{'port': 80, 'endpoints': [{'roles': ['admin'], 'path': '/wp-admin'}]}]},
     }}))
@@ -555,6 +557,7 @@ def test_wordpress_push_receives_declared_runtime(install, monkeypatch):
     assert len(install.state.pushed) == 1
     assert install.state.secrets == []
     assert install.proxy.created[0]['forward_port'] == 80
+    assert install.proxy.created[0]['advanced_config'] == 'proxy_set_header X-Test 1;\n'
 
 
 def test_push_preserves_compose_interpolation_for_declared_environment(install, monkeypatch):
