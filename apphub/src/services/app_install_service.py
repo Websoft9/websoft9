@@ -17,6 +17,7 @@ from src.core.exception import CustomException
 from src.schemas.appInstall import appInstall
 from src.schemas.appInstallAcceptedResponse import AppInstallAcceptedResponse
 from src.services.app_manager import AppManger
+from src.services.apps_stream_cache import apps_stream_cache
 from src.services.appstore_availability import require_appstore_assets
 from src.services.common_check import install_validate
 from src.services.service_package import resolve_service_package, service_package_revision
@@ -58,11 +59,13 @@ def accept_store_install(
         )
         domain_reservation = reserve_install_domains(requested_domains, app_install.app_id)
         tracked_app_id, tracking_id = app_manager.create_installation_tracking(app_install, library_path)
+        apps_stream_cache.invalidate(tracked_app_id)
 
         def deploy():
             try:
                 app_manager.install_app(app_install, endpoint_id, tracked_app_id, tracking_id, library_path)
             finally:
+                apps_stream_cache.invalidate(tracked_app_id)
                 release_install_domains(domain_reservation)
                 if workspace is not None:
                     workspace.cleanup()

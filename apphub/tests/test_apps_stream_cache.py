@@ -79,3 +79,44 @@ def test_apps_stream_cache_serves_stale_snapshot_on_refresh_failure(monkeypatch)
 
     assert second.apps == first.apps
     assert second.digest == first.digest
+
+
+def test_digest_ignores_only_mount_and_volume_order():
+    volumes = [{'Name': 'z'}, {'Name': 'a'}]
+    mounts = [{'Destination': '/z'}, {'Destination': '/a'}]
+    apps = [{'status': 1, 'volumes': volumes, 'containers': [{'Mounts': mounts}]}]
+    digest = AppsStreamCache._compute_digest(apps)
+    assert volumes[0]['Name'] == 'z'
+    volumes.reverse()
+    mounts.reverse()
+    assert AppsStreamCache._compute_digest(apps) == digest
+    apps[0]['status'] = 2
+    assert AppsStreamCache._compute_digest(apps) != digest
+
+
+def test_invalidation_during_refresh_cannot_restore_old_list(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    started, release = Event(), Event()
+    cache = AppsStreamCache()
+
+    class Manager:
+        def get_apps(self, endpoint_id, locale):
+            if not started.is_set():
+                started.set()
+                assert release.wait(3)
+                return [{'status': 1}]
+            return [{'status': 2}]
+
+    monkeypatch.setattr(apps_stream_cache_module, '_build_app_manager', Manager)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        previous = executor.submit(cache.get_snapshot, None, 'zh')
+        assert started.wait(3)
+        cache.invalidate('sample')
+        try:
+            assert cache.get_snapshot(None, 'zh').apps == [{'status': 2}]
+        finally:
+            release.set()
+        assert previous.result().apps == [{'status': 2}]
+    assert cache.get_snapshot(None, 'zh').apps == [{'status': 2}]

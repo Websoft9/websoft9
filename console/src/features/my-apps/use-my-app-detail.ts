@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 
-import type { MyApp } from './use-my-apps'
+import { loadDetailWithSnapshots, type MyApp } from './use-my-apps'
 
 export type MyAppDetail = MyApp & {
     endpointId?: number
@@ -43,7 +43,7 @@ export function useMyAppDetail(appId: string | undefined) {
 
     return useQuery<MyAppDetail, MyAppDetailError>({
         queryKey: ['my-app-detail', appId, apiLocale],
-        queryFn: async () => fetchMyAppDetail(appId ?? '', apiLocale),
+        queryFn: ({ client, queryKey }) => loadDetailWithSnapshots(client, queryKey, () => fetchMyAppDetail(appId ?? '', apiLocale)),
         enabled: Boolean(appId),
         staleTime: 10_000,
     })

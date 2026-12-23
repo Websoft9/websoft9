@@ -60,6 +60,7 @@ from src.services.external_database import (
 )
 from src.services.gitea_manager import GiteaManager
 from src.services.image_prewarm import ImagePrewarmService, prewarm_selection_key
+from src.services.installed_app_state import share_installed_app_reads
 from src.services.install_profile import (
     get_external_database_type,
     is_external_database_profile,
@@ -192,8 +193,11 @@ def refresh_local_apps():
 def get_apps(
     endpointId: int = Query(None, description="Endpoint ID to get apps from. If not set, get apps from the local endpoint"),
     locale: str = Query("en", description="Language used to resolve installed app media", pattern="^(zh|en)(-[A-Za-z]{2})?$"),
+    refresh: bool = False,
 ):
-    return AppManger().get_apps(endpointId, locale)
+    if refresh:
+        apps_stream_cache.invalidate()
+    return apps_stream_cache.get_snapshot(endpointId, locale, allow_stale=False).apps
 
 
 @router.get(
@@ -221,7 +225,7 @@ async def stream_apps(
             sleep_seconds = 5.0
 
             try:
-                snapshot = apps_stream_cache.get_snapshot(endpointId, locale, force_refresh=last_digest is None)
+                snapshot = await asyncio.to_thread(apps_stream_cache.get_snapshot, endpointId, locale)
                 sleep_seconds = min(max(snapshot.refresh_interval_seconds, 1.0), 5.0)
 
                 if snapshot.digest != last_digest:
@@ -284,7 +288,8 @@ def get_app_by_id(
     ),
     locale: str = Query("en", description="Language used to resolve installed app media", pattern="^(zh|en)(-[A-Za-z]{2})?$"),
 ):
-    return AppManger().get_app_by_id(app_id, endpointId, locale)
+    with share_installed_app_reads(endpointId):
+        return AppManger().get_app_by_id(app_id, endpointId, locale)
 
 
 @router.get(
@@ -302,7 +307,8 @@ def get_app_access(
     app_id: str = Path(..., description="App ID to inspect access for"),
     endpointId: int = Query(None, description="Endpoint ID to inspect app details from. If not set, use the local endpoint"),
 ):
-    return AppAccessManager().get_access_overview(app_id, endpointId, public_host=request.url.hostname)
+    with share_installed_app_reads(endpointId):
+        return AppAccessManager().get_access_overview(app_id, endpointId, public_host=request.url.hostname)
 
 
 @router.get(
@@ -323,7 +329,8 @@ def get_app_databases(
     app_id: str = Path(..., description="App ID to inspect databases for"),
     endpointId: int = Query(None, description="Endpoint ID to inspect the app from. If not set, use the local endpoint"),
 ):
-    return AppDatabaseManager().get_databases(app_id, endpointId)
+    with share_installed_app_reads(endpointId):
+        return AppDatabaseManager().get_databases(app_id, endpointId)
 
 
 @router.post(
@@ -684,6 +691,7 @@ async def install_compose_app(
 ):
     validate_compose_installation(payload)
     tracked_app_id, tracking_id = prepare_compose_install_tracking(payload)
+    apps_stream_cache.invalidate(tracked_app_id)
     Thread(target=install_compose_application, args=(payload, endpointId, tracked_app_id, tracking_id), daemon=True).start()
     return ComposeInstallAcceptedResponse(
         message="Success",
@@ -872,6 +880,7 @@ async def app_redeploy(
                 }
             )
         finally:
+            apps_stream_cache.invalidate(app_id)
             # 确保流结束
             await queue.put({"type": "end"})  # 冗余保障
 

@@ -14,6 +14,7 @@ from src.schemas.appComposeInstall import (
     ComposeValidationResponse,
 )
 from src.services.app_manager import AppManger
+from src.services.apps_stream_cache import apps_stream_cache
 from src.services.compose_format import format_compose_text
 from src.services.app_status import (
     add_installing_logs,
@@ -314,5 +315,6 @@ def install_compose_application(
         logger.error(f"Compose installation failed for {app_id}: {exc}")
         raise CustomException() from exc
     finally:
+        apps_stream_cache.invalidate(app_id)
         if workspace_path and os.path.isdir(os.path.dirname(workspace_path)):
             shutil.rmtree(os.path.dirname(workspace_path), ignore_errors=True)

@@ -33,6 +33,7 @@ from src.core.exception import CustomException
 from src.core.logger import clear_logging_context, logger, set_request_id
 from src.core.request_auth import has_valid_internal_gateway_auth, require_operator_session
 from src.schemas.errorResponse import ErrorResponse
+from src.services.apps_stream_cache import apps_stream_cache
 from src.services.platform_readiness import PlatformReadinessService
 from src.services.product_runtime_state import read_release_channel
 from src.services.release_checker import ReleaseVersionChecker
@@ -118,6 +119,12 @@ async def request_logging_context(request: Request, call_next):
     set_request_id(request_id)
     try:
         response = await call_next(request)
+        if request.method in {'POST', 'PUT', 'PATCH', 'DELETE'} and response.status_code < 400:
+            route = getattr(request.scope.get('route'), 'path', '')
+            if route.startswith(('/apps/{app_id}/', '/compose-apps/{app_id}', '/backup/restore/', '/proxys/')) and not (
+                '/access/credentials/' in route or route.endswith('/custom-fields') or '/images/' in route
+            ):
+                apps_stream_cache.invalidate(request.path_params.get('app_id'))
         response.headers.setdefault("x-request-id", request_id)
         return response
     finally:

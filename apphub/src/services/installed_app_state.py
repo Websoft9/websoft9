@@ -11,7 +11,11 @@ from __future__ import annotations
 import json
 import re
 import threading
-from concurrent.futures import ThreadPoolExecutor
+import time
+from collections import OrderedDict
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Iterable
 
@@ -48,7 +52,7 @@ def read_repo_text(app_id: str, path: str) -> str:
 
 @dataclass
 class InstalledAppSnapshot:
-    """Request-scoped cache of the installed repository files for one app.
+    """Cache of the installed repository files for one app.
 
     Reading each file through Gitea costs one round trip. Keeping the raw
     contents on the snapshot lets identity, access and database resolution
@@ -60,6 +64,7 @@ class InstalledAppSnapshot:
     repository_factory: Any = None
     _raw: dict[str, str] = field(default_factory=dict, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    _pending: dict[str, Future[str]] = field(default_factory=dict, repr=False)
 
     def raw(self, path: str) -> str:
         if not path:
@@ -67,15 +72,29 @@ class InstalledAppSnapshot:
         with self._lock:
             if path in self._raw:
                 return self._raw[path]
-        if self.repository_factory is not None:
-            try:
-                text = self.repository_factory().get_file_raw_from_repo(self.app_id, path) or ""
-            except Exception:
-                text = ""
-        else:
-            text = read_repo_text(self.app_id, path)
-        with self._lock:
-            self._raw[path] = text
+            pending = self._pending.get(path)
+            if pending is None:
+                pending = self._pending[path] = Future()
+                owner = True
+            else:
+                owner = False
+        if not owner:
+            return pending.result()
+        text = ""
+        try:
+            factory = self.repository_factory or GiteaManager
+            content = factory().get_file_raw_from_repo(self.app_id, path)
+            if content is None:
+                return ""
+            text = content
+            with self._lock:
+                self._raw[path] = text
+        except Exception:
+            return ""
+        finally:
+            with self._lock:
+                self._pending.pop(path)
+            pending.set_result(text)
         return text
 
     def prefetch(self, paths: Iterable[str]) -> None:
@@ -121,9 +140,48 @@ class InstalledAppSnapshot:
         return {}
 
 
+_read_scope: ContextVar[tuple[int | None] | None] = ContextVar('installed_app_read_scope', default=None)
+_snapshots: OrderedDict[tuple, tuple[float, InstalledAppSnapshot]] = OrderedDict()
+_snapshot_lock = threading.Lock()
+_SNAPSHOT_TTL = 20.0
+_MAX_SNAPSHOTS = 256
+
+
+@contextmanager
+def share_installed_app_reads(endpoint_id: int | None):
+    token = _read_scope.set((endpoint_id,))
+    try:
+        yield
+    finally:
+        _read_scope.reset(token)
+
+
+def invalidate_installed_app_reads(app_id: str | None = None):
+    with _snapshot_lock:
+        for key in list(_snapshots):
+            if app_id is None or key[1] == app_id:
+                del _snapshots[key]
+
+
+def _installed_snapshot(app_id: str, repository_factory: Any) -> InstalledAppSnapshot:
+    scope = _read_scope.get()
+    if scope is None:
+        return InstalledAppSnapshot(app_id, repository_factory)
+    key = (scope[0], app_id, repository_factory or GiteaManager)
+    with _snapshot_lock:
+        now = time.monotonic()
+        while _snapshots and next(iter(_snapshots.values()))[0] <= now:
+            _snapshots.popitem(last=False)
+        if key not in _snapshots:
+            if len(_snapshots) >= _MAX_SNAPSHOTS:
+                _snapshots.popitem(last=False)
+            _snapshots[key] = (now + _SNAPSHOT_TTL, InstalledAppSnapshot(app_id, repository_factory))
+        return _snapshots[key][1]
+
+
 def load_installed_app_snapshot(app_id: str, *, prefetch: bool = True,
                                 repository_factory: Any = None) -> InstalledAppSnapshot:
-    snapshot = InstalledAppSnapshot(app_id, repository_factory=repository_factory)
+    snapshot = _installed_snapshot(app_id, repository_factory)
     if prefetch:
         snapshot.prefetch(("variables.json", ".env", "docker-compose.yml"))
     return snapshot

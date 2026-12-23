@@ -8,6 +8,8 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from src.services.installed_app_state import (
     derive_identity,
+    invalidate_installed_app_reads,
+    share_installed_app_reads,
     load_installed_app_snapshot,
     parse_env_text,
     read_installed_compose,
@@ -15,6 +17,64 @@ from src.services.installed_app_state import (
     read_installed_template,
     resolve_declared_port,
 )
+
+
+def test_shared_reads_coalesce_and_isolate_writes():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    started, release = Event(), Event()
+    calls = []
+
+    class Repository:
+        def get_file_raw_from_repo(self, app_id, path):
+            calls.append(path)
+            started.set()
+            assert release.wait(3)
+            return '{}'
+
+    def load():
+        return load_installed_app_snapshot('sample', prefetch=False, repository_factory=Repository)
+
+    with share_installed_app_reads(None):
+        snapshot = load()
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            first = executor.submit(snapshot.raw, 'variables.json')
+            assert started.wait(3)
+            second = executor.submit(load().raw, 'variables.json')
+            release.set()
+            assert first.result() == second.result() == '{}'
+        assert calls == ['variables.json']
+        invalidate_installed_app_reads('sample')
+        assert load() is not snapshot
+    assert load() is not load()
+
+
+def test_missing_file_is_retried_in_shared_snapshot():
+    from unittest.mock import Mock
+    from src.services.installed_app_state import InstalledAppSnapshot
+
+    factory = Mock()
+    factory.return_value.get_file_raw_from_repo.side_effect = [None, "ready"]
+    snapshot = InstalledAppSnapshot("demo", factory)
+    assert snapshot.raw("variables.json") == ""
+    assert snapshot.raw("variables.json") == "ready"
+    assert snapshot.raw("variables.json") == "ready"
+
+
+def test_failed_read_can_retry():
+    class Repository:
+        failed = False
+
+        def get_file_raw_from_repo(self, app_id, path):
+            if not Repository.failed:
+                Repository.failed = True
+                raise RuntimeError('temporarily unavailable')
+            return '{}'
+
+    snapshot = load_installed_app_snapshot('sample', prefetch=False, repository_factory=Repository)
+    assert snapshot.raw('variables.json') == ''
+    assert snapshot.raw('variables.json') == '{}'
 
 
 def _template(name, versions, services, dist="community"):

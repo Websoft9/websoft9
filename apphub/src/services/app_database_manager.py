@@ -252,7 +252,7 @@ class AppDatabaseManager:
     def get_databases(self, app_id: str, endpoint_id: int | None = None, *,
                       snapshot: InstalledAppSnapshot | None = None) -> AppDatabasesResponse:
         snapshot = snapshot if snapshot is not None else load_installed_app_snapshot(
-            app_id, repository_factory=GiteaManager
+            app_id, prefetch=False, repository_factory=GiteaManager
         )
         variables = self._read_variables(app_id, snapshot)
         declaration, mode = self._extract_declaration(variables)

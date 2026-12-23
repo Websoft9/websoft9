@@ -28,11 +28,10 @@ import { VolumeFileBrowserDialog } from './volume-file-browser-dialog'
 import { AppSftpDialog } from './app-sftp-dialog'
 import { MyAppComposeWorkspace } from './my-app-compose-workspace'
 import { type MyAppDetail, useMyAppDetail } from './use-my-app-detail'
-import { usesServiceAccessTables } from './use-my-apps'
+import { usesServiceAccessTables, type MyApp } from './use-my-apps'
 import { useAppDatabases } from './use-app-databases'
 import { buildDatabaseRows, formatDatabaseNames, formatDatabaseRoles, formatDatabaseTypeLabel } from './my-app-database-rows'
 import { MyAppAccessPanel } from './my-app-access-panel'
-import { useMyAppAccess } from './use-my-app-access'
 import { useMyAppPhpInfo } from './use-my-app-php-info'
 import './my-app-detail-page.css'
 
@@ -968,11 +967,11 @@ export function MyAppDetailPage() {
         return data ? getDatabaseRows(data) : []
     }, [data, databasesAreV2, databasesSettled])
     const detailTabs = useMemo(() => (data ? getDetailTabs(data, resolvedRows.length > 0 || databaseRows.length > 0, showsDatabaseAccess) : ['overview' as const]), [data, resolvedRows.length, databaseRows.length, showsDatabaseAccess])
-    // Warm the access overview as soon as the route is known so opening the tab is instant.
-    useMyAppAccess(appId)
+    const apiLocale = locale.toLowerCase().startsWith('zh') ? 'zh' : 'en'
+    const headerApp = data ?? queryClient.getQueryData<MyApp[]>(['my-apps', apiLocale])?.find((app) => app.app_id === appId)
     const appContainers = data?.containers ?? []
     const portEntries = useMemo(() => getPortEntries(data?.env), [data?.env])
-    const containerStateSummary = useMemo(() => getContainerStateSummary(data?.containers), [data?.containers])
+    const containerStateSummary = useMemo(() => getContainerStateSummary(headerApp?.containers), [headerApp?.containers])
     const sortedVolumes = useMemo(() => {
         const volumes = [...(data?.volumes ?? [])]
         return volumes.sort((a, b) => getVolumeLabel(a).localeCompare(getVolumeLabel(b)))
@@ -1116,10 +1115,8 @@ export function MyAppDetailPage() {
             queryClient.invalidateQueries({ queryKey: ['my-apps'] }),
             queryClient.invalidateQueries({ queryKey: ['my-app-detail', appId] }),
         ])
-        setTimeout(() => {
-            void queryClient.invalidateQueries({ queryKey: ['my-apps'] })
-            void queryClient.invalidateQueries({ queryKey: ['my-app-detail', appId] })
-        }, 1500)
+        void queryClient.invalidateQueries({ queryKey: ['my-app-access', appId], refetchType: 'none' })
+        void queryClient.invalidateQueries({ queryKey: ['my-app-databases', appId] })
     }
 
     const isComposeApp = data?.app_dist === 'compose'
@@ -1381,8 +1378,8 @@ export function MyAppDetailPage() {
                             <div className="appstore-item-content-icon">
                                 <LegacyMyAppLogo
                                     appId={data?.app_id || appId}
-                                    appName={data?.app_name}
-                                    logoUrl={data?.logo_url}
+                                    appName={headerApp?.app_name}
+                                    logoUrl={headerApp?.logo_url}
                                     locale={locale}
                                     size={80}
                                     marginY={0}
@@ -1410,11 +1407,13 @@ export function MyAppDetailPage() {
                                         </IconButton>
                                     ) : null}
                                 </div>
-                                <h5 className="myapps-detail-status" style={{ color: getStatusColor(data?.status ?? 2) }}>
-                                    {getStatusLabel(data?.status ?? 2)}
-                                    {' : '}
-                                    <span className="myapps-detail-status-meta">{containerStateSummary}</span>
-                                </h5>
+                                {headerApp ? (
+                                    <h5 className="myapps-detail-status" style={{ color: getStatusColor(headerApp.status) }}>
+                                        {getStatusLabel(headerApp.status)}
+                                        {' : '}
+                                        <span className="myapps-detail-status-meta">{containerStateSummary}</span>
+                                    </h5>
+                                ) : null}
                             </div>
 
                             {/* Action buttons */}
