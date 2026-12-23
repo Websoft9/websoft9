@@ -11,7 +11,7 @@ import {
     Typography,
 } from '@mui/material'
 import { useQueryClient } from '@tanstack/react-query'
-import { Plug } from 'lucide-react'
+import { Globe, Network, Plug } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useBlocker, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
@@ -21,7 +21,7 @@ import { SurfaceDialog, SurfaceFeedbackToast } from '../../shared/design-system/
 import { getSurfacePalette } from '../../shared/design-system/surface-theme'
 import { getContentScopeContainer, useContentScopeRect } from '../../shared/hooks/useContentScopeRect'
 import { useConnectionUnavailable } from '../../shared/connection/connection-provider'
-import { isPlatformUnavailableError, resolveApiErrorMessage } from '../../shared/lib/api-error'
+import { isPlatformUnavailableError, isRequestAbortError, resolveApiErrorMessage } from '../../shared/lib/api-error'
 import { LegacyMyAppLogo } from './my-app-media'
 import { canOpenMyAppsDetailOverlay, clearMyAppsDetailOverlayIntent, hasMyAppsDetailOverlayIntent, markPendingComposeReturn, rememberMyAppsDetailRoute } from './my-app-detail-overlay-intent'
 import { VolumeFileBrowserDialog } from './volume-file-browser-dialog'
@@ -418,7 +418,7 @@ function getDatabaseRows(data: MyAppDetail): DatabaseRow[] {
         host: `${data.app_id}-${dbType}`,
         databaseName: '-',
         account: dbConfig[dbType]?.account || '-',
-        password: data.env?.W9_POWER_PASSWORD || '-',
+        password: data.env?.W9_POWER_PASSWORD || data.env?.WORDPRESS_DB_PASSWORD || '-',
         isExternal: false,
         toolApps: dbConfig[dbType]?.toolApps || [],
     }))
@@ -959,11 +959,6 @@ export function MyAppDetailPage() {
     // Database packages are known from their declaration, so the access tab appears together with
     // the other tabs instead of waiting for the database rows to resolve.
     const showsDatabaseAccess = isDatabaseApp
-    const detailTabs = useMemo(() => (data ? getDetailTabs(data, resolvedRows.length > 0, showsDatabaseAccess) : ['overview' as const]), [data, resolvedRows.length, showsDatabaseAccess])
-    // Warm the access overview as soon as the route is known so opening the tab is instant.
-    useMyAppAccess(appId)
-    const appContainers = data?.containers ?? []
-    const portEntries = useMemo(() => getPortEntries(data?.env), [data?.env])
     const databaseRows = useMemo(() => {
         // The declaration owns the database section. Once it exists the flat table
         // renders every component (including the external connection, which the API
@@ -972,6 +967,11 @@ export function MyAppDetailPage() {
         if (!databasesSettled || databasesAreV2) return []
         return data ? getDatabaseRows(data) : []
     }, [data, databasesAreV2, databasesSettled])
+    const detailTabs = useMemo(() => (data ? getDetailTabs(data, resolvedRows.length > 0 || databaseRows.length > 0, showsDatabaseAccess) : ['overview' as const]), [data, resolvedRows.length, databaseRows.length, showsDatabaseAccess])
+    // Warm the access overview as soon as the route is known so opening the tab is instant.
+    useMyAppAccess(appId)
+    const appContainers = data?.containers ?? []
+    const portEntries = useMemo(() => getPortEntries(data?.env), [data?.env])
     const containerStateSummary = useMemo(() => getContainerStateSummary(data?.containers), [data?.containers])
     const sortedVolumes = useMemo(() => {
         const volumes = [...(data?.volumes ?? [])]
@@ -1141,7 +1141,7 @@ export function MyAppDetailPage() {
             await refreshAfterAction()
             setFeedback({ severity: 'success', message: cfg.msg })
         } catch (err) {
-            const timedOut = typeof err === 'object' && err !== null && (err as { name?: string }).name === 'AbortError'
+            const timedOut = isRequestAbortError(err)
             setFeedback({
                 severity: 'error',
                 message: timedOut
@@ -1171,7 +1171,12 @@ export function MyAppDetailPage() {
             setFeedback({ severity: 'success', message: t('myAppsDetailPage.feedback.redeploySuccess', { appId: data.app_id }) })
             navigate('/myapps')
         } catch (err) {
-            setFeedback({ severity: 'error', message: err instanceof Error ? err.message : t('myAppsDetailPage.feedback.genericError') })
+            setFeedback({
+                severity: 'error',
+                message: isRequestAbortError(err)
+                    ? t('myAppsDetailPage.feedback.lifecycleTimeout')
+                    : err instanceof Error ? err.message : t('myAppsDetailPage.feedback.genericError'),
+            })
         } finally {
             setActionInProgress(null)
             setRedeployDialogOpen(false)
@@ -1191,7 +1196,12 @@ export function MyAppDetailPage() {
             setFeedback({ severity: 'success', message: t('myAppsDetailPage.feedback.uninstallSuccess', { appId: data.app_id }) })
             navigate('/myapps')
         } catch (err) {
-            setFeedback({ severity: 'error', message: err instanceof Error ? err.message : t('myAppsDetailPage.feedback.genericError') })
+            setFeedback({
+                severity: 'error',
+                message: isRequestAbortError(err)
+                    ? t('myAppsDetailPage.feedback.lifecycleTimeout')
+                    : err instanceof Error ? err.message : t('myAppsDetailPage.feedback.genericError'),
+            })
         } finally {
             setActionInProgress(null)
             setUninstallDialogOpen(false)
@@ -1929,24 +1939,12 @@ export function MyAppDetailPage() {
                                                                         <thead>
                                                                             <tr>
                                                                                 <th>{t('myAppsDetailPage.tabs.database.columns.database')}</th>
-                                                                                <th>
-                                                                                    <span className="myapps-db-th">
-                                                                                        {t('myAppsDetailPage.tabs.database.columns.hostLabel')}
-                                                                                        <Tooltip title={t('myAppsDetailPage.tabs.database.columns.hostHint')}>
-                                                                                            <span
-                                                                                                aria-label={t('myAppsDetailPage.tabs.database.columns.hostHint')}
-                                                                                                className="myapps-db-hint"
-                                                                                                role="img"
-                                                                                            >
-                                                                                                ?
-                                                                                            </span>
-                                                                                        </Tooltip>
-                                                                                    </span>
-                                                                                </th>
+                                                                                <th className="myapps-db-host-cell">{t('myAppsDetailPage.tabs.database.columns.hostLabel')}</th>
                                                                                 <th>{t('myAppsDetailPage.tabs.database.columns.port')}</th>
                                                                                 <th>{t('myAppsDetailPage.tabs.database.columns.name')}</th>
                                                                                 <th>{t('myAppsDetailPage.tabs.database.columns.user')}</th>
                                                                                 <th>{t('myAppsDetailPage.tabs.database.columns.password')}</th>
+                                                                                <th>{t('myAppsDetailPage.tabs.database.columns.tool')}</th>
                                                                             </tr>
                                                                         </thead>
                                                                         <tbody>
@@ -1968,7 +1966,16 @@ export function MyAppDetailPage() {
                                                                                                         {formatDatabaseTypeLabel(row.driver)}
                                                                                                     </span>
                                                                                                 </td>
-                                                                                                <td rowSpan={row.groupSize}>{row.host ?? <span className="myapps-db-empty">—</span>}</td>
+                                                                                                <td className="myapps-db-host-cell" rowSpan={row.groupSize}>
+                                                                                                    {row.host ? (
+                                                                                                        <Tooltip slotProps={{ tooltip: { sx: { borderRadius: 0 } } }} title={row.mode === 'external' ? t('myAppsDetailPage.accessPanel.networkExternalHint') : t('myAppsDetailPage.accessPanel.networkInternalHint')}>
+                                                                                                            <span className="myapps-db-host-value">
+                                                                                                                {row.mode === 'external' ? <Globe size={15} /> : <Network size={15} />}
+                                                                                                                <span className="myapps-db-host-text">{row.host}</span>
+                                                                                                            </span>
+                                                                                                        </Tooltip>
+                                                                                                    ) : <span className="myapps-db-empty">—</span>}
+                                                                                                </td>
                                                                                                 <td rowSpan={row.groupSize}>{row.port ?? <span className="myapps-db-empty">—</span>}</td>
                                                                                                 <td rowSpan={row.groupSize}>
                                                                                                     {row.names.length > 0 ? (
@@ -2027,6 +2034,23 @@ export function MyAppDetailPage() {
                                                                                                 <span className="myapps-db-empty">—</span>
                                                                                             )}
                                                                                         </td>
+                                                                                        {row.groupStart ? (
+                                                                                            <td rowSpan={row.groupSize}>
+                                                                                                {row.tools.length > 0 ? (
+                                                                                                    <div className="myapps-table-actions-text">
+                                                                                                        {row.tools.map((tool) => (
+                                                                                                            <button
+                                                                                                                key={`${row.driver}-${tool.app_key}`}
+                                                                                                                className="myapps-inline-link"
+                                                                                                                onClick={() => openAppStoreTool(tool.app_key, navigate)}
+                                                                                                            >
+                                                                                                                {tool.label}
+                                                                                                            </button>
+                                                                                                        ))}
+                                                                                                    </div>
+                                                                                                ) : <span className="myapps-db-empty">—</span>}
+                                                                                            </td>
+                                                                                        ) : null}
                                                                                     </tr>
                                                                                 )
                                                                             })}

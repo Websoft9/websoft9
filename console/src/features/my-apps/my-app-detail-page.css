@@ -69,7 +69,8 @@
 }
 
 .myapps-access-col-more {
-    width: 48px;
+    width: 64px;
+    text-align: center;
 }
 
 .myapps-access-table.is-result .myapps-access-col-service {
@@ -89,7 +90,7 @@
 }
 
 .myapps-access-table.is-result .myapps-access-col-more {
-    width: 42px;
+    width: 64px;
 }
 
 .myapps-access-credential-note {
@@ -269,6 +270,28 @@
     font: 13px ui-monospace, Menlo, Consolas, monospace;
 }
 
+.myapps-access-address-line {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.myapps-access-network-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 18px;
+    width: 18px;
+    height: 18px;
+    color: var(--myapps-detail-subtle);
+}
+
+.myapps-access-network-icon svg {
+    width: 15px;
+    height: 15px;
+}
+
 .myapps-access-proto {
     display: inline-block;
     margin-right: 6px;
@@ -327,6 +350,7 @@
     justify-content: center;
     gap: 6px;
     height: 28px;
+    margin-left: -7px;
     padding: 0 7px;
     border: 0;
     border-radius: 4px;
@@ -947,6 +971,47 @@
     color: #15803d;
 }
 
+.myapps-domain-action-tooltip {
+    display: inline-flex;
+    align-items: center;
+}
+
+.myapps-domain-https-cell {
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-start;
+    width: 24px;
+    min-width: 0;
+}
+
+.myapps-domain-ssl-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: #d97706;
+    cursor: pointer;
+}
+
+.myapps-domain-ssl-button.is-secure {
+    color: #15803d;
+}
+
+.myapps-domain-ssl-button:hover:not(:disabled),
+.myapps-domain-ssl-button:focus-visible {
+    color: var(--myapps-detail-accent);
+}
+
+.myapps-domain-ssl-button:disabled {
+    opacity: .55;
+    cursor: default;
+}
+
+
 .myapps-access-chips {
     display: flex;
     flex-direction: column;
@@ -979,7 +1044,8 @@
     display: grid;
     grid-template-columns: 24px minmax(0, max-content) minmax(0, 1fr);
     align-items: center;
-    row-gap: 4px;
+    column-gap: 4px;
+    row-gap: 6px;
     min-width: 0;
 }
 
@@ -987,12 +1053,9 @@
     grid-template-columns: 24px minmax(0, max-content) 24px minmax(0, 1fr);
 }
 
-.myapps-access-domain-list .myapps-access-domain-ssl {
-    display: inline-flex;
-    align-items: center;
-    justify-content: flex-start;
+.myapps-access-domain-list .myapps-domain-https-cell {
     align-self: center;
-    width: 24px;
+    justify-self: start;
 }
 
 .myapps-access-domain-list .myapps-access-address-link {
@@ -1000,13 +1063,24 @@
     align-items: center;
     min-width: 0;
     min-height: 24px;
-    padding-right: 8px;
+    padding-right: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
 }
 
+.myapps-access-domain-list .myapps-domain-action-tooltip {
+    align-self: center;
+    justify-self: center;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+}
+
 .myapps-access-domain-list .myapps-access-chip-star {
+    align-items: center;
+    justify-content: center;
     justify-self: center;
     align-self: center;
     width: 24px;
@@ -1122,10 +1196,12 @@ button.myapps-access-chip-star:disabled {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 3px;
+    gap: 0;
+    width: 24px;
+    height: 24px;
     min-height: 24px;
-    padding: 0 8px;
-    border: 1px dashed var(--myapps-detail-border-strong);
+    padding: 0;
+    border: 0;
     border-radius: 0;
     color: var(--myapps-detail-subtle);
     background: transparent;
@@ -1136,38 +1212,53 @@ button.myapps-access-chip-star:disabled {
 }
 
 .myapps-access-domain-add svg {
-    width: 13px;
-    height: 13px;
+    width: 14px;
+    height: 14px;
 }
 
-/* The empty binding cell mirrors the read-only "not supported" cell so both read as one state. */
 .myapps-access-table.is-network td>.myapps-access-domain-add {
-    display: flex;
-    width: 100%;
-    min-height: 32px;
-    padding-inline: 12px;
-    border-color: var(--myapps-detail-choice-border);
+    display: inline-flex;
+    width: 24px;
+    min-height: 24px;
+    padding: 0;
+    border: 0;
     color: var(--myapps-detail-subtle);
     font-size: 12.5px;
 }
 
 .myapps-access-domain-add:hover {
-    border-color: var(--myapps-detail-accent);
+    background: var(--myapps-detail-surface-muted);
     color: var(--myapps-detail-accent);
+}
+
+.myapps-access-domain-add.is-empty,
+.myapps-access-table.is-network td>.myapps-access-domain-add.is-empty {
+    display: flex;
+    width: 100%;
+    min-height: 32px;
+    gap: 6px;
+    padding-inline: 12px;
+    border: 1px dashed var(--myapps-detail-choice-border);
+    color: var(--myapps-detail-subtle);
+    font-size: 12.5px;
+}
+
+.myapps-access-domain-column>.myapps-domain-action-tooltip {
+    display: flex;
+    width: 100%;
+}
+
+.myapps-access-domain-column>.myapps-domain-action-tooltip>.myapps-access-domain-add.is-empty {
+    flex: 1 1 auto;
+}
+
+.myapps-access-domain-add.is-empty svg {
+    flex: 0 0 14px;
 }
 
 @container myapps-domain-row (max-width: 500px) {
     .myapps-access-domain-cell-actions {
         gap: 0;
-    }
-
-    .myapps-access-domain-cell-actions .myapps-access-domain-add {
-        width: 24px;
-        padding: 0;
-    }
-
-    .myapps-access-domain-add-label {
-        display: none;
     }
 }
 
@@ -2295,6 +2386,32 @@ button.myapps-access-chip-star:disabled {
 
 .myapps-database-table-resolved td {
     overflow-wrap: break-word;
+}
+
+.myapps-database-table-resolved th.myapps-db-host-cell,
+.myapps-database-table-resolved td.myapps-db-host-cell {
+    text-align: center;
+}
+
+.myapps-db-host-value {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    max-width: 100%;
+    min-width: 0;
+}
+
+.myapps-db-host-value svg {
+    flex: 0 0 15px;
+    width: 15px;
+    height: 15px;
+    color: var(--myapps-detail-subtle);
+}
+
+.myapps-db-host-text {
+    min-width: 0;
+    overflow-wrap: anywhere;
 }
 
 /* The password cell is the only one whose content is a fixed-width mask, so

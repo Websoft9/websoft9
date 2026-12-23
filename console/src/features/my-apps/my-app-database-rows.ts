@@ -1,4 +1,4 @@
-import type { AppDatabaseComponent } from './use-app-databases'
+import type { AppDatabaseComponent, AppDatabaseTool } from './use-app-databases'
 
 /**
  * Pure view-model for the "Data → Database" table.
@@ -21,6 +21,7 @@ export type AppDatabaseRow = {
     usage: string[]
     password: string | null
     auth: AppDatabaseComponent['auth']
+    tools: AppDatabaseTool[]
     /** True for the first row of a component; its cells span the whole group. */
     groupStart: boolean
     groupSize: number
@@ -88,6 +89,7 @@ export function buildDatabaseRows(components: AppDatabaseComponent[]): AppDataba
             port: component.port,
             names: component.names,
             auth: component.auth,
+            tools: component.tools,
         }
 
         const accounts = component.accounts.length === 0 ? [null] : component.accounts

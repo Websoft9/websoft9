@@ -118,6 +118,17 @@ test.describe('database table rows', () => {
         expect(external.mode).toBe('external')
         expect(internal.mode).toBe('internal')
     })
+
+    test('recommended management tools travel with each row', () => {
+        const [row] = buildDatabaseRows([component({
+            tools: [
+                { label: 'phpMyAdmin', app_key: 'phpmyadmin' },
+                { label: 'CloudBeaver', app_key: 'cloudbeaver' },
+            ],
+        })])
+
+        expect(row.tools.map((tool) => tool.app_key)).toEqual(['phpmyadmin', 'cloudbeaver'])
+    })
 })
 
 test.describe('database value formatting', () => {

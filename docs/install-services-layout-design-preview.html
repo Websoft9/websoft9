@@ -1,0 +1,524 @@
+<!doctype html>
+<html lang="zh-CN">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>安装应用 · 更多服务布局设计预览</title>
+    <style>
+        :root {
+            color-scheme: light;
+            --ink: #111827;
+            --muted: #64748b;
+            --placeholder: #94a3b8;
+            --line: rgba(15, 23, 42, 0.10);
+            --soft: #f8fafc;
+            --soft-2: #f3f6fa;
+            --accent: #2563eb;
+            --success: #16a34a;
+            --danger: #dc2626;
+        }
+
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            margin: 0;
+            padding: 32px 16px 56px;
+            background: #edf2f7;
+            color: var(--ink);
+            font: 14px/1.5 'Noto Sans SC', 'Microsoft YaHei', system-ui, sans-serif;
+        }
+
+        main {
+            width: min(980px, 100%);
+            margin: 0 auto;
+        }
+
+        h1 {
+            margin: 0 0 6px;
+            font-size: 20px;
+            font-weight: 700;
+        }
+
+        .lead {
+            margin: 0 0 24px;
+            color: var(--muted);
+            font-size: 13px;
+        }
+
+        .option {
+            margin-top: 22px;
+        }
+
+        .option-head {
+            display: flex;
+            align-items: baseline;
+            gap: 10px;
+            margin: 0 0 8px;
+        }
+
+        .option-head h2 {
+            margin: 0;
+            font-size: 14px;
+            font-weight: 700;
+        }
+
+        .option-head span {
+            color: var(--muted);
+            font-size: 12px;
+        }
+
+        .card {
+            overflow: hidden;
+            border: 1px solid var(--line);
+            background: #fff;
+            box-shadow: 0 8px 24px rgba(15, 23, 42, 0.05);
+        }
+
+        table {
+            width: 100%;
+            min-width: 720px;
+            border-collapse: collapse;
+            table-layout: fixed;
+        }
+
+        th,
+        td {
+            padding: 12px 14px;
+            text-align: left;
+            vertical-align: middle;
+        }
+
+        thead th {
+            background: var(--soft);
+            border-bottom: 1px solid var(--line);
+            color: var(--muted);
+            font-size: 12px;
+            font-weight: 400;
+        }
+
+        tbody td {
+            border-bottom: 1px solid var(--line);
+            font-size: 13px;
+        }
+
+        tbody tr:last-child td {
+            border-bottom: 0;
+        }
+
+        .col-service {
+            width: 24%;
+        }
+
+        .col-port {
+            width: 39%;
+        }
+
+        .col-domain {
+            width: 37%;
+        }
+
+        .service-name {
+            color: var(--ink);
+            font-size: 14px;
+        }
+
+        .service-purpose {
+            margin-top: 2px;
+            color: var(--muted);
+            font-size: 12px;
+        }
+
+        .port-wrap {
+            display: flex;
+            align-items: flex-start;
+            gap: 10px;
+        }
+
+        .port-meta {
+            min-width: 86px;
+            font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            color: var(--ink);
+        }
+
+        .port-meta small {
+            display: block;
+            color: var(--muted);
+            font-family: inherit;
+            font-size: 11px;
+        }
+
+        .port-arrow {
+            padding-top: 2px;
+            color: var(--placeholder);
+        }
+
+        .port-input {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            width: min(190px, 100%);
+            min-height: 34px;
+            padding: 0 8px 0 10px;
+            border: 1px solid var(--line);
+            background: var(--soft);
+            color: var(--placeholder);
+        }
+
+        .port-input.is-open {
+            background: #fff;
+            color: var(--ink);
+        }
+
+        .port-input input {
+            width: 100%;
+            min-width: 0;
+            border: 0;
+            outline: 0;
+            background: transparent;
+            color: inherit;
+            font: inherit;
+        }
+
+        .plug {
+            display: inline-grid;
+            place-items: center;
+            flex: 0 0 22px;
+            color: var(--muted);
+        }
+
+        .dot-info {
+            display: inline-grid;
+            place-items: center;
+            width: 18px;
+            height: 18px;
+            margin-left: 4px;
+            border-radius: 50%;
+            background: var(--accent);
+            color: #fff;
+            font-size: 11px;
+            font-weight: 700;
+            vertical-align: -4px;
+        }
+
+        .domain-input {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            width: min(300px, 100%);
+            min-height: 34px;
+            padding: 0 8px 0 10px;
+            border: 1px solid var(--line);
+            background: #fff;
+            font-size: 13px;
+            white-space: nowrap;
+        }
+
+        .domain-input .suffix {
+            color: var(--accent);
+            border-bottom: 1px dashed var(--accent);
+        }
+
+        .domain-check {
+            margin-left: auto;
+            color: var(--success);
+            font-weight: 700;
+        }
+
+        .row-action {
+            display: inline-grid;
+            place-items: center;
+            width: 24px;
+            height: 24px;
+            border: 0;
+            background: transparent;
+            color: var(--muted);
+            font-size: 16px;
+            cursor: pointer;
+        }
+
+        .row-action:hover {
+            color: var(--accent);
+        }
+
+        .more-row td {
+            padding: 0;
+            background: var(--soft);
+            border-top: 1px solid var(--line);
+            border-bottom: 1px solid var(--line);
+        }
+
+        .more-toggle {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            width: 100%;
+            min-height: 36px;
+            padding: 0 14px;
+            border: 0;
+            background: transparent;
+            color: var(--muted);
+            font: inherit;
+            font-size: 12px;
+            text-align: left;
+            cursor: pointer;
+        }
+
+        .more-toggle:hover {
+            color: var(--ink);
+        }
+
+        .more-toggle .chevron {
+            margin-left: auto;
+            transition: transform .15s ease;
+        }
+
+        .more-toggle[aria-expanded="true"] .chevron {
+            transform: rotate(180deg);
+        }
+
+        .more-count {
+            padding: 1px 6px;
+            border-radius: 999px;
+            background: var(--soft-2);
+            color: var(--muted);
+            font-size: 11px;
+        }
+
+        .extra-row.is-hidden {
+            display: none;
+        }
+
+        .muted-internal {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            color: var(--placeholder);
+            font-size: 12px;
+        }
+
+        .lock-dot {
+            width: 6px;
+            height: 6px;
+            border-radius: 50%;
+            background: #cbd5e1;
+        }
+
+        .section-row td {
+            padding: 7px 14px;
+            background: var(--soft-2);
+            border-top: 1px solid var(--line);
+            border-bottom: 1px solid var(--line);
+            color: var(--muted);
+            font-size: 11px;
+            letter-spacing: .03em;
+        }
+
+        .section-row strong {
+            color: var(--muted);
+            font-weight: 600;
+        }
+
+        .section-row small {
+            margin-left: 6px;
+            color: var(--placeholder);
+        }
+
+        .notes {
+            margin: 24px 0 0;
+            padding: 14px 16px;
+            border: 1px solid var(--line);
+            background: #fff;
+            color: var(--muted);
+            font-size: 13px;
+            line-height: 1.8;
+        }
+
+        .notes strong {
+            color: var(--ink);
+        }
+
+        .notes ul {
+            margin: 6px 0 0;
+            padding-left: 18px;
+        }
+
+        .scroll {
+            overflow-x: auto;
+        }
+    </style>
+</head>
+
+<body>
+    <main>
+        <h1>安装应用 · 服务与端口配置</h1>
+        <p class="lead">同样两块内容，减少卡片割裂感；内部服务不再用虚线框强调“不支持域名”。</p>
+
+        <section class="option">
+            <div class="option-head">
+                <h2>方案 A（推荐）：单卡片 + 内联“更多服务”</h2>
+                <span>主服务和内部服务共用一套表头，展开后直接续在下方</span>
+            </div>
+            <div class="card scroll">
+                <table>
+                    <thead>
+                        <tr>
+                            <th class="col-service">服务</th>
+                            <th class="col-port">开放公网端口访问</th>
+                            <th class="col-domain">域名</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td>
+                                <div class="service-name">wordpress</div>
+                                <div class="service-purpose">content-management</div>
+                            </td>
+                            <td>
+                                <div class="port-wrap">
+                                    <div class="port-meta">80/TCP<small>web-access</small></div>
+                                    <div class="port-arrow">→</div>
+                                    <div class="port-input">
+                                        <input value="未开放" readonly aria-label="wordpress 公网端口">
+                                        <span class="plug">⌁</span>
+                                    </div>
+                                    <span class="dot-info" title="访问信息">i</span>
+                                </div>
+                            </td>
+                            <td>
+                                <div class="domain-input">
+                                    <span>wordpress-web-access.<span class="suffix">create.websoft9</span></span>
+                                    <span class="domain-check">✓</span>
+                                    <button class="row-action" type="button" aria-label="添加域名">−</button>
+                                    <button class="row-action" type="button" aria-label="添加域名">+</button>
+                                </div>
+                            </td>
+                        </tr>
+
+                        <tr class="more-row">
+                            <td colspan="3">
+                                <button class="more-toggle" id="toggle-a" type="button" aria-expanded="true"
+                                    aria-controls="more-rows-a">
+                                    <span>更多服务</span>
+                                    <span class="more-count">1</span>
+                                    <span class="chevron">⌄</span>
+                                </button>
+                            </td>
+                        </tr>
+
+                        <tr class="extra-row" id="more-rows-a">
+                            <td>
+                                <div class="service-name">mysql</div>
+                                <div class="service-purpose">database</div>
+                            </td>
+                            <td>
+                                <div class="port-wrap">
+                                    <div class="port-meta">3306/TCP<small>database</small></div>
+                                    <div class="port-arrow">→</div>
+                                    <div class="port-input">
+                                        <input value="未开放" readonly aria-label="mysql 公网端口">
+                                        <span class="plug">⌁</span>
+                                    </div>
+                                </div>
+                            </td>
+                            <td>
+                                <span class="muted-internal"><span class="lock-dot"></span>仅内部访问</span>
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <section class="option">
+            <div class="option-head">
+                <h2>方案 B（保留分组但统一卡片）</h2>
+                <span>内部服务直接分组展示，不折叠；少一次点击，适合服务数量很少的应用</span>
+            </div>
+            <div class="card scroll">
+                <table>
+                    <thead>
+                        <tr>
+                            <th class="col-service">服务</th>
+                            <th class="col-port">开放公网端口访问</th>
+                            <th class="col-domain">域名</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td>
+                                <div class="service-name">wordpress</div>
+                                <div class="service-purpose">content-management</div>
+                            </td>
+                            <td>
+                                <div class="port-wrap">
+                                    <div class="port-meta">80/TCP<small>web-access</small></div>
+                                    <div class="port-arrow">→</div>
+                                    <div class="port-input">
+                                        <input value="未开放" readonly aria-label="wordpress 公网端口">
+                                        <span class="plug">⌁</span>
+                                    </div>
+                                    <span class="dot-info">i</span>
+                                </div>
+                            </td>
+                            <td>
+                                <div class="domain-input">
+                                    <span>wordpress-web-access.<span class="suffix">create.websoft9</span></span>
+                                    <span class="domain-check">✓</span>
+                                    <button class="row-action" type="button" aria-label="管理域名">−</button>
+                                    <button class="row-action" type="button" aria-label="添加域名">+</button>
+                                </div>
+                            </td>
+                        </tr>
+                        <tr class="section-row">
+                            <td colspan="3"><strong>内部服务</strong><small>由应用内部访问，不配置公网域名</small></td>
+                        </tr>
+                        <tr>
+                            <td>
+                                <div class="service-name">mysql</div>
+                                <div class="service-purpose">database</div>
+                            </td>
+                            <td>
+                                <div class="port-wrap">
+                                    <div class="port-meta">3306/TCP<small>database</small></div>
+                                    <div class="port-arrow">→</div>
+                                    <div class="port-input">
+                                        <input value="未开放" readonly aria-label="mysql 公网端口">
+                                        <span class="plug">⌁</span>
+                                    </div>
+                                </div>
+                            </td>
+                            <td>
+                                <span class="muted-internal"><span class="lock-dot"></span>仅内部访问</span>
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <div class="notes">
+            <strong>讨论要点</strong>
+            <ul>
+                <li>主服务和“更多服务”放在同一张表里，共用表头和边框，避免看起来像两个独立模块。</li>
+                <li>“更多服务”使用表格内的整行展开条（类似云控制台的“高级设置”），比单独一整张卡片更轻。</li>
+                <li>内部服务无法绑定域名时，不显示虚线框，改用低对比度“仅内部访问”，并复用同一列对齐。</li>
+                <li>如果内部服务通常只有 1–2 个，方案 B 更直接；服务多时方案 A 更节省垂直空间。</li>
+            </ul>
+        </div>
+    </main>
+
+    <script>
+        const toggle = document.getElementById('toggle-a');
+        const rows = document.getElementById('more-rows-a');
+        toggle.addEventListener('click', () => {
+            const expanded = toggle.getAttribute('aria-expanded') === 'true';
+            toggle.setAttribute('aria-expanded', String(!expanded));
+            rows.classList.toggle('is-hidden', expanded);
+        });
+    </script>
+</body>
+
+</html>

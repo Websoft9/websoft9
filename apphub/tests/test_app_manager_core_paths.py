@@ -601,3 +601,24 @@ def test_create_proxy_rejects_without_a_forward_port(wiring):
         wiring.manager.create_proxy_by_app('wordpress_abc', ['wordpress.example.com'], endpointId=21)
 
     assert wiring.proxy.created == []
+
+
+def test_legacy_env_fallback_backfills_missing_database_marker():
+    """An old container env may omit W9_DB_EXPOSE, but the repository .env keeps it."""
+    manager = AppManger()
+    snapshot = SimpleNamespace(env={
+        'W9_DATABASE_MODE': 'internal',
+        'W9_DB_EXPOSE': 'mysql',
+        'WORDPRESS_DB_PASSWORD': 'repo-secret',
+    })
+
+    merged = manager._merge_repo_env_fallback(
+        {'W9_DATABASE_MODE': 'external', 'W9_DB_EXPOSE': ''},
+        snapshot,
+        'legacywp_abc',
+    )
+
+    assert merged['W9_DATABASE_MODE'] == 'external'  # runtime value wins
+    assert merged['W9_DB_EXPOSE'] == 'mysql'
+    assert merged['WORDPRESS_DB_PASSWORD'] == 'repo-secret'
+

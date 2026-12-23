@@ -26,7 +26,7 @@ import { SurfaceDialog, SurfaceFeedbackToast } from '../../shared/design-system/
 import { getSurfacePalette } from '../../shared/design-system/surface-theme'
 import { useContentScopeRect, getContentScopeContainer, type ContentScopeRect } from '../../shared/hooks/useContentScopeRect'
 import { useConnectionUnavailable } from '../../shared/connection/connection-provider'
-import { isPlatformUnavailableError, resolveApiErrorMessage } from '../../shared/lib/api-error'
+import { isPlatformUnavailableError, isRequestAbortError, resolveApiErrorMessage } from '../../shared/lib/api-error'
 import { clearMyAppsDetailOverlayIntent, markMyAppsDetailOverlayIntent } from './my-app-detail-overlay-intent'
 import { useMyApps, type MyApp } from './use-my-apps'
 import { fetchMyAppDetail } from './use-my-app-detail'
@@ -773,7 +773,12 @@ export function MyAppsPage() {
             setFeedback({ severity: 'success', message: t('myAppsPage.dialog.actionSuccess') })
             await refetch()
         } catch (err) {
-            setFeedback({ severity: 'warning', message: err instanceof Error ? err.message : t('myAppsPage.dialog.actionFailed') })
+            setFeedback({
+                severity: 'warning',
+                message: isRequestAbortError(err)
+                    ? t('myAppsPage.dialog.actionTimeout')
+                    : err instanceof Error ? err.message : t('myAppsPage.dialog.actionFailed'),
+            })
         } finally {
             setActionBusy(false)
         }
@@ -808,7 +813,12 @@ export function MyAppsPage() {
             setFeedback({ severity: 'success', message: t('myAppsPage.dialog.actionSuccess') })
             await refetch()
         } catch (err) {
-            setFeedback({ severity: 'warning', message: err instanceof Error ? err.message : t('myAppsPage.dialog.actionFailed') })
+            setFeedback({
+                severity: 'warning',
+                message: isRequestAbortError(err)
+                    ? t('myAppsPage.dialog.actionTimeout')
+                    : err instanceof Error ? err.message : t('myAppsPage.dialog.actionFailed'),
+            })
         } finally {
             setActionBusy(false)
         }

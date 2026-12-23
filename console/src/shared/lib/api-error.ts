@@ -16,6 +16,13 @@ export function resolveApiErrorMessage(body: ApiErrorBody | null | undefined, fa
     return body?.details || body?.message || fallback
 }
 
+export function isRequestAbortError(error: unknown) {
+    if (!(error instanceof Error)) {
+        return false
+    }
+    return error.name === 'AbortError' || error.name === 'TimeoutError'
+}
+
 export function isPlatformUnavailableError(error: unknown) {
     if (!(error instanceof Error)) {
         return false

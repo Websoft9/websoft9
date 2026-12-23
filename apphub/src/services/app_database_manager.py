@@ -38,15 +38,50 @@ _EXPANSION = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(?:(:-|-)([^}]*))?\}|([
 _BUNDLED_TYPES = Path(__file__).with_name("database-types.json")
 _TYPES_ENV = "WEBSOFT9_DATABASE_TYPES_PATH"
 
-_TOOLS: dict[str, list[dict[str, str]]] = {
-    "mysql": [{"label": "phpMyAdmin", "app_key": "phpmyadmin"}, {"label": "CloudBeaver", "app_key": "cloudbeaver"}],
-    "mariadb": [{"label": "phpMyAdmin", "app_key": "phpmyadmin"}, {"label": "CloudBeaver", "app_key": "cloudbeaver"}],
-    "postgresql": [{"label": "pgAdmin", "app_key": "pgadmin"}, {"label": "CloudBeaver", "app_key": "cloudbeaver"}],
-    "mongodb": [{"label": "MongoCompass", "app_key": "mongocompass"}],
-    "oracle": [{"label": "CloudBeaver", "app_key": "cloudbeaver"}],
-    "sqlserver": [{"label": "CloudBeaver", "app_key": "cloudbeaver"}],
-    "redis": [{"label": "RedisInsight", "app_key": "redisinsight"}],
-}
+_TOOL_LABEL_CACHE: dict[str, tuple[tuple[int, int], dict[str, str]]] = {}
+
+
+def _humanize_tool_key(app_key: str) -> str:
+    parts = [part for part in re.split(r"[-_]+", app_key) if part]
+    return " ".join(part[:1].upper() + part[1:] for part in parts) or app_key
+
+
+def _tool_labels() -> dict[str, str]:
+    """Read display names for tool app keys from the App Store product catalog."""
+    try:
+        media_path = ConfigManager("system.ini").get_value("app_media", "path")
+    except Exception:
+        return {}
+    if not isinstance(media_path, str) or not media_path:
+        return {}
+    for filename in ("product_zh.json", "product_en.json"):
+        path = Path(media_path) / filename
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        signature = (stat.st_mtime_ns, stat.st_size)
+        cached = _TOOL_LABEL_CACHE.get(str(path))
+        if cached and cached[0] == signature:
+            labels = cached[1]
+        else:
+            try:
+                payload = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            labels: dict[str, str] = {}
+            if isinstance(payload, list):
+                for item in payload:
+                    if not isinstance(item, dict):
+                        continue
+                    key = item.get("key")
+                    label = item.get("trademark") or item.get("name") or item.get("title")
+                    if isinstance(key, str) and key.strip() and isinstance(label, str) and label.strip():
+                        labels[key.strip().lower()] = label.strip()
+            _TOOL_LABEL_CACHE[str(path)] = (signature, labels)
+        if labels:
+            return labels
+    return {}
 
 
 def parse_env_text(text: str | None) -> dict[str, str]:
@@ -227,6 +262,7 @@ class AppDatabaseManager:
         project_env = self._project_env(app_id, snapshot)
         legacy_external = (project_env.get("W9_DATABASE_MODE") or "").strip().lower() == "external"
         dictionary = self._type_dictionary()
+        tool_labels = _tool_labels()
         compose_services = self._compose_services(app_id, snapshot)
         if variables and variables.get("name") == "wordpress" and "services" in variables:
             legacy_external = "wordpress" in compose_services and "mysql" not in compose_services
@@ -258,6 +294,7 @@ class AppDatabaseManager:
                 external_driver=self._external_driver(item, project_env) if component_external else None,
                 probe=probe,
                 snapshot=snapshot,
+                tool_labels=tool_labels,
             )
             if component is not None:
                 components.append(component)
@@ -537,6 +574,7 @@ class AppDatabaseManager:
         external_driver: str | None,
         probe: ContainerProbe,
         snapshot: InstalledAppSnapshot | None = None,
+        tool_labels: dict[str, str] | None = None,
     ) -> AppDatabaseComponent | None:
         component_id = str(raw.get("id") or "").strip()
         providers = [item for item in raw.get("providers") or [] if isinstance(item, dict)]
@@ -558,7 +596,7 @@ class AppDatabaseManager:
         if has_external and external_active:
             return _resolve_external_component(
                 raw=raw, component_id=component_id, driver=external_driver or driver, service=service,
-                project_env=project_env,
+                project_env=project_env, dictionary=dictionary, tool_labels=tool_labels,
             )
         if internal is None:
             # External-only component that the instance has not configured yet.
@@ -606,12 +644,40 @@ class AppDatabaseManager:
             accounts=accounts,
             auth=auth,
             unknown_fields=unknown_fields,
-            tools=_tools_for(driver),
+            tools=_tools_for(driver, dictionary, tool_labels),
         )
 
 
-def _tools_for(driver: str) -> list[AppDatabaseTool]:
-    return [AppDatabaseTool(label=item["label"], app_key=item["app_key"]) for item in _TOOLS.get(driver, [])]
+def _tools_for(
+    driver: str,
+    dictionary: dict[str, Any] | None = None,
+    labels: dict[str, str] | None = None,
+) -> list[AppDatabaseTool]:
+    entry = (dictionary or {}).get(driver.lower()) if isinstance(dictionary, dict) else None
+    if entry is None and isinstance(dictionary, dict):
+        entry = dictionary.get(driver)
+    raw = entry.get("tools") if isinstance(entry, dict) else None
+    if not isinstance(raw, list):
+        return []
+    tools: list[AppDatabaseTool] = []
+    seen: set[str] = set()
+    for item in raw:
+        label = ""
+        if isinstance(item, dict):
+            app_key = item.get("app_key") or item.get("key") or ""
+            raw_label = item.get("label")
+            label = raw_label.strip() if isinstance(raw_label, str) else ""
+        elif isinstance(item, str):
+            app_key = item
+        else:
+            continue
+        app_key = app_key.strip() if isinstance(app_key, str) else ""
+        if not app_key or app_key.lower() in seen:
+            continue
+        seen.add(app_key.lower())
+        display = label or (labels or {}).get(app_key.lower()) or _humanize_tool_key(app_key)
+        tools.append(AppDatabaseTool(label=display, app_key=app_key))
+    return tools
 
 
 _V3_BINDING_TOKEN = re.compile(r"(?<!\$)\{([^{}]+)\}")
@@ -678,6 +744,8 @@ def _resolve_external_component(
     driver: str,
     service: str,
     project_env: dict[str, str],
+    dictionary: dict[str, Any] | None = None,
+    tool_labels: dict[str, str] | None = None,
 ) -> AppDatabaseComponent:
     """Read the connection an external installation actually uses.
 
@@ -727,7 +795,7 @@ def _resolve_external_component(
         accounts=accounts,
         auth=auth,
         unknown_fields=unknown_fields,
-        tools=_tools_for(driver),
+        tools=_tools_for(driver, dictionary, tool_labels),
     )
 
 

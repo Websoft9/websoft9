@@ -972,6 +972,62 @@ def test_runtime_log_decoder_preserves_order_and_handles_tty():
     assert AppAccessManager._decode_container_logs(b"plain tty output") == "plain tty output"
 
 
+def test_endpoint_log_lines_rule_is_discovered_without_regex_value(monkeypatch):
+    template = {"services": {"dsh": {"ports": [{"endpoints": [{"roles": ["web"], "credentials": [
+        {"type": "token", "token": {"source": "log", "lines": 50}, "note": "Read token from logs."},
+    ]}]}]}}}
+    monkeypatch.setattr(app_access_manager_module, "GiteaManager",
+                        lambda: SimpleNamespace(get_file_raw_from_repo=lambda *args: json.dumps(template)))
+
+    rules, _ = AppAccessManager()._credential_rules("dsh_demo", SimpleNamespace(app_name="dsh"))
+
+    assert rules["token"]["source"] == "container-log"
+    assert rules["token"]["match"] == "lines"
+    assert rules["token"]["lines"] == 50
+    assert rules["token"]["roles"] == ["web"]
+
+
+def test_runtime_log_lines_use_current_start_window_and_tail(monkeypatch):
+    app = SimpleNamespace(app_name="dsh", endpointId=7, containers=[
+        {"Id": "owned", "Names": ["/dsh_demo"], "Labels": {"com.docker.compose.service": "dsh"}},
+    ])
+    template = {"services": {"dsh": {"ports": [{"endpoints": [{"roles": ["web"], "credentials": [
+        {"type": "token", "token": {"source": "log", "lines": 2}},
+    ]}]}]}}}
+    calls = []
+
+    class FakePortainerAPI:
+        def get_container_started_at(self, endpoint_id, container_id):
+            return "2026-12-22T08:09:02.19468465Z"
+
+        def read_container_logs_bounded(self, endpoint_id, container_id, params, max_bytes, timeout_seconds):
+            calls.append((endpoint_id, container_id, params, max_bytes, timeout_seconds))
+            payload = b"line-1\nline-2\nline-3\n"
+            raw = bytes([1, 0, 0, 0]) + len(payload).to_bytes(4, "big") + payload
+            return raw, False
+
+    monkeypatch.setattr(app_access_manager_module, "AppManger", lambda: SimpleNamespace(get_app_by_id=lambda *args: app))
+    monkeypatch.setattr(
+        app_access_manager_module,
+        "GiteaManager",
+        lambda: SimpleNamespace(get_file_raw_from_repo=lambda *args: json.dumps(template)),
+    )
+    monkeypatch.setattr(
+        app_access_manager_module,
+        "PortainerManager",
+        lambda: SimpleNamespace(portainer=FakePortainerAPI()),
+    )
+    manager = AppAccessManager()
+
+    result = manager.resolve_credential("dsh_demo", "token", 7)
+
+    assert result.status == "ready"
+    assert result.content == "line-2\nline-3"
+    assert calls[0][0:2] == (7, "owned")
+    assert calls[0][2]["tail"] == "2"
+    assert calls[0][2]["since"] == "1797926942.194684"
+
+
 def test_runtime_file_reads_only_regular_template_file_and_rejects_other_containers(monkeypatch):
     app = SimpleNamespace(app_name="jenkins", endpointId=1, containers=[{"Id": "main", "Names": ["/jenkins_demo"]}])
     rule = {"source": "container-file", "path": "/var/jenkins_home/secrets/initialAdminPassword", "format": "text"}

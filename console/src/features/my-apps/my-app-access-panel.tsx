@@ -1,12 +1,12 @@
-import { Alert, Box, Button, CircularProgress, IconButton, Menu, MenuItem, Portal, Radio, Switch, Typography } from '@mui/material'
-import { Check, EllipsisVertical, House, Info, KeyRound, Pencil, Plug, ShieldCheck, ShieldOff, Unplug, X } from 'lucide-react'
+import { Alert, Box, Button, CircularProgress, IconButton, Menu, MenuItem, Portal, Radio, Switch, Tooltip, Typography } from '@mui/material'
+import { Check, EllipsisVertical, Globe, House, Info, KeyRound, Network, Pencil, Plug, ShieldCheck, ShieldOff, Unplug, X } from 'lucide-react'
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { SurfaceDialog, SurfaceFeedbackToast } from '../../shared/design-system/standard-surfaces'
 import { getSurfacePalette } from '../../shared/design-system/surface-theme'
 import { useConnectionUnavailable } from '../../shared/connection/connection-provider'
-import { isPlatformUnavailableError, resolveApiErrorMessage } from '../../shared/lib/api-error'
+import { isPlatformUnavailableError, isRequestAbortError, resolveApiErrorMessage } from '../../shared/lib/api-error'
 import { checkPortAvailability, recommendPortForGroup, type PortProtocol } from '../app-store/app-store-ports'
 import { checkDomains, domainRecommendationBase, domainRecommendationCandidates, firstAvailableDomain, type DomainCheckResult } from '../app-store/domain-check'
 import { DomainCheckIndicator } from '../app-store/domain-check-indicator'
@@ -14,6 +14,8 @@ import { useMyAppAccess } from './use-my-app-access'
 import { formatDatabaseEndpoint, resolveEndpointFromCandidates } from './database-endpoint'
 import { MyAppCredentials } from './my-app-credentials'
 import { IconCopy, IconEye, IconEyeOff } from './my-app-credential-icons'
+
+const squareTooltipSlotProps = { tooltip: { sx: { borderRadius: 0 } } }
 
 type ContentScopeRect = {
     top: number
@@ -362,6 +364,8 @@ export function MyAppAccessPanel({ appId, appName, showAccessTables = false, dat
     const customCertKeyFileRef = useRef<HTMLInputElement | null>(null)
     const customCertPemFileRef = useRef<HTMLInputElement | null>(null)
     const customCertIntermediateFileRef = useRef<HTMLInputElement | null>(null)
+    const certSectionRef = useRef<HTMLDivElement | null>(null)
+    const focusCertAfterOpenRef = useRef(false)
     const { data, error, isLoading, refetch } = useMyAppAccess(appId)
     const proxyHosts = data?.proxy_hosts ?? []
     const serviceGroups = data?.service_groups ?? []
@@ -371,7 +375,7 @@ export function MyAppAccessPanel({ appId, appName, showAccessTables = false, dat
         entry: (typeof serviceGroups)[number]['entries'][number] | null
         entryLabel: string | null
         address: string | null
-        network: string | null
+        network: 'external' | 'internal' | null
         internalAddress: string | null
         scheme: string | null
         sshCommand: string | null
@@ -1269,7 +1273,13 @@ export function MyAppAccessPanel({ appId, appName, showAccessTables = false, dat
             await refetch()
             await onUpdated()
         } catch (deleteError) {
-            setDeleteDialogError(deleteError instanceof Error ? deleteError.message : t('myAppsDetailPage.accessPanel.deleteFailed'))
+            setDeleteDialogError(
+                isRequestAbortError(deleteError)
+                    ? t('myAppsDetailPage.accessPanel.requestTimeout')
+                    : deleteError instanceof Error
+                        ? deleteError.message
+                        : t('myAppsDetailPage.accessPanel.deleteFailed'),
+            )
         } finally {
             setIsDeleting(false)
         }
@@ -1308,7 +1318,11 @@ export function MyAppAccessPanel({ appId, appName, showAccessTables = false, dat
             setPendingRootDomain(null)
             setFeedback({ severity: 'success', message: t('myAppsDetailPage.accessPanel.rootUrlUpdated') })
         } catch (rootUrlError) {
-            const message = rootUrlError instanceof Error ? rootUrlError.message : t('myAppsDetailPage.accessPanel.genericError')
+            const message = isRequestAbortError(rootUrlError)
+                ? t('myAppsDetailPage.accessPanel.requestTimeout')
+                : rootUrlError instanceof Error
+                    ? rootUrlError.message
+                    : t('myAppsDetailPage.accessPanel.genericError')
             if (pendingRootDomain) setRootUrlDialogError(message)
             else setFeedback({ severity: 'error', message })
         } finally {
@@ -1387,7 +1401,12 @@ export function MyAppAccessPanel({ appId, appName, showAccessTables = false, dat
         if (bindDialogDomainInputError) setBindDialogDomainInputError(null)
     }
 
-    function openBindDialog(proxyId: number | null, target: typeof bindDialogTarget = null) {
+    function openBindDialog(
+        proxyId: number | null,
+        target: typeof bindDialogTarget = null,
+        options: { focusHttps?: boolean } = {},
+    ) {
+        focusCertAfterOpenRef.current = Boolean(options.focusHttps)
         setBindDialogTarget(target)
         setBindWildcardDomain('')
         setBindRecommendation(null)
@@ -1401,10 +1420,11 @@ export function MyAppAccessPanel({ appId, appName, showAccessTables = false, dat
                 setBindDialogDomains(domains)
                 setBindDialogInitialDomainCount(domains.length)
                 setBindDialogDomainInput(domains.length > 1 ? '' : (domains[0] ?? ''))
+                const hasCertificate = Boolean(host.certificate_id)
                 setBindDialogForceHttps(requireHttps ? true : Boolean(host.ssl_forced && host.certificate_id))
                 setBindDialogCertId(host.certificate_id ?? null)
-                setBindDialogSslEnabled(requireHttps ? true : Boolean(host.certificate_id))
-                setBindDialogCertAction(host.certificate_id ? 'existing' : 'letsencrypt')
+                setBindDialogSslEnabled(requireHttps ? true : (options.focusHttps ? true : hasCertificate))
+                setBindDialogCertAction(hasCertificate ? 'existing' : 'letsencrypt')
             }
             setBindDialogProxyId(proxyId)
         } else {
@@ -1426,7 +1446,17 @@ export function MyAppAccessPanel({ appId, appName, showAccessTables = false, dat
         setIsBindDialogOpen(true)
     }
 
+    useEffect(() => {
+        if (!isBindDialogOpen || !focusCertAfterOpenRef.current) return
+        focusCertAfterOpenRef.current = false
+        const timer = window.setTimeout(() => {
+            certSectionRef.current?.scrollIntoView({ block: 'nearest' })
+        }, 0)
+        return () => window.clearTimeout(timer)
+    }, [isBindDialogOpen])
+
     function resetBindDialogState() {
+        focusCertAfterOpenRef.current = false
         setIsBindDialogOpen(false)
         setBindDialogProxyId(null)
         setBindDialogTarget(null)
@@ -1604,7 +1634,12 @@ ${customCertIntermediate.trim()}`
                 setFeedback({ severity: 'success', message: t(bindDialogProxyId !== null ? 'myAppsDetailPage.accessPanel.updateSuccess' : 'myAppsDetailPage.accessPanel.createSuccess') })
             }
         } catch (err) {
-            setFeedback({ severity: 'error', message: err instanceof Error ? err.message : t('myAppsDetailPage.accessPanel.genericError') })
+            setFeedback({
+                severity: 'error',
+                message: isRequestAbortError(err)
+                    ? t('myAppsDetailPage.accessPanel.requestTimeout')
+                    : err instanceof Error ? err.message : t('myAppsDetailPage.accessPanel.genericError'),
+            })
         } finally {
             setIsBindDialogSubmitting(false)
         }
@@ -1648,9 +1683,8 @@ ${customCertIntermediate.trim()}`
                                     <th className="myapps-access-col-service" scope="col">{t('myAppsDetailPage.accessPanel.colService')}</th>
                                     {showResultEntry && <th className="myapps-access-col-entry" scope="col">{t('myAppsDetailPage.accessPanel.colEntry')}</th>}
                                     <th scope="col">{t('myAppsDetailPage.accessPanel.colAccessUrl')}</th>
-                                    {showResultNetwork && <th className="myapps-access-col-network" scope="col">{t('myAppsDetailPage.accessPanel.colNetwork')}</th>}
                                     {canOpenCredentials && <th className="myapps-access-col-credentials" scope="col">{t('myAppsDetailPage.accessPanel.credentialsColumn')}</th>}
-                                    <th className="myapps-access-col-more" scope="col" aria-label={t('myAppsDetailPage.accessPanel.entryMore')} />
+                                    <th className="myapps-access-col-more" scope="col">{t('myAppsDetailPage.accessPanel.colActions')}</th>
                                 </tr></thead>
                                 <tbody>
                                     {serviceGroupRows.flatMap(groups => {
@@ -1658,7 +1692,7 @@ ${customCertIntermediate.trim()}`
                                             if (group.entries.length) {
                                                 return group.entries.map(entry => ({
                                                     key: entry.role, group, entry, entryLabel: entry.role,
-                                                    address: entry.url, network: null, internalAddress: null, scheme: null, sshCommand: null,
+                                                    address: entry.url, network: 'external', internalAddress: null, scheme: null, sshCommand: null,
                                                 }))
                                             }
                                             const externalAddress = group.external_address ?? null
@@ -1670,7 +1704,7 @@ ${customCertIntermediate.trim()}`
                                                     key: group.roles.join('-') || 'service', group, entry: null,
                                                     entryLabel: group.roles.length ? group.roles.join(' / ') : (group.usage ?? null),
                                                     address: primaryAddress,
-                                                    network: externalAddress ? null : 'websoft9',
+                                                    network: externalAddress ? 'external' : 'internal',
                                                     internalAddress: externalAddress ? internalAddress : null,
                                                     scheme,
                                                     sshCommand: scheme?.toLowerCase() === 'ssh' && primaryAddress
@@ -1693,6 +1727,21 @@ ${customCertIntermediate.trim()}`
                                             const showCredentials = credentialRoles.length
                                                 ? credentialRoles.some(role => hasRoleCredentials(role))
                                                 : hasRoleCredentials('')
+                                            const networkLabel = network === 'internal'
+                                                ? t('myAppsDetailPage.accessPanel.networkInternal')
+                                                : network === 'external'
+                                                    ? t('myAppsDetailPage.accessPanel.networkExternal')
+                                                    : null
+                                            const networkHint = network === 'internal'
+                                                ? t('myAppsDetailPage.accessPanel.networkInternalHint')
+                                                : network === 'external'
+                                                    ? t('myAppsDetailPage.accessPanel.networkExternalHint')
+                                                    : undefined
+                                            const networkIcon = network === 'internal'
+                                                ? <Network size={15} />
+                                                : network === 'external'
+                                                    ? <Globe size={15} />
+                                                    : null
                                             return (
                                                 <tr key={`${portKey(group)}-${key}-${index}`}>
                                                     {index === 0 && renderServiceCell(group.service, rows.length)}
@@ -1700,18 +1749,23 @@ ${customCertIntermediate.trim()}`
                                                         {entry ? entry.role : entryLabel ?? group.roles.map(role => <div key={role}>{role}</div>)}
                                                     </td>}
                                                     {entry ? (
-                                                        <td><a className="myapps-access-address-link" href={entry.url} rel="noreferrer" target="_blank">{entry.url}</a></td>
+                                                        <td>
+                                                            <div className="myapps-access-address-line">
+                                                                {networkIcon && <Tooltip slotProps={squareTooltipSlotProps} title={networkHint}><span aria-label={networkLabel ?? undefined} className="myapps-access-network-icon">{networkIcon}</span></Tooltip>}
+                                                                <a className="myapps-access-address-link" href={entry.url} rel="noreferrer" target="_blank">{entry.url}</a>
+                                                            </div>
+                                                        </td>
                                                     ) : formattedAddress ? (
                                                         <td>
-                                                            {showScheme && <span className="myapps-access-proto">{schemeLabel}</span>}
-                                                            <code>{formattedAddress}</code>
+                                                            <div className="myapps-access-address-line">
+                                                                {networkIcon && <Tooltip slotProps={squareTooltipSlotProps} title={networkHint}><span aria-label={networkLabel ?? undefined} className="myapps-access-network-icon">{networkIcon}</span></Tooltip>}
+                                                                {showScheme && <span className="myapps-access-proto">{schemeLabel}</span>}
+                                                                <code>{formattedAddress}</code>
+                                                            </div>
                                                         </td>
                                                     ) : (
-                                                        <td colSpan={1 + Number(showResultNetwork)}>{t(databaseOnly ? 'myAppsDetailPage.accessPanel.addressEmpty' : 'myAppsDetailPage.accessPanel.browserAccessUnconfigured')}</td>
+                                                        <td>{t(databaseOnly ? 'myAppsDetailPage.accessPanel.addressEmpty' : 'myAppsDetailPage.accessPanel.browserAccessUnconfigured')}</td>
                                                     )}
-                                                    {showResultNetwork && (entry || address ? (
-                                                        <td>{network ? <code>{network}</code> : null}</td>
-                                                    ) : null)}
                                                     {canOpenCredentials && <td>{showCredentials ? renderCredentialsTrigger(credentialRoles) : null}</td>}
                                                     <td className="myapps-access-more-cell">
                                                         {primaryAddress && (
@@ -1732,7 +1786,7 @@ ${customCertIntermediate.trim()}`
                                         })
                                     })}
                                     {!entryGroups.length && (
-                                        <tr><td colSpan={2 + Number(showResultEntry) + Number(showResultNetwork)}>{t('myAppsDetailPage.accessPanel.addressEmpty')}</td>
+                                        <tr><td colSpan={2 + Number(showResultEntry)}>{t('myAppsDetailPage.accessPanel.addressEmpty')}</td>
                                             {canOpenCredentials && <td>{renderCredentialsTrigger()}</td>}
                                             <td />
                                         </tr>
@@ -1881,7 +1935,7 @@ ${customCertIntermediate.trim()}`
                                                     {(() => {
                                                         if (!sortedBindings.length) {
                                                             return canBind
-                                                                ? <button className="myapps-access-domain-add" disabled={isPortEditing} onClick={() => openBindDialog(null, domainTarget)} type="button"><IconPlus />{t('myAppsDetailPage.accessPanel.addDomain')}</button>
+                                                                ? <Tooltip slotProps={squareTooltipSlotProps} title={t('myAppsDetailPage.accessPanel.addDomain')}><span className="myapps-domain-action-tooltip"><button className="myapps-access-domain-add is-empty" disabled={isPortEditing} onClick={() => openBindDialog(null, domainTarget)} type="button" aria-label={t('myAppsDetailPage.accessPanel.addDomain')}><IconPlus /><span>{t('myAppsDetailPage.accessPanel.addDomain')}</span></button></span></Tooltip>
                                                                 : <span className="myapps-access-domain-unsupported">{t('myAppsDetailPage.accessPanel.domainUnsupported')}</span>
                                                         }
                                                         const items: ReactNode[] = []
@@ -1904,27 +1958,60 @@ ${customCertIntermediate.trim()}`
                                                                 items.push(
                                                                     <Fragment key={`${binding.proxy_id}-${domain ?? 'empty'}`}>
                                                                         {domainIndex === 0 && (
-                                                                            <span className={`myapps-access-domain-ssl${binding.certificate_id ? ' is-secure' : ''}`} style={{ gridColumn: 1, gridRow: `${firstRow} / span ${rowSpan}` }} title={binding.certificate_id ? 'HTTPS' : 'HTTP'}>
-                                                                                {binding.certificate_id ? <ShieldCheck size={16} /> : <ShieldOff size={16} />}
+                                                                            <span className="myapps-domain-https-cell" style={{ gridColumn: 1, gridRow: `${firstRow} / span ${rowSpan}` }}>
+                                                                                <Tooltip slotProps={squareTooltipSlotProps} title={binding.certificate_id ? t('myAppsDetailPage.accessPanel.manageHttps') : t('myAppsDetailPage.accessPanel.enableHttps')}>
+                                                                                    <span className="myapps-domain-action-tooltip">
+                                                                                        <button
+                                                                                            aria-label={binding.certificate_id ? t('myAppsDetailPage.accessPanel.manageHttps') : t('myAppsDetailPage.accessPanel.enableHttps')}
+                                                                                            className={`myapps-domain-ssl-button${binding.certificate_id ? ' is-secure' : ''}`}
+                                                                                            disabled={isPortEditing || !canBind}
+                                                                                            onClick={() => openBindDialog(binding.proxy_id, domainTarget, { focusHttps: true })}
+                                                                                            type="button">
+                                                                                            {binding.certificate_id ? <ShieldCheck size={16} /> : <ShieldOff size={16} />}
+                                                                                        </button>
+                                                                                    </span>
+                                                                                </Tooltip>
                                                                             </span>
                                                                         )}
                                                                         {domain && (
                                                                             <a className={`myapps-access-address-link${isPortEditing ? ' is-disabled' : ''}`} href={url} rel="noreferrer" target="_blank" style={{ gridColumn: 2, gridRow: currentRow }} title={url} onClick={event => { if (isPortEditing) event.preventDefault() }}>{domain}</a>
                                                                         )}
                                                                         {showPrimaryDomain && domain && (domain === primaryDomain ? (
-                                                                            <span className="myapps-access-chip-star is-on" style={{ gridColumn: 3, gridRow: currentRow }} title={t('myAppsDetailPage.accessPanel.rootUrlBadge')}><House size={14} strokeWidth={2.8} /></span>
+                                                                            <Tooltip slotProps={squareTooltipSlotProps} title={t('myAppsDetailPage.accessPanel.rootUrlBadge')}>
+                                                                                <span className="myapps-access-chip-star is-on" style={{ gridColumn: 3, gridRow: currentRow }} aria-label={t('myAppsDetailPage.accessPanel.rootUrlBadge')}><House size={14} strokeWidth={2.8} /></span>
+                                                                            </Tooltip>
                                                                         ) : binding.enabled !== false ? (
-                                                                            <button className="myapps-access-chip-star" type="button" disabled={isRootUrlSubmitting || isPortEditing} style={{ gridColumn: 3, gridRow: currentRow }} title={`${t('myAppsDetailPage.accessPanel.setAsRootUrl')}: ${domain}`} aria-label={`${t('myAppsDetailPage.accessPanel.setAsRootUrl')}: ${domain}`} onClick={() => setPendingRootDomain(domain)}><House size={14} /></button>
+                                                                            <Tooltip slotProps={squareTooltipSlotProps} title={t('myAppsDetailPage.accessPanel.setAsRootUrl')}>
+                                                                                <span className="myapps-domain-action-tooltip" style={{ gridColumn: 3, gridRow: currentRow }}>
+                                                                                    <button className="myapps-access-chip-star" type="button" disabled={isRootUrlSubmitting || isPortEditing} aria-label={`${t('myAppsDetailPage.accessPanel.setAsRootUrl')}: ${domain}`} onClick={() => setPendingRootDomain(domain)}><House size={14} /></button>
+                                                                                </span>
+                                                                            </Tooltip>
                                                                         ) : null)}
                                                                         {domainIndex === 0 && (
                                                                             <div className="myapps-access-domain-cell-actions" style={{ gridColumn: showPrimaryDomain ? 4 : 3, gridRow: `${firstRow} / span ${rowSpan}` }}>
                                                                                 {canBind && bindingIndex === sortedBindings.length - 1 && (
-                                                                                    <button className="myapps-access-domain-add" disabled={isPortEditing} onClick={() => openBindDialog(null, domainTarget)} type="button" title={t('myAppsDetailPage.accessPanel.addDomain')} aria-label={t('myAppsDetailPage.accessPanel.addDomain')}>
-                                                                                        <IconPlus /><span className="myapps-access-domain-add-label">{t('myAppsDetailPage.accessPanel.addDomain')}</span>
-                                                                                    </button>
+                                                                                    <Tooltip slotProps={squareTooltipSlotProps} title={t('myAppsDetailPage.accessPanel.addDomain')}>
+                                                                                        <span className="myapps-domain-action-tooltip">
+                                                                                            <button className="myapps-access-domain-add" disabled={isPortEditing} onClick={() => openBindDialog(null, domainTarget)} type="button" aria-label={t('myAppsDetailPage.accessPanel.addDomain')}>
+                                                                                                <IconPlus />
+                                                                                            </button>
+                                                                                        </span>
+                                                                                    </Tooltip>
                                                                                 )}
-                                                                                {canBind && <IconButton disabled={isPortEditing} onClick={() => openBindDialog(binding.proxy_id, domainTarget)} size="small" title={t('myAppsDetailPage.accessPanel.edit')}><IconEdit /></IconButton>}
-                                                                                {canBind && <IconButton className="is-danger" disabled={isPortEditing} onClick={() => openDeleteDialog(binding.proxy_id)} size="small" title={t('myAppsDetailPage.accessPanel.deleteDomain')}><IconDelete /></IconButton>}
+                                                                                {canBind && (
+                                                                                    <Tooltip slotProps={squareTooltipSlotProps} title={t('myAppsDetailPage.accessPanel.editDomain')}>
+                                                                                        <span className="myapps-domain-action-tooltip">
+                                                                                            <IconButton disabled={isPortEditing} onClick={() => openBindDialog(binding.proxy_id, domainTarget)} size="small" aria-label={t('myAppsDetailPage.accessPanel.editDomain')}><IconEdit /></IconButton>
+                                                                                        </span>
+                                                                                    </Tooltip>
+                                                                                )}
+                                                                                {canBind && (
+                                                                                    <Tooltip slotProps={squareTooltipSlotProps} title={t('myAppsDetailPage.accessPanel.deleteDomain')}>
+                                                                                        <span className="myapps-domain-action-tooltip">
+                                                                                            <IconButton className="is-danger" disabled={isPortEditing} onClick={() => openDeleteDialog(binding.proxy_id)} size="small" aria-label={t('myAppsDetailPage.accessPanel.deleteDomain')}><IconDelete /></IconButton>
+                                                                                        </span>
+                                                                                    </Tooltip>
+                                                                                )}
                                                                             </div>
                                                                         )}
                                                                     </Fragment>
@@ -2533,7 +2620,7 @@ ${customCertIntermediate.trim()}`
                             ) : null}
                             {!isEditingBinding ? <p className="myapps-domain-chip-helper">{t('myAppsDetailPage.accessPanel.domainInputHelper')}</p> : null}
                         </div>
-                        <div className="myapps-bind-cert-section">
+                        <div className="myapps-bind-cert-section" ref={certSectionRef}>
                             <div className="myapps-bind-cert-switch">
                                 <div className="myapps-bind-https-label">
                                     <span className="myapps-bind-https-label-title">{t('myAppsDetailPage.accessPanel.sslCertScheme')}</span>

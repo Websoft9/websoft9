@@ -159,6 +159,28 @@ def test_get_apps_preserves_original_install_error(monkeypatch):
     )
 
 
+def test_get_apps_keeps_installing_snapshot_when_task_finishes_mid_request(monkeypatch, tmp_path):
+    configure_install_state_store(str(tmp_path))
+    _patch_dependencies(monkeypatch)
+    _clear_install_state()
+
+    tracking_id = start_app_installation('php_t87jd', 'wordpress')
+    original_get_stacks = FakePortainerManager.get_stacks
+
+    def stacks_after_removal(self, endpoint_id: int):
+        appInstalling.pop(tracking_id, None)
+        return original_get_stacks(self, endpoint_id)
+
+    monkeypatch.setattr(FakePortainerManager, 'get_stacks', stacks_after_removal)
+
+    apps = AppManger().get_apps(endpointId=21)
+
+    assert len(apps) == 1
+    assert apps[0].app_id == 'php_t87jd'
+    assert apps[0].status == 3
+    assert apps[0].tracking_id == tracking_id
+
+
 def test_get_apps_turns_stale_install_into_visible_error(monkeypatch, tmp_path):
     configure_install_state_store(str(tmp_path))
     _patch_dependencies(monkeypatch)

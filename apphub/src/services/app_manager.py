@@ -274,6 +274,32 @@ class AppManger:
         except Exception:
             return {}
 
+    def _merge_repo_env_fallback(
+        self,
+        runtime_env: dict[str, str],
+        snapshot: InstalledAppSnapshot | None,
+        app_id: str,
+    ) -> dict[str, str]:
+        """Fill missing legacy markers from the repository `.env`.
+
+        Older installations can carry ``W9_DB_EXPOSE`` only in their project
+        ``.env`` while the already-running container predates that variable (or
+        its compose file never forwarded it). Runtime values stay authoritative;
+        only missing safe keys are backfilled so old database panels keep
+        working without guessing.
+        """
+        repo_env = self._read_safe_app_env_from_gitea(app_id, snapshot)
+        if not repo_env:
+            return runtime_env
+        merged = dict(runtime_env)
+        for key in self._SAFE_ENV_KEYS:
+            if (merged.get(key) or "").strip():
+                continue
+            value = repo_env.get(key)
+            if value and value.strip():
+                merged[key] = value
+        return merged
+
     def _enrich_proxy_hosts(
         self, proxy_hosts: list[dict] | None, w9_url_replace: str | bool = False, w9_url: str | None = None
     ) -> list[dict]:
@@ -1009,6 +1035,11 @@ class AppManger:
             # Set the apps info for response
             apps_info = []
             logo_map = self._get_available_app_logo_map(locale)
+            now = datetime.now(timezone.utc)
+            # Capture active install tasks before reading Portainer. If an install finishes
+            # during this request, the stack may still look incomplete while the task has
+            # already been removed; using the earlier snapshot keeps this response consistent.
+            installing_entries = list_install_tasks_readonly((3,)) if readonly_install_state else appInstalling.items()
             # Get the stacks by endpointId from portainer
             stacks = portainerManager.get_stacks(endpointId)
             all_containers = portainerManager.get_containers(endpointId)
@@ -1063,6 +1094,9 @@ class AppManger:
                                 app_env
                             )
                             domain_names = self._enrich_proxy_hosts(domain_names, w9_url_replace, w9_url)
+
+                    if gitConfig and snapshot is not None:
+                        app_env_format = self._merge_repo_env_fallback(app_env_format, snapshot, stack_name)
 
                     if gitConfig and (not app_name or not app_dist or not app_version):
                         identity = self._derive_app_identity(
@@ -1120,10 +1154,6 @@ class AppManger:
                         containers=project_containers,
                     )
                 )
-
-            now = datetime.now(timezone.utc)
-
-            installing_entries = list_install_tasks_readonly((3,)) if readonly_install_state else appInstalling.items()
 
             # Get the installing apps. Auto-clean stale tasks that no longer have
             # a Portainer stack. A leftover repo can remain after failed or manually
@@ -1324,6 +1354,8 @@ class AppManger:
                     app_env = main_container_info.get("Config", {}).get("Env", [])
 
                 app_env_format, app_name, app_dist, app_version, w9_url, w9_url_replace = self._parse_app_env(app_env)
+                if gitConfig and active_snapshot is not None:
+                    app_env_format = self._merge_repo_env_fallback(app_env_format, active_snapshot, app_id)
                 domain_names = self._enrich_proxy_hosts(domain_names, w9_url_replace, w9_url)
                 if not app_name or not app_dist or not app_version:
                     identity = self._derive_app_identity(

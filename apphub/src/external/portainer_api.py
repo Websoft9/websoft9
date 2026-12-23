@@ -397,7 +397,17 @@ class PortainerAPI:
         return self.api.get(
             path=f"endpoints/{endpointId}/docker/containers/{container_id}/json",
         )
-
+    def get_container_started_at(self, endpoint_id: int, container_id: str) -> str | None:
+        response = self.get_container_by_id(endpoint_id, container_id)
+        if getattr(response, "status_code", None) != 200:
+            return None
+        try:
+            payload = response.json()
+        except Exception:
+            return None
+        state = payload.get("State") if isinstance(payload, dict) else None
+        started_at = state.get("StartedAt") if isinstance(state, dict) else None
+        return started_at if isinstance(started_at, str) and started_at.strip() else None
     @auto_refresh_token
     def _container_output_response(self, endpoint_id: int, container_id: str, resource: str, params: dict):
         return requests.get(

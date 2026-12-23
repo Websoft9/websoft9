@@ -6,6 +6,7 @@ import posixpath
 import re
 import shlex
 import tarfile
+from datetime import datetime, timezone
 from ipaddress import ip_address
 from typing import Any, Literal, Optional
 from urllib.parse import urlsplit
@@ -44,6 +45,7 @@ from src.services.proxy_manager import ProxyManager
 ACCESS_PROFILE_PATH = "src/.websoft9/access-profile.json"
 MAX_CREDENTIAL_FILE_BYTES = 65536
 MAX_CREDENTIAL_LOG_BYTES = 2 * 1024 * 1024
+MAX_CREDENTIAL_LOG_LINES = 500
 MAX_CLI_OUTPUT_BYTES = 128 * 1024
 ACCESS_ROLE_PATTERN = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 DATABASE_DRIVER_PORTS = {
@@ -693,16 +695,26 @@ class AppAccessManager:
                         note = credential.get("note") if isinstance(credential.get("note"), str) else None
                         for field in ("username", "password", "token"):
                             value = credential.get(field)
-                            if not isinstance(value, dict) or not isinstance(content := value.get("value"), str) or not content:
+                            if not isinstance(value, dict):
                                 continue
                             source = value.get("source")
-                            if source == "literal":
+                            content = value.get("value")
+                            if source == "log":
+                                lines = value.get("lines")
+                                if isinstance(content, str) and content:
+                                    rule = {"source": "container-log", "match": "regex", "pattern": content,
+                                            "service": service, "capture": True}
+                                elif type(lines) is int and 1 <= lines <= MAX_CREDENTIAL_LOG_LINES:
+                                    rule = {"source": "container-log", "match": "lines", "lines": lines,
+                                            "service": service}
+                                else:
+                                    continue
+                            elif not isinstance(content, str) or not content:
+                                continue
+                            elif source == "literal":
                                 rule = {"source": "instance-config", "literal": content}
                             elif source == "env" and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", content):
                                 rule = {"source": "instance-config", "env": content, "service": service}
-                            elif source == "log":
-                                rule = {"source": "container-log", "match": "regex", "pattern": content,
-                                        "service": service, "capture": True}
                             elif source == "file" and content.startswith("/"):
                                 rule = {"source": "container-file", "path": content, "service": service}
                             else:
@@ -790,6 +802,30 @@ class AppAccessManager:
                     if stream is None:
                         return result("error", "read_failed")
                     content = stream.read(MAX_CREDENTIAL_FILE_BYTES + 1).decode("utf-8").strip()
+            elif rule.get("match") == "lines":
+                lines = rule.get("lines")
+                if type(lines) is not int or not 1 <= lines <= MAX_CREDENTIAL_LOG_LINES:
+                    return result("error", "invalid_rule")
+                started_at = None
+                if hasattr(api, "get_container_started_at"):
+                    try:
+                        started_at = api.get_container_started_at(resolved_endpoint, container_id)
+                    except Exception:
+                        started_at = None
+                params = {"stdout": "true", "stderr": "true", "follow": "false", "tail": str(lines)}
+                if since := self._container_log_since(started_at):
+                    params["since"] = since
+                raw, truncated = api.read_container_logs_bounded(
+                    resolved_endpoint,
+                    container_id,
+                    params,
+                    max_bytes=MAX_CREDENTIAL_LOG_BYTES,
+                    timeout_seconds=15,
+                )
+                if raw is None:
+                    return result("unavailable", "credential_unavailable")
+                entries = self.decode_container_log_entries(raw, allow_partial_frame=truncated)
+                content = "\n".join(entry["text"] for entry in entries[-lines:])
             else:
                 pattern = rule.get("pattern")
                 if rule.get("match") != "regex" or not isinstance(pattern, str) or not pattern or len(pattern) > 1024:
@@ -819,6 +855,19 @@ class AppAccessManager:
             return result("error", "invalid_rule")
         except Exception:
             return result("error", "read_failed")
+
+    @staticmethod
+    def _container_log_since(started_at: Any) -> Optional[str]:
+        if not isinstance(started_at, str) or not started_at.strip():
+            return None
+        try:
+            parsed = datetime.fromisoformat(started_at.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        timestamp = parsed.timestamp()
+        return f"{timestamp:.6f}" if timestamp > 0 else None
 
     @staticmethod
     def _decode_container_logs(raw: bytes) -> str:

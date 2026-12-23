@@ -146,22 +146,12 @@ function PortCheckIcon({ status, size = 18 }: { status?: PortCheckStatus; size?:
         )
     }
 
-    if (status === 'occupied' || status === 'invalid') {
+    if (status === 'occupied' || status === 'invalid' || status === 'failed') {
         return (
             <SvgIcon sx={{ ...outline, color: 'error.main' }} viewBox="0 0 24 24">
                 <circle cx="12" cy="12" r="9" />
                 <path d="M12 8v5" />
                 <path d="M12 16.4h.01" />
-            </SvgIcon>
-        )
-    }
-
-    if (status === 'failed') {
-        return (
-            <SvgIcon sx={{ ...outline, color: 'warning.main' }} viewBox="0 0 24 24">
-                <path d="M12 4.5 21 20H3z" />
-                <path d="M12 10v4" />
-                <path d="M12 17.2h.01" />
             </SvgIcon>
         )
     }
@@ -5037,29 +5027,34 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
                                                     const installRowsSx = { display: 'grid', gridTemplateColumns: installAccessGrid, columnGap: 1 }
                                                     return (
                                                         <Box sx={{ display: 'grid', gap: 1, minWidth: 0 }}>
-                                                            {publicGroups.length > 0 ? (
+                                                            {(publicGroups.length > 0 || otherGroups.length > 0) ? (
                                                                 <Box role="group" aria-label={t('appStorePage.install.accessTable.service')} sx={{ ...cardSx, overflowX: 'auto' }}>
-                                                                    <Box sx={{ ...installRowsSx, minWidth: 600, py: 0.875, backgroundColor: palette.panelSoft, borderBottom: `1px solid ${palette.border}` }}>
-                                                                        <Typography sx={{ pl: 1.5, fontSize: 12, color: palette.subtleText }}>{t('appStorePage.install.accessTable.service')}</Typography>
-                                                                        <Typography sx={{ fontSize: 12, color: palette.subtleText }}>{t('appStorePage.install.accessTable.port')}</Typography>
-                                                                        <Typography sx={{ fontSize: 12, color: palette.subtleText }}>{t('appStorePage.install.accessTable.domain')}</Typography>
+                                                                    <Box sx={{ minWidth: 600 }}>
+                                                                        <Box sx={{ ...installRowsSx, py: 0.875, backgroundColor: palette.panelSoft, borderBottom: `1px solid ${palette.border}` }}>
+                                                                            <Typography sx={{ pl: 1.5, fontSize: 12, color: palette.subtleText }}>{t('appStorePage.install.accessTable.service')}</Typography>
+                                                                            <Typography sx={{ fontSize: 12, color: palette.subtleText }}>{t('appStorePage.install.accessTable.port')}</Typography>
+                                                                            <Typography sx={{ fontSize: 12, color: palette.subtleText }}>{t('appStorePage.install.accessTable.domain')}</Typography>
+                                                                        </Box>
+                                                                        {publicGroups.length > 0 ? (
+                                                                            <Box sx={{ ...installRowsSx }}>{renderRows(publicGroups)}</Box>
+                                                                        ) : null}
+                                                                        {showOtherServices && otherGroups.length > 0 ? (
+                                                                            <Box sx={{ ...installRowsSx, borderTop: publicGroups.length > 0 ? `1px solid ${palette.border}` : 0 }}>{renderRows(otherGroups)}</Box>
+                                                                        ) : null}
+                                                                        {otherGroups.length > 0 ? (
+                                                                            <Box sx={{ display: 'flex', justifyContent: 'flex-end', px: 1.5, pt: 0.125, pb: 0.5 }}>
+                                                                                <Button
+                                                                                    aria-expanded={showOtherServices}
+                                                                                    aria-label={t(showOtherServices ? 'appStorePage.install.hideOtherServices' : 'appStorePage.install.showOtherServices')}
+                                                                                    onClick={() => setShowOtherServices((shown) => !shown)}
+                                                                                    sx={{ minWidth: 0, minHeight: 26, px: 0, py: 0, gap: 0.5, borderRadius: 0, color: palette.subtleText, fontSize: 12, fontWeight: 400, textTransform: 'none', '&:hover': { color: palette.accent, backgroundColor: 'transparent' } }}
+                                                                                >
+                                                                                    {t(showOtherServices ? 'appStorePage.install.hideOtherServices' : 'appStorePage.install.showOtherServices')}
+                                                                                    <ChevronDown aria-hidden="true" size={14} style={{ transform: showOtherServices ? 'rotate(180deg)' : undefined }} />
+                                                                                </Button>
+                                                                            </Box>
+                                                                        ) : null}
                                                                     </Box>
-                                                                    <Box sx={{ ...installRowsSx, minWidth: 600 }}>{renderRows(publicGroups)}</Box>
-                                                                </Box>
-                                                            ) : null}
-                                                            {otherGroups.length > 0 ? (
-                                                                <Box role="group" aria-label={t('appStorePage.install.moreServices')} sx={{ ...cardSx, overflowX: 'auto' }}>
-                                                                    <Button
-                                                                        fullWidth
-                                                                        aria-expanded={showOtherServices}
-                                                                        aria-label={t(showOtherServices ? 'appStorePage.install.hideOtherServices' : 'appStorePage.install.showOtherServices')}
-                                                                        onClick={() => setShowOtherServices((shown) => !shown)}
-                                                                        sx={{ justifyContent: 'space-between', minHeight: 32, px: 1.5, py: 0, borderRadius: 0, backgroundColor: palette.panelSoft, color: palette.subtleText, fontSize: 12, textTransform: 'none' }}
-                                                                    >
-                                                                        {t('appStorePage.install.moreServices')}
-                                                                        <ChevronDown aria-hidden="true" size={14} style={{ transform: showOtherServices ? 'rotate(180deg)' : undefined }} />
-                                                                    </Button>
-                                                                    {showOtherServices ? <Box sx={{ ...installRowsSx, minWidth: 600 }}>{renderRows(otherGroups)}</Box> : null}
                                                                 </Box>
                                                             ) : null}
                                                         </Box>
