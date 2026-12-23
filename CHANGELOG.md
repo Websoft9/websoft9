@@ -8,19 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [2.4.7] - 2026-12-23
 
 ### Added
-- Service-based app packages in App Store, including service selection, port and domain checks, external database settings, private registry credentials, and post-install access credentials.
-- Port and domain management in My Apps, including port recommendations, availability checks, batch edits, credential fields, and Root URL selection.
-- More language syntax highlighting and JSON formatting in the file editor.
+- App Store supports service selection, external databases, and private registries for compatible apps.
+- The file editor supports more languages and JSON formatting.
 
 ### Changed
-- Existing IP consoles enable HTTP and HTTPS together after upgrade when a usable certificate is available; domain-bound consoles keep their HTTPS setting.
-- App access details use consistent protocol addresses and connection entries.
-- My Apps list and details load faster, and status stays accurate after actions or manual refresh.
+- My Apps loads faster and simplifies port, domain, and Root URL management.
+- After upgrading, IP-based consoles support both HTTP and HTTPS when a valid certificate is available.
 
 ### Fixed
-- Require administrator sign-in for management APIs, generate a random default API key for new installations, and hide the saved key in settings.
-- Fixed App Store reload and redeploy, sync error messages, setup initialization, and application secrets using base64url without padding.
-- Extended operation timeouts, localized timeout hints, restored all containers in app details, and improved disk-space and legacy database messages.
+- Strengthened management API authentication and API key protection.
+- Improved app installation, redeployment, status refresh, and timeout handling.
 
 ## [2.4.6] - 2026-12-01
 
