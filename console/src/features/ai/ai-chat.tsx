@@ -1,0 +1,2173 @@
+import {
+    Alert,
+    Box,
+    Button,
+    CircularProgress,
+    Divider,
+    IconButton,
+    Menu,
+    MenuItem,
+    Stack,
+    TextField,
+    Tooltip,
+    Typography,
+} from '@mui/material'
+import { Check, ChevronDown, CircleAlert, Copy, EllipsisVertical, FileText, History, ListChecks, PanelLeftClose, PanelLeftOpen, Pencil, Pin, PinOff, Plus, RotateCcw, Send, Settings, Sparkles, Square, Trash2, X } from 'lucide-react'
+import {
+    useCallback,
+    useEffect,
+    useMemo,
+    useRef,
+    useState,
+    type ChangeEvent,
+    type DragEvent,
+    type KeyboardEvent,
+    type MouseEvent,
+} from 'react'
+import { useTranslation } from 'react-i18next'
+import { useNavigate } from 'react-router-dom'
+import { useQuery } from '@tanstack/react-query'
+
+import { useAppColorMode } from '../../app/providers/color-mode'
+import { getSurfaceFieldSx } from '../../shared/design-system/form-field-sx'
+import { SurfaceDialog } from '../../shared/design-system/standard-surfaces'
+import { getSurfacePalette } from '../../shared/design-system/surface-theme'
+import { getContentScopeContainer, useContentScopeRect } from '../../shared/hooks/useContentScopeRect'
+import {
+    AiApiError,
+    aiErrorMessageKey,
+    fetchAiModels,
+    type AiModelRef,
+    type AiScope,
+    type AiSession,
+    type AiUploadAttachment,
+} from './ai-api'
+import {
+    ATTACHMENT_ACCEPT,
+    isSupportedAttachment,
+    MAX_ATTACHMENT_COUNT,
+    MAX_ATTACHMENT_TOTAL_BYTES,
+    readAttachmentFile,
+} from './ai-attachments'
+import { AiMarkdown } from './ai-markdown'
+import { useAiChat } from './use-ai-chat'
+import { useAiStatus } from './use-ai-status'
+
+type AiChatProps = {
+    scope: AiScope
+    appId?: string
+    endpointId?: number
+    query?: string
+    compact?: boolean
+}
+
+const SCOPE_SUGGESTIONS: Record<AiScope, readonly string[]> = {
+    global: [
+        'aiAssistant.suggestions.globalStatus',
+        'aiAssistant.suggestions.globalAttention',
+        'aiAssistant.suggestions.globalResources',
+        'aiAssistant.suggestions.globalServices',
+    ],
+    appstore: [
+        'aiAssistant.suggestions.appstoreBlog',
+        'aiAssistant.suggestions.appstoreCompare',
+        'aiAssistant.suggestions.appstoreEcommerce',
+        'aiAssistant.suggestions.appstoreAnalytics',
+    ],
+    myapps: [
+        'aiAssistant.suggestions.myappsFailure',
+        'aiAssistant.suggestions.myappsContainers',
+        'aiAssistant.suggestions.myappsDetailStatus',
+        'aiAssistant.suggestions.myappsDetailFindings',
+    ],
+}
+
+const MYAPPS_LIST_SUGGESTIONS: readonly string[] = [
+    'aiAssistant.suggestions.myappsListStatus',
+    'aiAssistant.suggestions.myappsListAttention',
+    'aiAssistant.suggestions.myappsListErrors',
+    'aiAssistant.suggestions.myappsListVersions',
+]
+
+export function AiChat({ scope, appId, endpointId, query, compact = false }: AiChatProps) {
+    const { t } = useTranslation('shell')
+    const navigate = useNavigate()
+    const { colorMode } = useAppColorMode()
+    const palette = getSurfacePalette(colorMode === 'dark')
+    const statusQuery = useAiStatus()
+    const modelsQuery = useQuery({
+        queryKey: ['ai-models'],
+        queryFn: fetchAiModels,
+        staleTime: 30_000,
+        retry: false,
+    })
+    const {
+        messages,
+        sessionId,
+        isStreaming,
+        loadingSession,
+        errorCode,
+        sessions,
+        sessionsLoading,
+        sendMessage,
+        stop,
+        newChat,
+        loadSession,
+        loadSessions,
+        updateSession,
+        deleteSession,
+        deleteSessions,
+        regenerate,
+    } = useAiChat({ scope, appId, endpointId, query })
+    const [input, setInput] = useState('')
+    const [selectedModel, setSelectedModel] = useState(() => {
+        try {
+            return window.localStorage.getItem('websoft9:ai-model') ?? ''
+        } catch {
+            return ''
+        }
+    })
+    const [deleteTarget, setDeleteTarget] = useState<AiSession | null>(null)
+    const [deletingSession, setDeletingSession] = useState(false)
+    const [deleteErrorCode, setDeleteErrorCode] = useState<string | null>(null)
+    const [sessionMenu, setSessionMenu] = useState<{ anchor: HTMLElement; session: AiSession } | null>(null)
+    const [sessionActionErrorCode, setSessionActionErrorCode] = useState<string | null>(null)
+    const [renameTarget, setRenameTarget] = useState<AiSession | null>(null)
+    const [renameValue, setRenameValue] = useState('')
+    const [renamingSession, setRenamingSession] = useState(false)
+    const [renameErrorCode, setRenameErrorCode] = useState<string | null>(null)
+    const [copiedIndex, setCopiedIndex] = useState<number | null>(null)
+    const [historyCollapsed, setHistoryCollapsed] = useState(() => {
+        try {
+            return window.localStorage.getItem('websoft9:ai-history-collapsed') === '1'
+        } catch {
+            return false
+        }
+    })
+    const [selectionMode, setSelectionMode] = useState(false)
+    const [selectedSessionIds, setSelectedSessionIds] = useState<string[]>([])
+    const [batchDeleteOpen, setBatchDeleteOpen] = useState(false)
+    const [batchDeleting, setBatchDeleting] = useState(false)
+    const [batchDeleteErrorCode, setBatchDeleteErrorCode] = useState<string | null>(null)
+    const [attachments, setAttachments] = useState<AiUploadAttachment[]>([])
+    const [attachmentError, setAttachmentError] = useState<string | null>(null)
+    const [dragActive, setDragActive] = useState(false)
+    const [historyAnchor, setHistoryAnchor] = useState<HTMLElement | null>(null)
+    const [modelMenuAnchor, setModelMenuAnchor] = useState<HTMLElement | null>(null)
+    const [modelMenuWidth, setModelMenuWidth] = useState(360)
+    const bottomRef = useRef<HTMLDivElement | null>(null)
+    const copyTimerRef = useRef<number | null>(null)
+    const fileInputRef = useRef<HTMLInputElement | null>(null)
+    const contentScopeContainer = getContentScopeContainer()
+    const { rect: contentScopeRect } = useContentScopeRect(contentScopeContainer)
+
+    const status = statusQuery.data
+    const statusLoading = statusQuery.isLoading
+    const available = status?.available ?? false
+    const ready = Boolean(status?.available && status.ready)
+    const activeSessionTitle =
+        sessions.find((item) => item.id === sessionId)?.title || t('aiAssistant.newChat')
+    const suggestionKeys = scope === 'myapps' && !appId ? MYAPPS_LIST_SUGGESTIONS : SCOPE_SUGGESTIONS[scope]
+    const allModels = modelsQuery.data?.models ?? []
+    const models = allModels.filter((model) => model.enabled)
+    const modelValue = models.some((model) => `${model.provider_id}/${model.id}` === selectedModel)
+        ? selectedModel
+        : ''
+    const selectedModelInfo = models.find((model) => `${model.provider_id}/${model.id}` === modelValue) ?? null
+    const selectedModelRef = useMemo<AiModelRef | null>(() => {
+        if (!modelValue) {
+            return null
+        }
+        const [providerId, ...rest] = modelValue.split('/')
+        const modelId = rest.join('/')
+        if (!providerId || !modelId) {
+            return null
+        }
+        return { provider_id: providerId, id: modelId }
+    }, [modelValue])
+    const canSend = ready && Boolean(selectedModelInfo) && !isStreaming && !loadingSession
+    const canSubmit = canSend && (Boolean(input.trim()) || attachments.length > 0)
+    const showModelSelector = Boolean(status) && models.length > 0
+    const lastAssistantIndex = messages.reduce(
+        (last, message, index) => (message.role === 'assistant' ? index : last),
+        -1,
+    )
+    const canRegenerate = Boolean(sessionId && ready && !isStreaming && !loadingSession)
+    const allSessionsSelected = sessions.length > 0 && selectedSessionIds.length === sessions.length
+    const dialogReady = compact || Boolean(contentScopeRect)
+    const noticeSx = {
+        alignItems: 'center',
+        backgroundColor: palette.panelBg,
+        border: `1px solid ${palette.borderStrong}`,
+        borderRadius: 0,
+        color: palette.text,
+        '& .MuiAlert-icon': { alignItems: 'center', py: 0 },
+        '& .MuiAlert-message': { color: palette.text, fontSize: 13, py: 0.5 },
+        '& .MuiAlert-action': { alignItems: 'center', pt: 0 },
+    }
+    const actionButtonSx = {
+        backgroundColor: palette.panelBg,
+        border: `1px solid ${palette.border}`,
+        borderRadius: 0,
+        color: palette.subtleText,
+        height: 30,
+        width: 30,
+        '&:hover': {
+            backgroundColor: palette.panelHover,
+            borderColor: palette.borderStrong,
+            color: palette.text,
+        },
+        '&.Mui-disabled': { borderColor: palette.border, color: palette.placeholderText },
+    }
+    const composerInputSx = {
+        '& .MuiInputBase-root': {
+            backgroundColor: 'transparent',
+            color: palette.text,
+            fontSize: 15,
+            lineHeight: 1.7,
+            padding: compact ? '10px 12px 2px' : '12px 14px 2px',
+            '&:before, &:after': { display: 'none' },
+        },
+        '& .MuiInputBase-root.Mui-disabled': { backgroundColor: 'transparent', opacity: 0.65 },
+        '& .MuiInputBase-input': {
+            color: palette.text,
+            fontSize: 15,
+            lineHeight: 1.7,
+            padding: 0,
+            WebkitTextFillColor: palette.text,
+        },
+        '& .MuiInputBase-input::placeholder, & textarea::placeholder': {
+            color: `${palette.placeholderText} !important`,
+            opacity: '0.72 !important',
+            WebkitTextFillColor: palette.placeholderText,
+        },
+    }
+    const modelTriggerSx = {
+        alignItems: 'center',
+        backgroundColor: 'transparent',
+        border: 'none',
+        borderRadius: 0,
+        boxShadow: 'none',
+        color: palette.subtleText,
+        display: 'inline-flex',
+        fontSize: 13,
+        fontWeight: 500,
+        height: 32,
+        justifyContent: 'flex-start',
+        maxWidth: compact ? 220 : 320,
+        minWidth: 0,
+        px: 1,
+        textTransform: 'none',
+        '&:hover': { backgroundColor: palette.panelSoft, boxShadow: 'none', color: palette.text },
+        '&.Mui-disabled': { backgroundColor: 'transparent', color: palette.placeholderText },
+    }
+    const sendButtonSx = {
+        backgroundColor: 'transparent',
+        border: 'none',
+        borderRadius: 0,
+        color: palette.accent,
+        height: 32,
+        width: 32,
+        '&:hover': { backgroundColor: palette.panelSoft, color: palette.accent },
+        '&.Mui-disabled': { backgroundColor: 'transparent', color: palette.placeholderText },
+    }
+    const stopButtonSx = {
+        backgroundColor: 'transparent',
+        border: 'none',
+        borderRadius: 0,
+        color: palette.subtleText,
+        height: 32,
+        width: 32,
+        '&:hover': { backgroundColor: palette.panelSoft, color: palette.text },
+    }
+    const messageActionSx = {
+        borderRadius: 0,
+        color: palette.subtleText,
+        height: 26,
+        width: 26,
+        '&:hover': { backgroundColor: palette.panelSoft, color: palette.text },
+    }
+    const sidebarIconSx = {
+        borderRadius: 0,
+        color: palette.subtleText,
+        height: 26,
+        width: 26,
+        '&:hover': { backgroundColor: palette.panelHover, color: palette.text },
+        '&.Mui-disabled': { color: palette.placeholderText },
+    }
+    const renameFieldSx = getSurfaceFieldSx(palette, { borderRadius: 0, minHeight: 38 })
+    const dialogSx = {
+        zIndex: 1800,
+        '& .MuiDialog-container': {
+            alignItems: 'flex-start',
+            justifyContent: 'center',
+            px: 0,
+            py: 0,
+            pt: { xs: 2, md: 3 },
+            pb: { xs: 1.5, md: 2.5 },
+        },
+    }
+    const dialogPaperSx = {
+        width: { xs: 'min(100%, 440px)', md: 'min(440px, calc(100% - 24px))' },
+        maxWidth: 440,
+        margin: 0,
+    }
+    const dialogCancelButtonSx = {
+        minWidth: 68,
+        borderRadius: 0,
+        boxShadow: 'none',
+        border: `1px solid ${palette.border}`,
+        backgroundColor: palette.actionBg,
+        color: palette.subtleText,
+        '&:hover': {
+            backgroundColor: palette.actionHover,
+            color: palette.text,
+            boxShadow: 'none',
+        },
+    }
+    const dialogPrimaryButtonSx = {
+        minWidth: 68,
+        borderRadius: 0,
+        boxShadow: 'none',
+        backgroundColor: palette.accent,
+        color: palette.accentContrast,
+        '&:hover': { backgroundColor: palette.accent, filter: 'brightness(0.94)', boxShadow: 'none' },
+    }
+    const dialogDangerButtonSx = {
+        minWidth: 68,
+        borderRadius: 0,
+        boxShadow: 'none',
+        backgroundColor: '#dc2626',
+        color: '#ffffff',
+        '&:hover': { backgroundColor: '#b91c1c', boxShadow: 'none' },
+    }
+
+    useEffect(() => {
+        bottomRef.current?.scrollIntoView({ block: 'end' })
+    }, [messages, isStreaming])
+
+    useEffect(
+        () => () => {
+            if (copyTimerRef.current !== null) {
+                window.clearTimeout(copyTimerRef.current)
+            }
+        },
+        [],
+    )
+
+    useEffect(() => {
+        const data = modelsQuery.data
+        if (!data) {
+            return
+        }
+        const enabledModels = data.models.filter((model) => model.enabled)
+        if (enabledModels.length === 0) {
+            return
+        }
+        if (enabledModels.some((model) => `${model.provider_id}/${model.id}` === selectedModel)) {
+            return
+        }
+        const defaultModel = data.default_model
+        const nextValue =
+            defaultModel &&
+                enabledModels.some((model) => model.provider_id === defaultModel.provider_id && model.id === defaultModel.id)
+                ? `${defaultModel.provider_id}/${defaultModel.id}`
+                : `${enabledModels[0].provider_id}/${enabledModels[0].id}`
+        setSelectedModel(nextValue)
+        try {
+            window.localStorage.setItem('websoft9:ai-model', nextValue)
+        } catch {
+            // Storage may be unavailable in restricted browser contexts.
+        }
+    }, [modelsQuery.data, selectedModel])
+
+    useEffect(() => {
+        void loadSessions()
+    }, [loadSessions])
+
+    useEffect(() => {
+        if (sessionId) {
+            void loadSessions()
+        }
+    }, [loadSessions, sessionId])
+
+    useEffect(() => {
+        setSelectedSessionIds((previous) => {
+            if (previous.length === 0) {
+                return previous
+            }
+            const next = previous.filter((id) => sessions.some((item) => item.id === id))
+            return next.length === previous.length ? previous : next
+        })
+    }, [sessions])
+
+    const handleModelChange = useCallback((value: string) => {
+        if (!value) {
+            return
+        }
+        setSelectedModel(value)
+        try {
+            window.localStorage.setItem('websoft9:ai-model', value)
+        } catch {
+            // Storage may be unavailable in restricted browser contexts.
+        }
+    }, [])
+
+    const handleConfirmDelete = useCallback(async () => {
+        if (!deleteTarget) {
+            return
+        }
+        setDeletingSession(true)
+        setDeleteErrorCode(null)
+        try {
+            await deleteSession(deleteTarget.id)
+            setDeleteTarget(null)
+        } catch (error) {
+            setDeleteErrorCode(error instanceof AiApiError ? error.code ?? 'AI_ERROR' : 'AI_ERROR')
+        } finally {
+            setDeletingSession(false)
+        }
+    }, [deleteSession, deleteTarget])
+
+    const handleTogglePin = useCallback(async () => {
+        if (!sessionMenu) {
+            return
+        }
+        const target = sessionMenu.session
+        setSessionMenu(null)
+        setSessionActionErrorCode(null)
+        try {
+            await updateSession(target.id, { pinned: !target.pinned })
+        } catch (error) {
+            setSessionActionErrorCode(error instanceof AiApiError ? error.code ?? 'AI_ERROR' : 'AI_ERROR')
+        }
+    }, [sessionMenu, updateSession])
+
+    const openRename = useCallback(() => {
+        if (!sessionMenu) {
+            return
+        }
+        const target = sessionMenu.session
+        setSessionMenu(null)
+        setRenameErrorCode(null)
+        setRenameValue(target.title || '')
+        setRenameTarget(target)
+    }, [sessionMenu])
+
+    const handleConfirmRename = useCallback(async () => {
+        if (!renameTarget || renamingSession) {
+            return
+        }
+        const title = renameValue.trim()
+        if (!title) {
+            setRenameErrorCode('AI_INVALID_REQUEST')
+            return
+        }
+        setRenamingSession(true)
+        setRenameErrorCode(null)
+        try {
+            await updateSession(renameTarget.id, { title })
+            setRenameTarget(null)
+        } catch (error) {
+            setRenameErrorCode(error instanceof AiApiError ? error.code ?? 'AI_ERROR' : 'AI_ERROR')
+        } finally {
+            setRenamingSession(false)
+        }
+    }, [renameTarget, renameValue, renamingSession, updateSession])
+
+    const openDeleteFromMenu = useCallback(() => {
+        if (!sessionMenu) {
+            return
+        }
+        const target = sessionMenu.session
+        setSessionMenu(null)
+        setDeleteErrorCode(null)
+        setDeleteTarget(target)
+    }, [sessionMenu])
+
+    const openHistory = useCallback(
+        (event: MouseEvent<HTMLElement>) => {
+            setHistoryAnchor(event.currentTarget)
+            void loadSessions()
+        },
+        [loadSessions],
+    )
+
+    const closeHistory = useCallback(() => setHistoryAnchor(null), [])
+    const navigateToSettings = useCallback(() => navigate('/settings#ai-assistant'), [navigate])
+
+    const toggleHistoryCollapsed = useCallback(() => {
+        setHistoryCollapsed((previous) => {
+            const next = !previous
+            try {
+                window.localStorage.setItem('websoft9:ai-history-collapsed', next ? '1' : '0')
+            } catch {
+                // Storage may be unavailable in restricted browser contexts.
+            }
+            return next
+        })
+    }, [])
+
+    const exitSelectionMode = useCallback(() => {
+        setSelectionMode(false)
+        setSelectedSessionIds([])
+    }, [])
+
+    const enterSelectionMode = useCallback(() => {
+        setSelectionMode(true)
+        setSelectedSessionIds([])
+        setSessionMenu(null)
+        setSessionActionErrorCode(null)
+    }, [])
+
+    const toggleSessionSelected = useCallback((targetId: string) => {
+        setSelectedSessionIds((previous) =>
+            previous.includes(targetId) ? previous.filter((id) => id !== targetId) : [...previous, targetId],
+        )
+    }, [])
+
+    const toggleSelectAll = useCallback(() => {
+        setSelectedSessionIds((previous) =>
+            previous.length === sessions.length ? [] : sessions.map((item) => item.id),
+        )
+    }, [sessions])
+
+    const openBatchDelete = useCallback(() => {
+        if (selectedSessionIds.length === 0) {
+            return
+        }
+        setBatchDeleteErrorCode(null)
+        setBatchDeleteOpen(true)
+    }, [selectedSessionIds.length])
+
+    const closeBatchDelete = useCallback(() => {
+        if (batchDeleting) {
+            return
+        }
+        setBatchDeleteOpen(false)
+        setBatchDeleteErrorCode(null)
+    }, [batchDeleting])
+
+    const handleConfirmBatchDelete = useCallback(async () => {
+        if (selectedSessionIds.length === 0) {
+            return
+        }
+        setBatchDeleting(true)
+        setBatchDeleteErrorCode(null)
+        try {
+            await deleteSessions(selectedSessionIds)
+            setSelectedSessionIds([])
+            setSelectionMode(false)
+            setBatchDeleteOpen(false)
+        } catch (error) {
+            setBatchDeleteErrorCode(error instanceof AiApiError ? error.code ?? 'AI_ERROR' : 'AI_ERROR')
+        } finally {
+            setBatchDeleting(false)
+        }
+    }, [deleteSessions, selectedSessionIds])
+
+    const handleFilesAdded = useCallback(
+        async (fileList: FileList | File[]) => {
+            const incoming = Array.from(fileList)
+            if (incoming.length === 0) {
+                return
+            }
+            setAttachmentError(null)
+            if (incoming.length > MAX_ATTACHMENT_COUNT - attachments.length) {
+                setAttachmentError(t('aiAssistant.attachmentTooMany'))
+                return
+            }
+            const invalid = incoming.find((file) => !isSupportedAttachment(file))
+            if (invalid) {
+                setAttachmentError(`${t('aiAssistant.attachmentUnsupported')}: ${invalid.name}`)
+                return
+            }
+            const currentBytes = attachments.reduce((total, item) => total + item.size, 0)
+            const incomingBytes = incoming.reduce((total, file) => total + file.size, 0)
+            if (currentBytes + incomingBytes > MAX_ATTACHMENT_TOTAL_BYTES) {
+                setAttachmentError(t('aiAssistant.attachmentTooLarge'))
+                return
+            }
+            try {
+                const uploaded = await Promise.all(incoming.map((file) => readAttachmentFile(file)))
+                setAttachments((previous) => [...previous, ...uploaded])
+            } catch {
+                setAttachmentError(t('aiAssistant.attachmentReadFailed'))
+            }
+        },
+        [attachments, t],
+    )
+
+    const handleFileInputChange = useCallback(
+        (event: ChangeEvent<HTMLInputElement>) => {
+            if (event.target.files?.length) {
+                void handleFilesAdded(event.target.files)
+            }
+            event.target.value = ''
+        },
+        [handleFilesAdded],
+    )
+
+    const handleComposerDragOver = useCallback((event: DragEvent<HTMLDivElement>) => {
+        if (event.dataTransfer?.types?.includes('Files')) {
+            event.preventDefault()
+            setDragActive(true)
+        }
+    }, [])
+
+    const handleComposerDrop = useCallback(
+        (event: DragEvent<HTMLDivElement>) => {
+            event.preventDefault()
+            setDragActive(false)
+            if (event.dataTransfer?.files?.length) {
+                void handleFilesAdded(event.dataTransfer.files)
+            }
+        },
+        [handleFilesAdded],
+    )
+
+    const removeAttachment = useCallback((id: string) => {
+        setAttachments((previous) => previous.filter((item) => item.id !== id))
+        setAttachmentError(null)
+    }, [])
+
+    const handleCopyMessage = useCallback(async (text: string, index: number) => {
+        try {
+            let copied = false
+            if (navigator.clipboard?.writeText) {
+                try {
+                    await navigator.clipboard.writeText(text)
+                    copied = true
+                } catch {
+                    copied = false
+                }
+            }
+            if (!copied) {
+                const area = document.createElement('textarea')
+                area.value = text
+                area.style.position = 'fixed'
+                area.style.opacity = '0'
+                document.body.appendChild(area)
+                area.select()
+                document.execCommand('copy')
+                document.body.removeChild(area)
+            }
+            setCopiedIndex(index)
+            if (copyTimerRef.current !== null) {
+                window.clearTimeout(copyTimerRef.current)
+            }
+            copyTimerRef.current = window.setTimeout(() => setCopiedIndex(null), 1600)
+        } catch {
+            // Clipboard may be unavailable in restricted browser contexts.
+        }
+    }, [])
+
+    const handleSend = useCallback(() => {
+        const trimmed = input.trim()
+        if ((!trimmed && attachments.length === 0) || !canSend) {
+            return
+        }
+        const text = trimmed || t('aiAssistant.attachmentDefaultPrompt')
+        const sendingAttachments = attachments
+        setInput('')
+        setAttachments([])
+        setAttachmentError(null)
+        void sendMessage(text, sendingAttachments, selectedModelRef)
+    }, [attachments, canSend, input, selectedModelRef, sendMessage, t])
+
+    const handleKeyDown = useCallback(
+        (event: KeyboardEvent<HTMLDivElement>) => {
+            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                event.preventDefault()
+                handleSend()
+            }
+        },
+        [handleSend],
+    )
+
+    const renderSettingsAction = () => (
+        <Button
+            color="inherit"
+            onClick={navigateToSettings}
+            size="small"
+            sx={{
+                border: `1px solid ${palette.borderStrong}`,
+                borderRadius: 0,
+                color: palette.text,
+                fontWeight: 600,
+                minHeight: 28,
+                px: 1.25,
+                whiteSpace: 'nowrap',
+                '&:hover': { backgroundColor: palette.panelSoft, borderColor: palette.accent },
+            }}
+        >
+            {t('aiAssistant.goSettings')}
+        </Button>
+    )
+
+    const renderStatusNotice = () => {
+        if (statusLoading) {
+            return null
+        }
+        if (statusQuery.isError || !status) {
+            return <Alert action={renderSettingsAction()} severity="warning" variant="outlined" sx={noticeSx}>{t('aiAssistant.unavailable')}</Alert>
+        }
+        if (!available) {
+            return <Alert severity="warning" variant="outlined" sx={noticeSx}>{t('aiAssistant.unavailable')}</Alert>
+        }
+        if (!ready) {
+            return <Alert action={renderSettingsAction()} severity="warning" variant="outlined" sx={noticeSx}>{t('aiAssistant.notReady')}</Alert>
+        }
+        if (!modelsQuery.isLoading && !modelsQuery.isError && allModels.length === 0) {
+            return <Alert action={renderSettingsAction()} severity="warning" variant="outlined" sx={noticeSx}>{t('aiAssistant.notReady')}</Alert>
+        }
+        if (!modelsQuery.isLoading && !modelsQuery.isError && models.length === 0) {
+            return <Alert action={renderSettingsAction()} severity="warning" variant="outlined" sx={noticeSx}>{t('aiAssistant.noEnabledModels')}</Alert>
+        }
+        return null
+    }
+    const statusNotice = renderStatusNotice()
+
+    const renderDialogHeader = (title: string, onClose: () => void, titleId: string) => (
+        <Box
+            sx={{
+                alignItems: 'center',
+                borderBottom: `1px solid ${palette.border}`,
+                display: 'flex',
+                gap: 1.5,
+                px: 2.25,
+                py: 1.5,
+            }}
+        >
+            <Typography id={titleId} sx={{ color: palette.text, flex: 1, fontSize: 16, fontWeight: 700, lineHeight: 1.3 }}>
+                {title}
+            </Typography>
+            <IconButton
+                aria-label={t('aiAssistant.close')}
+                onClick={onClose}
+                size="small"
+                sx={{
+                    backgroundColor: 'transparent',
+                    borderRadius: 0,
+                    color: palette.subtleText,
+                    height: 30,
+                    width: 30,
+                    '&:hover': { backgroundColor: palette.panelSoft, color: palette.text },
+                }}
+            >
+                <X size={16} />
+            </IconButton>
+        </Box>
+    )
+
+    return (
+        <Box
+            sx={{
+                backgroundColor: palette.panelBg,
+                color: palette.text,
+                display: 'flex',
+                height: '100%',
+                minHeight: 0,
+                overflow: 'hidden',
+            }}
+        >
+            {!compact && !historyCollapsed ? (
+                <Box
+                    sx={{
+                        borderRight: `1px solid ${palette.border}`,
+                        display: { xs: 'none', md: 'flex' },
+                        flexDirection: 'column',
+                        flexShrink: 0,
+                        minHeight: 0,
+                        width: 264,
+                    }}
+                >
+                    <Stack sx={{ flexShrink: 0, p: 1.5 }}>
+                        <Button
+                            fullWidth
+                            onClick={() => {
+                                if (selectionMode) {
+                                    exitSelectionMode()
+                                }
+                                newChat()
+                            }}
+                            startIcon={<Plus size={15} />}
+                            variant="outlined"
+                            sx={{
+                                alignItems: 'center',
+                                backgroundColor: palette.panelBg,
+                                borderColor: palette.border,
+                                borderRadius: 0,
+                                boxShadow: 'none',
+                                color: palette.text,
+                                flex: 1,
+                                fontSize: 13,
+                                fontWeight: 600,
+                                height: 36,
+                                justifyContent: 'center',
+                                minWidth: 0,
+                                textTransform: 'none',
+                                '&:hover': {
+                                    backgroundColor: palette.panelHover,
+                                    borderColor: palette.borderStrong,
+                                    boxShadow: 'none',
+                                },
+                                '& .MuiButton-startIcon': { marginLeft: 0, marginRight: 0.75 },
+                            }}
+                        >
+                            {t('aiAssistant.newChat')}
+                        </Button>
+                    </Stack>
+                    <Box
+                        sx={{
+                            alignItems: 'center',
+                            display: 'flex',
+                            flexShrink: 0,
+                            height: 26,
+                            justifyContent: 'space-between',
+                            pb: 0.5,
+                            px: 2,
+                        }}
+                    >
+                        {selectionMode ? (
+                            <>
+                                <Typography sx={{ color: palette.text, fontSize: 12.5, fontWeight: 600, lineHeight: 1.2 }}>
+                                    {t('aiAssistant.selectionTitle')}
+                                </Typography>
+                                <Button
+                                    onClick={exitSelectionMode}
+                                    size="small"
+                                    sx={{
+                                        color: palette.accent,
+                                        fontSize: 12,
+                                        fontWeight: 600,
+                                        minWidth: 0,
+                                        px: 0.5,
+                                        textTransform: 'none',
+                                        '&:hover': { backgroundColor: 'transparent' },
+                                    }}
+                                >
+                                    {t('aiAssistant.exitSelection')}
+                                </Button>
+                            </>
+                        ) : (
+                            <>
+                                <Typography
+                                    sx={{
+                                        color: palette.subtleText,
+                                        fontSize: 11,
+                                        fontWeight: 700,
+                                        letterSpacing: '0.08em',
+                                        lineHeight: 1.2,
+                                    }}
+                                >
+                                    {t('aiAssistant.history')}
+                                </Typography>
+                                {sessionsLoading ? <CircularProgress size={12} sx={{ color: palette.subtleText }} /> : null}
+                            </>
+                        )}
+                    </Box>
+                    {sessionActionErrorCode ? (
+                        <Typography sx={{ color: palette.danger, fontSize: 12, pb: 0.75, px: 2 }}>
+                            {t(aiErrorMessageKey(sessionActionErrorCode), {
+                                defaultValue: t('aiAssistant.errors.generic'),
+                            })}
+                        </Typography>
+                    ) : null}
+                    <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto', pb: 1.5, px: 1 }}>
+                        {!sessionsLoading && sessions.length === 0 ? (
+                            <Typography sx={{ color: palette.subtleText, fontSize: 12.5, px: 1, py: 1.5 }}>
+                                {t('aiAssistant.noHistory')}
+                            </Typography>
+                        ) : null}
+                        {sessions.map((item) => {
+                            const selected = item.id === sessionId
+                            const checked = selectedSessionIds.includes(item.id)
+                            if (selectionMode) {
+                                return (
+                                    <Box
+                                        key={item.id}
+                                        sx={{
+                                            alignItems: 'center',
+                                            backgroundColor: checked ? palette.accentSoft : 'transparent',
+                                            borderLeft: `2px solid ${checked ? palette.accent : 'transparent'}`,
+                                            display: 'flex',
+                                            minHeight: 36,
+                                            transition: 'background-color 120ms ease',
+                                            '&:hover': { backgroundColor: checked ? palette.accentSoft : palette.panelHover },
+                                        }}
+                                    >
+                                        <Button
+                                            aria-pressed={checked}
+                                            onClick={() => toggleSessionSelected(item.id)}
+                                            sx={{
+                                                borderRadius: 0,
+                                                color: checked ? palette.text : palette.subtleText,
+                                                flex: 1,
+                                                fontSize: 13,
+                                                fontWeight: checked ? 600 : 500,
+                                                justifyContent: 'flex-start',
+                                                lineHeight: 1.4,
+                                                minHeight: 36,
+                                                minWidth: 0,
+                                                px: 1.25,
+                                                py: 0.75,
+                                                textAlign: 'left',
+                                                textTransform: 'none',
+                                                '&:hover': { backgroundColor: 'transparent' },
+                                            }}
+                                            title={item.title || t('aiAssistant.newChat')}
+                                        >
+                                            <Box
+                                                component="span"
+                                                sx={{
+                                                    alignItems: 'center',
+                                                    backgroundColor: checked ? palette.accent : 'transparent',
+                                                    border: `1px solid ${checked ? palette.accent : palette.borderStrong}`,
+                                                    color: palette.accentContrast,
+                                                    display: 'inline-flex',
+                                                    flexShrink: 0,
+                                                    height: 16,
+                                                    justifyContent: 'center',
+                                                    mr: 1,
+                                                    width: 16,
+                                                }}
+                                            >
+                                                {checked ? <Check size={12} /> : null}
+                                            </Box>
+                                            <Typography
+                                                noWrap
+                                                sx={{ color: 'inherit', fontSize: 13, fontWeight: 'inherit', minWidth: 0 }}
+                                            >
+                                                {item.title || t('aiAssistant.newChat')}
+                                            </Typography>
+                                        </Button>
+                                    </Box>
+                                )
+                            }
+                            return (
+                                <Box
+                                    key={item.id}
+                                    sx={{
+                                        alignItems: 'center',
+                                        backgroundColor: selected ? palette.accentSoft : 'transparent',
+                                        borderLeft: `2px solid ${selected ? palette.accent : 'transparent'}`,
+                                        display: 'flex',
+                                        gap: 0.25,
+                                        minHeight: 36,
+                                        pr: selected ? 0.25 : 0,
+                                        transition: 'background-color 120ms ease',
+                                        '&:hover': { backgroundColor: selected ? palette.accentSoft : palette.panelHover },
+                                    }}
+                                >
+                                    <Button
+                                        onClick={() => void loadSession(item.id)}
+                                        sx={{
+                                            borderRadius: 0,
+                                            color: selected ? palette.text : palette.subtleText,
+                                            flex: 1,
+                                            fontSize: 13,
+                                            fontWeight: selected ? 600 : 500,
+                                            justifyContent: 'flex-start',
+                                            lineHeight: 1.4,
+                                            minHeight: 36,
+                                            minWidth: 0,
+                                            px: 1.25,
+                                            py: 0.75,
+                                            textAlign: 'left',
+                                            textTransform: 'none',
+                                            '&:hover': { backgroundColor: 'transparent' },
+                                        }}
+                                        title={item.title || t('aiAssistant.newChat')}
+                                    >
+                                        <Typography noWrap sx={{ color: 'inherit', fontSize: 13, fontWeight: 'inherit' }}>
+                                            {item.title || t('aiAssistant.newChat')}
+                                        </Typography>
+                                    </Button>
+                                    {selected ? (
+                                        <IconButton
+                                            aria-label={t('aiAssistant.moreActions')}
+                                            onClick={(event) => {
+                                                event.stopPropagation()
+                                                setSessionActionErrorCode(null)
+                                                setSessionMenu({ anchor: event.currentTarget, session: item })
+                                            }}
+                                            size="small"
+                                            sx={{
+                                                borderRadius: 0,
+                                                color: palette.subtleText,
+                                                flexShrink: 0,
+                                                height: 24,
+                                                p: 0.25,
+                                                width: 24,
+                                                '&:hover': { backgroundColor: palette.panelBg, color: palette.text },
+                                            }}
+                                        >
+                                            <EllipsisVertical size={15} />
+                                        </IconButton>
+                                    ) : null}
+                                </Box>
+                            )
+                        })}
+                    </Box>
+                    {!selectionMode ? (
+                        <Box
+                            sx={{
+                                alignItems: 'center',
+                                borderTop: `1px solid ${palette.border}`,
+                                display: 'flex',
+                                flexShrink: 0,
+                                gap: 1,
+                                justifyContent: 'space-between',
+                                px: 1.5,
+                                py: 0.75,
+                            }}
+                        >
+                            <Tooltip title={t('aiAssistant.collapseHistory')}>
+                                <span>
+                                    <IconButton
+                                        aria-label={t('aiAssistant.collapseHistory')}
+                                        onClick={toggleHistoryCollapsed}
+                                        size="small"
+                                        sx={sidebarIconSx}
+                                    >
+                                        <PanelLeftClose size={15} />
+                                    </IconButton>
+                                </span>
+                            </Tooltip>
+                            <Tooltip title={t('aiAssistant.selectConversations')}>
+                                <span>
+                                    <IconButton
+                                        aria-label={t('aiAssistant.selectConversations')}
+                                        disabled={sessions.length === 0}
+                                        onClick={enterSelectionMode}
+                                        size="small"
+                                        sx={sidebarIconSx}
+                                    >
+                                        <ListChecks size={15} />
+                                    </IconButton>
+                                </span>
+                            </Tooltip>
+                        </Box>
+                    ) : (
+                        <Box
+                            sx={{
+                                alignItems: 'center',
+                                borderTop: `1px solid ${palette.border}`,
+                                display: 'flex',
+                                flexShrink: 0,
+                                gap: 1,
+                                justifyContent: 'space-between',
+                                px: 1.5,
+                                py: 1.25,
+                            }}
+                        >
+                            <Button
+                                onClick={toggleSelectAll}
+                                size="small"
+                                startIcon={allSessionsSelected ? <Check size={13} /> : <Square size={13} />}
+                                sx={{
+                                    borderRadius: 0,
+                                    color: palette.subtleText,
+                                    fontSize: 12.5,
+                                    fontWeight: 500,
+                                    minWidth: 0,
+                                    px: 0.75,
+                                    textTransform: 'none',
+                                    '&:hover': { backgroundColor: 'transparent', color: palette.text },
+                                    '& .MuiButton-startIcon': { marginLeft: 0, marginRight: 0.5 },
+                                }}
+                            >
+                                {allSessionsSelected ? t('aiAssistant.deselectAll') : t('aiAssistant.selectAll')}
+                            </Button>
+                            <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
+                                <Typography sx={{ color: palette.subtleText, fontSize: 12, whiteSpace: 'nowrap' }}>
+                                    {t('aiAssistant.selectedCount', { count: selectedSessionIds.length })}
+                                </Typography>
+                                <Button
+                                    disabled={selectedSessionIds.length === 0}
+                                    onClick={openBatchDelete}
+                                    size="small"
+                                    startIcon={<Trash2 size={13} />}
+                                    sx={{
+                                        borderRadius: 0,
+                                        color: palette.danger,
+                                        fontSize: 12.5,
+                                        fontWeight: 600,
+                                        minWidth: 0,
+                                        px: 0.75,
+                                        textTransform: 'none',
+                                        '&:hover': { backgroundColor: palette.dangerSoft },
+                                        '&.Mui-disabled': { color: palette.placeholderText },
+                                        '& .MuiButton-startIcon': { marginLeft: 0, marginRight: 0.5 },
+                                    }}
+                                >
+                                    {t('aiAssistant.delete')}
+                                </Button>
+                            </Stack>
+                        </Box>
+                    )}
+                </Box>
+            ) : null}
+            <Menu
+                anchorEl={sessionMenu?.anchor ?? null}
+                onClose={() => setSessionMenu(null)}
+                open={Boolean(sessionMenu)}
+                slotProps={{
+                    paper: {
+                        sx: {
+                            backgroundColor: palette.panelBg,
+                            border: `1px solid ${palette.borderStrong}`,
+                            borderRadius: 0,
+                            boxShadow:
+                                colorMode === 'dark'
+                                    ? '0 16px 36px rgba(2, 6, 23, 0.36)'
+                                    : '0 12px 28px rgba(15, 23, 42, 0.12)',
+                            color: palette.text,
+                            minWidth: 148,
+                        },
+                    },
+                }}
+            >
+                <MenuItem
+                    onClick={() => void handleTogglePin()}
+                    sx={{
+                        borderRadius: 0,
+                        color: palette.text,
+                        fontSize: 13,
+                        minHeight: 34,
+                        '&:hover': { backgroundColor: palette.panelSoft },
+                    }}
+                >
+                    {sessionMenu?.session.pinned ? (
+                        <PinOff size={14} style={{ marginRight: 8 }} />
+                    ) : (
+                        <Pin size={14} style={{ marginRight: 8 }} />
+                    )}
+                    {t(sessionMenu?.session.pinned ? 'aiAssistant.unpin' : 'aiAssistant.pin')}
+                </MenuItem>
+                <MenuItem
+                    onClick={openRename}
+                    sx={{
+                        borderRadius: 0,
+                        color: palette.text,
+                        fontSize: 13,
+                        minHeight: 34,
+                        '&:hover': { backgroundColor: palette.panelSoft },
+                    }}
+                >
+                    <Pencil size={14} style={{ marginRight: 8 }} />
+                    {t('aiAssistant.rename')}
+                </MenuItem>
+                <Divider sx={{ borderColor: palette.border }} />
+                <MenuItem
+                    onClick={openDeleteFromMenu}
+                    sx={{
+                        borderRadius: 0,
+                        color: palette.danger,
+                        fontSize: 13,
+                        minHeight: 34,
+                        '&:hover': { backgroundColor: palette.dangerSoft },
+                    }}
+                >
+                    <Trash2 size={14} style={{ marginRight: 8 }} />
+                    {t('aiAssistant.delete')}
+                </MenuItem>
+            </Menu>
+            <Box sx={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, minWidth: 0 }}>
+                <Box sx={{ backgroundColor: palette.panelBg, borderBottom: `1px solid ${palette.border}`, flexShrink: 0 }}>
+                    <Stack
+                        direction="row"
+                        sx={{
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            px: compact ? 2 : 3,
+                            py: 1,
+                            width: '100%',
+                        }}
+                    >
+                        <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', minWidth: 0 }}>
+                            {!compact && historyCollapsed ? (
+                                <Tooltip title={t('aiAssistant.expandHistory')}>
+                                    <span>
+                                        <IconButton
+                                            aria-label={t('aiAssistant.expandHistory')}
+                                            onClick={toggleHistoryCollapsed}
+                                            size="small"
+                                            sx={{ ...actionButtonSx, display: { xs: 'none', md: 'inline-flex' } }}
+                                        >
+                                            <PanelLeftOpen size={15} />
+                                        </IconButton>
+                                    </span>
+                                </Tooltip>
+                            ) : null}
+                            <Typography
+                                noWrap
+                                sx={{
+                                    color: palette.text,
+                                    fontSize: 14,
+                                    fontWeight: 600,
+                                    lineHeight: 1.3,
+                                    minWidth: 0,
+                                    overflow: 'hidden',
+                                    textOverflow: 'ellipsis',
+                                }}
+                            >
+                                {activeSessionTitle}
+                            </Typography>
+                        </Stack>
+                        <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
+                            <Stack
+                                direction="row"
+                                spacing={0.75}
+                                sx={{
+                                    alignItems: 'center',
+                                    display: compact || historyCollapsed ? 'flex' : { xs: 'flex', md: 'none' },
+                                }}
+                            >
+                                <Tooltip title={t('aiAssistant.newChat')}>
+                                    <span>
+                                        <IconButton
+                                            aria-label={t('aiAssistant.newChat')}
+                                            disabled={!canSend && messages.length === 0}
+                                            onClick={newChat}
+                                            size="small"
+                                            sx={actionButtonSx}
+                                        >
+                                            <Plus size={15} />
+                                        </IconButton>
+                                    </span>
+                                </Tooltip>
+                                <Tooltip title={t('aiAssistant.history')}>
+                                    <span>
+                                        <IconButton
+                                            aria-label={t('aiAssistant.history')}
+                                            disabled={!available}
+                                            onClick={openHistory}
+                                            size="small"
+                                            sx={actionButtonSx}
+                                        >
+                                            <History size={15} />
+                                        </IconButton>
+                                    </span>
+                                </Tooltip>
+                            </Stack>
+                            <Tooltip title={t('aiAssistant.configure')}>
+                                <span>
+                                    <IconButton
+                                        aria-label={t('aiAssistant.configure')}
+                                        onClick={navigateToSettings}
+                                        size="small"
+                                        sx={actionButtonSx}
+                                    >
+                                        <Settings size={15} />
+                                    </IconButton>
+                                </span>
+                            </Tooltip>
+                        </Stack>
+                    </Stack>
+                    <Menu
+                        anchorEl={historyAnchor}
+                        onClose={closeHistory}
+                        open={Boolean(historyAnchor)}
+                        slotProps={{
+                            paper: {
+                                sx: {
+                                    backgroundColor: palette.panelBg,
+                                    border: `1px solid ${palette.borderStrong}`,
+                                    borderRadius: 0,
+                                    boxShadow:
+                                        colorMode === 'dark'
+                                            ? '0 16px 36px rgba(2, 6, 23, 0.36)'
+                                            : '0 12px 28px rgba(15, 23, 42, 0.12)',
+                                    color: palette.text,
+                                    maxHeight: 380,
+                                    minWidth: 280,
+                                },
+                            },
+                        }}
+                    >
+                        <MenuItem
+                            onClick={() => {
+                                newChat()
+                                closeHistory()
+                            }}
+                            sx={{
+                                borderRadius: 0,
+                                color: palette.text,
+                                fontSize: 13,
+                                minHeight: 34,
+                                '&:hover': { backgroundColor: palette.panelSoft },
+                            }}
+                        >
+                            <Plus size={14} style={{ marginRight: 8 }} />
+                            {t('aiAssistant.newChat')}
+                        </MenuItem>
+                        <Divider sx={{ borderColor: palette.border }} />
+                        {sessionsLoading ? (
+                            <MenuItem disabled sx={{ fontSize: 13 }}>
+                                <CircularProgress size={14} sx={{ mr: 1 }} />
+                                {t('aiAssistant.loadingHistory')}
+                            </MenuItem>
+                        ) : null}
+                        {!sessionsLoading && sessions.length === 0 ? (
+                            <MenuItem disabled sx={{ fontSize: 13 }}>{t('aiAssistant.noHistory')}</MenuItem>
+                        ) : null}
+                        {!sessionsLoading
+                            ? sessions.map((item) => (
+                                <MenuItem
+                                    key={item.id}
+                                    onClick={() => {
+                                        void loadSession(item.id)
+                                        closeHistory()
+                                    }}
+                                    selected={item.id === sessionId}
+                                    sx={{
+                                        alignItems: 'center',
+                                        borderRadius: 0,
+                                        color: palette.text,
+                                        display: 'flex',
+                                        fontSize: 13,
+                                        gap: 1,
+                                        minHeight: 34,
+                                        maxWidth: 380,
+                                        pr: 0.5,
+                                        '&:hover': { backgroundColor: palette.panelSoft },
+                                        '&.Mui-selected': {
+                                            backgroundColor: palette.accentSoft,
+                                            '&:hover': { backgroundColor: palette.accentSoft },
+                                        },
+                                    }}
+                                >
+                                    <Typography noWrap sx={{ color: 'inherit', flex: 1, fontSize: 13, minWidth: 0 }}>
+                                        {item.title || t('aiAssistant.newChat')}
+                                    </Typography>
+                                    <Tooltip title={t('aiAssistant.delete')}>
+                                        <IconButton
+                                            aria-label={t('aiAssistant.delete')}
+                                            onClick={(event) => {
+                                                event.stopPropagation()
+                                                closeHistory()
+                                                setDeleteErrorCode(null)
+                                                setDeleteTarget(item)
+                                            }}
+                                            size="small"
+                                            sx={{
+                                                borderRadius: 0,
+                                                color: palette.subtleText,
+                                                flexShrink: 0,
+                                                height: 24,
+                                                p: 0.25,
+                                                width: 24,
+                                                '&:hover': { backgroundColor: palette.panelHover, color: palette.danger },
+                                            }}
+                                        >
+                                            <Trash2 size={14} />
+                                        </IconButton>
+                                    </Tooltip>
+                                </MenuItem>
+                            ))
+                            : null}
+                    </Menu>
+                </Box>
+
+                <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto', px: compact ? 2 : 3, py: compact ? 2 : 3 }}>
+                    <Box
+                        sx={{
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 2,
+                            minHeight: '100%',
+                            mx: 'auto',
+                            maxWidth: compact ? 'none' : 900,
+                            width: '100%',
+                        }}
+                    >
+                        {statusLoading || loadingSession ? (
+                            <Box sx={{ alignItems: 'center', display: 'flex', flex: 1, justifyContent: 'center' }}>
+                                <CircularProgress size={24} />
+                            </Box>
+                        ) : null}
+                        {!statusLoading && !loadingSession && messages.length === 0 ? (
+                            <Box
+                                sx={{
+                                    alignItems: 'center',
+                                    display: 'flex',
+                                    flex: 1,
+                                    flexDirection: 'column',
+                                    gap: 1.5,
+                                    justifyContent: 'center',
+                                    py: compact ? 2 : 4,
+                                    textAlign: 'center',
+                                }}
+                            >
+                                <Stack direction="row" spacing={1.25} sx={{ alignItems: 'center', justifyContent: 'center' }}>
+                                    <Box
+                                        sx={{
+                                            alignItems: 'center',
+                                            backgroundColor: palette.accentSoft,
+                                            border: `1px solid ${palette.border}`,
+                                            borderRadius: 0,
+                                            color: palette.accent,
+                                            display: 'flex',
+                                            height: 40,
+                                            justifyContent: 'center',
+                                            width: 40,
+                                        }}
+                                    >
+                                        <Sparkles size={19} />
+                                    </Box>
+                                    <Typography sx={{ color: palette.text, fontSize: compact ? 18 : 20, fontWeight: 600, lineHeight: 1.3 }}>
+                                        {t('aiAssistant.emptyTitle')}
+                                    </Typography>
+                                </Stack>
+                                <Typography sx={{ color: palette.subtleText, fontSize: 13, lineHeight: 1.7, maxWidth: 520 }}>
+                                    {t('aiAssistant.empty')}
+                                </Typography>
+                                {ready ? (
+                                    <Box sx={{ maxWidth: compact ? '100%' : 760, mt: 1, width: '100%' }}>
+                                        <Typography sx={{ color: palette.subtleText, fontSize: 12, fontWeight: 600, mb: 1 }}>
+                                            {t('aiAssistant.suggestions.title')}
+                                        </Typography>
+                                        <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 1, justifyContent: 'center' }}>
+                                            {suggestionKeys.map((key) => (
+                                                <Button
+                                                    key={key}
+                                                    disabled={!canSend}
+                                                    onClick={() => void sendMessage(t(key), [], selectedModelRef)}
+                                                    variant="outlined"
+                                                    sx={{
+                                                        backgroundColor: palette.panelSoft,
+                                                        borderColor: palette.border,
+                                                        borderRadius: 0,
+                                                        boxShadow: 'none',
+                                                        color: palette.text,
+                                                        fontSize: 13,
+                                                        fontWeight: 500,
+                                                        lineHeight: 1.45,
+                                                        minHeight: 34,
+                                                        px: 1.5,
+                                                        py: 0.75,
+                                                        textTransform: 'none',
+                                                        '&:hover': {
+                                                            backgroundColor: palette.panelHover,
+                                                            borderColor: palette.accent,
+                                                            boxShadow: 'none',
+                                                        },
+                                                        '&.Mui-disabled': {
+                                                            borderColor: palette.border,
+                                                            color: palette.placeholderText,
+                                                        },
+                                                    }}
+                                                >
+                                                    {t(key)}
+                                                </Button>
+                                            ))}
+                                        </Box>
+                                    </Box>
+                                ) : null}
+                            </Box>
+                        ) : null}
+                        {messages.map((message, index) => {
+                            const isUser = message.role === 'user'
+                            const isEmptyStreaming =
+                                !isUser && message.streaming && !message.text && !message.error_code
+                            if (isUser) {
+                                return (
+                                    <Box
+                                        key={`${message.role}-${index}`}
+                                        sx={{
+                                            alignSelf: 'flex-end',
+                                            backgroundColor: palette.accentSoft,
+                                            border: `1px solid ${palette.border}`,
+                                            borderRadius: 0,
+                                            color: palette.text,
+                                            maxWidth: { xs: '86%', sm: '72%' },
+                                            px: 1.5,
+                                            py: 1,
+                                            whiteSpace: 'pre-wrap',
+                                            wordBreak: 'break-word',
+                                        }}
+                                    >
+                                        {message.attachments?.length ? (
+                                            <Stack
+                                                direction="row"
+                                                sx={{ flexWrap: 'wrap', gap: 0.75, mb: message.text ? 0.75 : 0 }}
+                                            >
+                                                {message.attachments.map((attachment, attachmentIndex) => {
+                                                    const isImage =
+                                                        Boolean(attachment.previewUrl) &&
+                                                        Boolean(attachment.mime?.toLowerCase().startsWith('image/'))
+                                                    return (
+                                                        <Box
+                                                            key={`${attachment.name}-${attachmentIndex}`}
+                                                            sx={{
+                                                                alignItems: 'center',
+                                                                backgroundColor: palette.panelBg,
+                                                                border: `1px solid ${palette.border}`,
+                                                                display: 'flex',
+                                                                gap: 0.5,
+                                                                maxWidth: 220,
+                                                                minWidth: 0,
+                                                                p: 0.5,
+                                                            }}
+                                                        >
+                                                            {isImage ? (
+                                                                <Box
+                                                                    alt={attachment.name}
+                                                                    component="img"
+                                                                    src={attachment.previewUrl}
+                                                                    sx={{
+                                                                        flexShrink: 0,
+                                                                        height: 36,
+                                                                        objectFit: 'cover',
+                                                                        width: 36,
+                                                                    }}
+                                                                />
+                                                            ) : (
+                                                                <FileText
+                                                                    size={14}
+                                                                    style={{ color: palette.subtleText, flexShrink: 0 }}
+                                                                />
+                                                            )}
+                                                            <Typography
+                                                                noWrap
+                                                                sx={{ color: palette.text, fontSize: 12, minWidth: 0 }}
+                                                            >
+                                                                {attachment.name}
+                                                            </Typography>
+                                                        </Box>
+                                                    )
+                                                })}
+                                            </Stack>
+                                        ) : null}
+                                        <Typography sx={{ color: 'inherit', fontSize: 14, lineHeight: 1.7 }}>
+                                            {message.text}
+                                        </Typography>
+                                    </Box>
+                                )
+                            }
+                            return (
+                                <Box
+                                    key={`${message.role}-${index}`}
+                                    sx={{
+                                        alignItems: 'flex-start',
+                                        display: 'flex',
+                                        gap: 1.25,
+                                        maxWidth: '100%',
+                                    }}
+                                >
+                                    <Box
+                                        sx={{
+                                            alignItems: 'center',
+                                            backgroundColor: palette.accentSoft,
+                                            border: `1px solid ${palette.border}`,
+                                            borderRadius: 0,
+                                            color: palette.accent,
+                                            display: 'flex',
+                                            flexShrink: 0,
+                                            height: 28,
+                                            justifyContent: 'center',
+                                            mt: 0.25,
+                                            width: 28,
+                                        }}
+                                    >
+                                        <Sparkles size={14} />
+                                    </Box>
+                                    <Box sx={{ flex: 1, minWidth: 0, maxWidth: 'calc(100% - 40px)' }}>
+                                        {isEmptyStreaming ? (
+                                            <Stack direction="row" spacing={1} sx={{ alignItems: 'center', py: 0.5 }}>
+                                                <CircularProgress size={12} sx={{ color: palette.accent }} />
+                                                <Typography sx={{ color: palette.subtleText, fontSize: 14, lineHeight: 1.7 }}>
+                                                    {t('aiAssistant.thinking')}
+                                                </Typography>
+                                            </Stack>
+                                        ) : null}
+                                        {!isEmptyStreaming && message.text ? (
+                                            <AiMarkdown palette={palette} text={message.text} />
+                                        ) : null}
+                                        {message.error_code ? (
+                                            <Box
+                                                sx={{
+                                                    alignItems: 'flex-start',
+                                                    color: palette.danger,
+                                                    display: 'flex',
+                                                    gap: 1,
+                                                    mt: message.text ? 1 : 0.25,
+                                                }}
+                                            >
+                                                <CircleAlert size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+                                                <Typography sx={{ color: 'inherit', fontSize: 13, lineHeight: 1.6 }}>
+                                                    {t(aiErrorMessageKey(message.error_code), {
+                                                        defaultValue: t('aiAssistant.errors.generic'),
+                                                    })}
+                                                </Typography>
+                                            </Box>
+                                        ) : null}
+                                        {!message.streaming && (message.text || message.error_code) ? (
+                                            <Stack direction="row" spacing={0.25} sx={{ alignItems: 'center', ml: -0.5, mt: 0.5 }}>
+                                                {message.text ? (
+                                                    <Tooltip
+                                                        title={
+                                                            copiedIndex === index
+                                                                ? t('aiAssistant.copied')
+                                                                : t('aiAssistant.copy')
+                                                        }
+                                                    >
+                                                        <span>
+                                                            <IconButton
+                                                                aria-label={t('aiAssistant.copy')}
+                                                                onClick={() => void handleCopyMessage(message.text, index)}
+                                                                size="small"
+                                                                sx={messageActionSx}
+                                                            >
+                                                                {copiedIndex === index ? (
+                                                                    <Check size={14} />
+                                                                ) : (
+                                                                    <Copy size={14} />
+                                                                )}
+                                                            </IconButton>
+                                                        </span>
+                                                    </Tooltip>
+                                                ) : null}
+                                                {index === lastAssistantIndex && canRegenerate ? (
+                                                    <Tooltip title={t('aiAssistant.regenerate')}>
+                                                        <span>
+                                                            <IconButton
+                                                                aria-label={t('aiAssistant.regenerate')}
+                                                                onClick={() => void regenerate(selectedModelRef)}
+                                                                size="small"
+                                                                sx={messageActionSx}
+                                                            >
+                                                                <RotateCcw size={14} />
+                                                            </IconButton>
+                                                        </span>
+                                                    </Tooltip>
+                                                ) : null}
+                                            </Stack>
+                                        ) : null}
+                                    </Box>
+                                </Box>
+                            )
+                        })}
+                        {errorCode ? (
+                            <Alert severity="error" variant="outlined" sx={noticeSx}>
+                                {t(aiErrorMessageKey(errorCode), {
+                                    defaultValue: t('aiAssistant.errors.generic'),
+                                })}
+                            </Alert>
+                        ) : null}
+                        <div ref={bottomRef} />
+                    </Box>
+                </Box>
+
+                {statusNotice ? (
+                    <Box
+                        sx={{
+                            flexShrink: 0,
+                            mx: 'auto',
+                            maxWidth: compact ? 'none' : 900,
+                            pb: 1,
+                            px: compact ? 2 : 3,
+                            width: '100%',
+                        }}
+                    >
+                        {statusNotice}
+                    </Box>
+                ) : null}
+
+                <Box sx={{ backgroundColor: palette.panelBg, flexShrink: 0, px: compact ? 2 : 3, pb: compact ? 1.5 : 2, pt: 0.5 }}>
+                    <Box sx={{ mx: 'auto', maxWidth: compact ? 'none' : 900, width: '100%' }}>
+                        <Box
+                            onDragLeave={() => setDragActive(false)}
+                            onDragOver={handleComposerDragOver}
+                            onDrop={handleComposerDrop}
+                            sx={{
+                                backgroundColor: dragActive ? palette.accentSoft : palette.panelBg,
+                                border: `1px solid ${dragActive ? palette.accent : palette.border}`,
+                                borderRadius: 0,
+                                '&:hover': { borderColor: dragActive ? palette.accent : palette.borderStrong },
+                                '&:focus-within': { borderColor: palette.accent },
+                            }}
+                        >
+                            <input
+                                accept={ATTACHMENT_ACCEPT}
+                                multiple
+                                onChange={handleFileInputChange}
+                                ref={fileInputRef}
+                                style={{ display: 'none' }}
+                                type="file"
+                            />
+                            {attachments.length ? (
+                                <Stack
+                                    direction="row"
+                                    sx={{
+                                        flexWrap: 'wrap',
+                                        gap: 0.75,
+                                        px: compact ? 1 : 1.25,
+                                        pt: compact ? 1 : 1.25,
+                                    }}
+                                >
+                                    {attachments.map((attachment) => (
+                                        <Box
+                                            key={attachment.id}
+                                            sx={{
+                                                alignItems: 'center',
+                                                backgroundColor: palette.panelSoft,
+                                                border: `1px solid ${palette.border}`,
+                                                display: 'flex',
+                                                gap: 0.75,
+                                                maxWidth: 240,
+                                                minWidth: 0,
+                                                px: 0.75,
+                                                py: 0.5,
+                                            }}
+                                        >
+                                            {attachment.mime.startsWith('image/') ? (
+                                                <Box
+                                                    alt={attachment.name}
+                                                    component="img"
+                                                    src={attachment.uri}
+                                                    sx={{
+                                                        border: `1px solid ${palette.border}`,
+                                                        flexShrink: 0,
+                                                        height: 28,
+                                                        objectFit: 'cover',
+                                                        width: 28,
+                                                    }}
+                                                />
+                                            ) : (
+                                                <FileText
+                                                    size={16}
+                                                    style={{ color: palette.subtleText, flexShrink: 0 }}
+                                                />
+                                            )}
+                                            <Typography
+                                                noWrap
+                                                sx={{ color: palette.text, flex: 1, fontSize: 12.5, minWidth: 0 }}
+                                            >
+                                                {attachment.name}
+                                            </Typography>
+                                            <IconButton
+                                                aria-label={t('aiAssistant.removeAttachment')}
+                                                onClick={() => removeAttachment(attachment.id)}
+                                                size="small"
+                                                sx={{
+                                                    borderRadius: 0,
+                                                    color: palette.subtleText,
+                                                    height: 20,
+                                                    p: 0,
+                                                    width: 20,
+                                                    '&:hover': {
+                                                        backgroundColor: 'transparent',
+                                                        color: palette.text,
+                                                    },
+                                                }}
+                                            >
+                                                <X size={13} />
+                                            </IconButton>
+                                        </Box>
+                                    ))}
+                                </Stack>
+                            ) : null}
+                            <TextField
+                                disabled={!ready || loadingSession}
+                                fullWidth
+                                maxRows={8}
+                                minRows={compact ? 1 : 2}
+                                multiline
+                                onChange={(event) => setInput(event.target.value)}
+                                onKeyDown={handleKeyDown}
+                                onPaste={(event) => {
+                                    const files = Array.from(event.clipboardData?.files || [])
+                                    if (files.length > 0) {
+                                        event.preventDefault()
+                                        void handleFilesAdded(files)
+                                    }
+                                }}
+                                placeholder={t('aiAssistant.placeholder')}
+                                sx={composerInputSx}
+                                value={input}
+                                variant="standard"
+                            />
+                            <Stack
+                                direction="row"
+                                spacing={1}
+                                sx={{
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                    pb: compact ? 1 : 1.25,
+                                    pt: 0.25,
+                                    px: compact ? 1 : 1.25,
+                                }}
+                            >
+                                <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', minWidth: 0 }}>
+                                    <Tooltip title={t('aiAssistant.attach')}>
+                                        <span>
+                                            <IconButton
+                                                aria-label={t('aiAssistant.attach')}
+                                                disabled={!canSend}
+                                                onClick={() => fileInputRef.current?.click()}
+                                                size="small"
+                                                sx={{
+                                                    backgroundColor: 'transparent',
+                                                    border: 'none',
+                                                    borderRadius: 0,
+                                                    color: palette.subtleText,
+                                                    height: 32,
+                                                    width: 32,
+                                                    '&:hover': { backgroundColor: palette.panelSoft, color: palette.text },
+                                                    '&.Mui-disabled': { color: palette.placeholderText },
+                                                }}
+                                            >
+                                                <Plus size={18} />
+                                            </IconButton>
+                                        </span>
+                                    </Tooltip>
+                                    {showModelSelector ? (
+                                        <>
+                                            <Button
+                                                aria-expanded={Boolean(modelMenuAnchor)}
+                                                aria-haspopup="listbox"
+                                                aria-label={t('aiAssistant.settings.model')}
+                                                disabled={!ready || isStreaming || modelsQuery.isFetching}
+                                                onClick={(event) => {
+                                                    setModelMenuWidth(
+                                                        Math.max(
+                                                            Math.round(event.currentTarget.getBoundingClientRect().width),
+                                                            compact ? 240 : 320,
+                                                        ),
+                                                    )
+                                                    setModelMenuAnchor(event.currentTarget)
+                                                }}
+                                                size="small"
+                                                sx={modelTriggerSx}
+                                            >
+                                                <Box
+                                                    component="span"
+                                                    sx={{
+                                                        alignItems: 'center',
+                                                        display: 'flex',
+                                                        gap: 0.5,
+                                                        minWidth: 0,
+                                                        overflow: 'hidden',
+                                                        textOverflow: 'ellipsis',
+                                                        whiteSpace: 'nowrap',
+                                                    }}
+                                                >
+                                                    {selectedModelInfo
+                                                        ? selectedModelInfo.name
+                                                        : t('aiAssistant.settings.selectModel')}
+                                                </Box>
+                                                <ChevronDown size={14} style={{ flexShrink: 0, marginLeft: 2, opacity: 0.6 }} />
+                                            </Button>
+                                            <Menu
+                                                anchorEl={modelMenuAnchor}
+                                                anchorOrigin={{ horizontal: 'left', vertical: 'top' }}
+                                                onClose={() => setModelMenuAnchor(null)}
+                                                open={Boolean(modelMenuAnchor)}
+                                                slotProps={{
+                                                    paper: {
+                                                        sx: {
+                                                            backgroundColor: palette.panelBg,
+                                                            border: `1px solid ${palette.borderStrong}`,
+                                                            borderRadius: 0,
+                                                            boxShadow:
+                                                                colorMode === 'dark'
+                                                                    ? '0 16px 36px rgba(2, 6, 23, 0.36)'
+                                                                    : '0 12px 28px rgba(15, 23, 42, 0.12)',
+                                                            color: palette.text,
+                                                            maxHeight: 320,
+                                                            maxWidth: 'calc(100vw - 24px)',
+                                                            width: modelMenuWidth,
+                                                        },
+                                                    },
+                                                }}
+                                                transformOrigin={{ horizontal: 'left', vertical: 'bottom' }}
+                                            >
+                                                {models.map((model) => {
+                                                    const value = `${model.provider_id}/${model.id}`
+                                                    const selected = value === modelValue
+                                                    return (
+                                                        <MenuItem
+                                                            key={value}
+                                                            onClick={() => {
+                                                                setModelMenuAnchor(null)
+                                                                if (!selected) {
+                                                                    void handleModelChange(value)
+                                                                }
+                                                            }}
+                                                            selected={selected}
+                                                            sx={{
+                                                                borderRadius: 0,
+                                                                color: palette.text,
+                                                                display: 'flex',
+                                                                fontSize: 13,
+                                                                gap: 1,
+                                                                minHeight: 32,
+                                                                px: 1.25,
+                                                                '&:hover': { backgroundColor: palette.panelSoft },
+                                                                '&.Mui-selected': {
+                                                                    backgroundColor: palette.accentSoft,
+                                                                    '&:hover': { backgroundColor: palette.accentSoft },
+                                                                },
+                                                            }}
+                                                        >
+                                                            <Typography sx={{ color: 'inherit', flex: 1, fontSize: 13, lineHeight: 1.4, minWidth: 0, whiteSpace: 'normal', wordBreak: 'break-word' }}>
+                                                                {model.name}
+                                                            </Typography>
+                                                            {selected ? <Check size={14} style={{ flexShrink: 0 }} /> : null}
+                                                        </MenuItem>
+                                                    )
+                                                })}
+                                                <Divider sx={{ borderColor: palette.border }} />
+                                                <MenuItem
+                                                    onClick={() => {
+                                                        setModelMenuAnchor(null)
+                                                        navigateToSettings()
+                                                    }}
+                                                    sx={{
+                                                        borderRadius: 0,
+                                                        color: palette.text,
+                                                        fontSize: 13,
+                                                        minHeight: 34,
+                                                        px: 1.25,
+                                                        '&:hover': { backgroundColor: palette.panelSoft },
+                                                    }}
+                                                >
+                                                    <Settings size={14} style={{ marginRight: 8 }} />
+                                                    {t('aiAssistant.configureModel')}
+                                                </MenuItem>
+                                            </Menu>
+                                        </>
+                                    ) : null}
+                                </Stack>
+                                {isStreaming ? (
+                                    <IconButton
+                                        aria-label={t('aiAssistant.stop')}
+                                        onClick={stop}
+                                        size="small"
+                                        sx={stopButtonSx}
+                                    >
+                                        <Square fill="currentColor" size={13} />
+                                    </IconButton>
+                                ) : (
+                                    <IconButton
+                                        aria-label={t('aiAssistant.send')}
+                                        disabled={!canSubmit}
+                                        onClick={handleSend}
+                                        size="small"
+                                        sx={sendButtonSx}
+                                    >
+                                        <Send size={17} />
+                                    </IconButton>
+                                )}
+                            </Stack>
+                        </Box>
+                        {attachmentError ? (
+                            <Typography sx={{ color: palette.danger, fontSize: 12, mt: 0.75 }}>
+                                {attachmentError}
+                            </Typography>
+                        ) : null}
+                    </Box>
+                </Box>
+            </Box>
+
+            <SurfaceDialog
+                aria-labelledby="ai-rename-dialog-title"
+                contentStrategy="viewport-fixed"
+                darkMode={colorMode === 'dark'}
+                onClose={() => {
+                    if (!renamingSession) {
+                        setRenameTarget(null)
+                        setRenameErrorCode(null)
+                    }
+                }}
+                open={Boolean(renameTarget) && dialogReady}
+                paperSx={dialogPaperSx}
+                scope={compact ? 'viewport' : 'content'}
+                scopeRect={compact ? undefined : contentScopeRect}
+                sx={dialogSx}
+            >
+                {renderDialogHeader(t('aiAssistant.renameTitle'), () => {
+                    if (!renamingSession) {
+                        setRenameTarget(null)
+                        setRenameErrorCode(null)
+                    }
+                }, 'ai-rename-dialog-title')}
+                <Box sx={{ borderBottom: `1px solid ${palette.border}`, px: 2.25, py: 2 }}>
+                    <TextField
+                        autoFocus
+                        fullWidth
+                        onChange={(event) => {
+                            setRenameValue(event.target.value)
+                            if (renameErrorCode) {
+                                setRenameErrorCode(null)
+                            }
+                        }}
+                        onKeyDown={(event) => {
+                            if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                                event.preventDefault()
+                                void handleConfirmRename()
+                            }
+                        }}
+                        placeholder={t('aiAssistant.renamePlaceholder')}
+                        size="small"
+                        sx={renameFieldSx}
+                        value={renameValue}
+                    />
+                    {renameErrorCode ? (
+                        <Typography sx={{ color: palette.danger, fontSize: 12, mt: 1 }}>
+                            {t(aiErrorMessageKey(renameErrorCode), {
+                                defaultValue: t('aiAssistant.errors.generic'),
+                            })}
+                        </Typography>
+                    ) : null}
+                </Box>
+                <Box
+                    sx={{
+                        display: 'flex',
+                        gap: 1,
+                        justifyContent: 'flex-end',
+                        px: 2.25,
+                        py: 1.5,
+                    }}
+                >
+                    <Button
+                        disabled={renamingSession}
+                        onClick={() => {
+                            setRenameTarget(null)
+                            setRenameErrorCode(null)
+                        }}
+                        variant="contained"
+                        sx={dialogCancelButtonSx}
+                    >
+                        {t('aiAssistant.cancel')}
+                    </Button>
+                    <Button
+                        disabled={renamingSession || !renameValue.trim()}
+                        onClick={() => void handleConfirmRename()}
+                        variant="contained"
+                        sx={dialogPrimaryButtonSx}
+                    >
+                        {renamingSession ? t('aiAssistant.saving') : t('aiAssistant.save')}
+                    </Button>
+                </Box>
+            </SurfaceDialog>
+
+            <SurfaceDialog
+                aria-labelledby="ai-delete-dialog-title"
+                contentStrategy="viewport-fixed"
+                darkMode={colorMode === 'dark'}
+                onClose={() => {
+                    if (!deletingSession) {
+                        setDeleteTarget(null)
+                        setDeleteErrorCode(null)
+                    }
+                }}
+                open={Boolean(deleteTarget) && dialogReady}
+                paperSx={dialogPaperSx}
+                scope={compact ? 'viewport' : 'content'}
+                scopeRect={compact ? undefined : contentScopeRect}
+                sx={dialogSx}
+            >
+                {renderDialogHeader(t('aiAssistant.deleteTitle'), () => {
+                    if (!deletingSession) {
+                        setDeleteTarget(null)
+                        setDeleteErrorCode(null)
+                    }
+                }, 'ai-delete-dialog-title')}
+                <Box sx={{ borderBottom: `1px solid ${palette.border}`, px: 2.25, py: 2 }}>
+                    <Typography sx={{ color: palette.subtleText, fontSize: 14, lineHeight: 1.7 }}>
+                        {t('aiAssistant.deleteDescription', {
+                            title: deleteTarget?.title || t('aiAssistant.newChat'),
+                        })}
+                    </Typography>
+                    {deleteErrorCode ? (
+                        <Typography sx={{ color: palette.danger, fontSize: 12, mt: 1 }}>
+                            {t(aiErrorMessageKey(deleteErrorCode), {
+                                defaultValue: t('aiAssistant.errors.generic'),
+                            })}
+                        </Typography>
+                    ) : null}
+                </Box>
+                <Box
+                    sx={{
+                        display: 'flex',
+                        gap: 1,
+                        justifyContent: 'flex-end',
+                        px: 2.25,
+                        py: 1.5,
+                    }}
+                >
+                    <Button
+                        disabled={deletingSession}
+                        onClick={() => {
+                            setDeleteTarget(null)
+                            setDeleteErrorCode(null)
+                        }}
+                        variant="contained"
+                        sx={dialogCancelButtonSx}
+                    >
+                        {t('aiAssistant.cancel')}
+                    </Button>
+                    <Button
+                        disabled={deletingSession}
+                        onClick={() => void handleConfirmDelete()}
+                        variant="contained"
+                        sx={dialogDangerButtonSx}
+                    >
+                        {deletingSession ? t('aiAssistant.deleting') : t('aiAssistant.delete')}
+                    </Button>
+                </Box>
+            </SurfaceDialog>
+
+            <SurfaceDialog
+                aria-labelledby="ai-batch-delete-dialog-title"
+                contentStrategy="viewport-fixed"
+                darkMode={colorMode === 'dark'}
+                onClose={closeBatchDelete}
+                open={batchDeleteOpen && dialogReady}
+                paperSx={dialogPaperSx}
+                scope={compact ? 'viewport' : 'content'}
+                scopeRect={compact ? undefined : contentScopeRect}
+                sx={dialogSx}
+            >
+                {renderDialogHeader(t('aiAssistant.deleteSelectedTitle'), closeBatchDelete, 'ai-batch-delete-dialog-title')}
+                <Box sx={{ borderBottom: `1px solid ${palette.border}`, px: 2.25, py: 2 }}>
+                    <Typography sx={{ color: palette.subtleText, fontSize: 14, lineHeight: 1.7 }}>
+                        {t('aiAssistant.deleteSelectedDescription', { count: selectedSessionIds.length })}
+                    </Typography>
+                    {batchDeleteErrorCode ? (
+                        <Typography sx={{ color: palette.danger, fontSize: 12, mt: 1 }}>
+                            {t(aiErrorMessageKey(batchDeleteErrorCode), {
+                                defaultValue: t('aiAssistant.errors.generic'),
+                            })}
+                        </Typography>
+                    ) : null}
+                </Box>
+                <Box
+                    sx={{
+                        display: 'flex',
+                        gap: 1,
+                        justifyContent: 'flex-end',
+                        px: 2.25,
+                        py: 1.5,
+                    }}
+                >
+                    <Button disabled={batchDeleting} onClick={closeBatchDelete} variant="contained" sx={dialogCancelButtonSx}>
+                        {t('aiAssistant.cancel')}
+                    </Button>
+                    <Button
+                        disabled={batchDeleting}
+                        onClick={() => void handleConfirmBatchDelete()}
+                        variant="contained"
+                        sx={dialogDangerButtonSx}
+                    >
+                        {batchDeleting ? t('aiAssistant.deleting') : t('aiAssistant.delete')}
+                    </Button>
+                </Box>
+            </SurfaceDialog>
+        </Box>
+    )
+}

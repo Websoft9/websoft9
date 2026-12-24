@@ -13,7 +13,7 @@ import {
     Typography,
 } from '@mui/material'
 import type { SxProps, Theme } from '@mui/material'
-import { Check, ChevronRight, CircleAlert, Copy, Download, X } from 'lucide-react'
+import { Check, ChevronRight, CircleAlert, Copy, Download, Sparkles, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { Link as RouterLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
@@ -27,6 +27,7 @@ import { getSurfacePalette } from '../../shared/design-system/surface-theme'
 import { useContentScopeRect, getContentScopeContainer, type ContentScopeRect } from '../../shared/hooks/useContentScopeRect'
 import { useConnectionUnavailable } from '../../shared/connection/connection-provider'
 import { isPlatformUnavailableError, isRequestAbortError, resolveApiErrorMessage } from '../../shared/lib/api-error'
+import { AiAssistantDrawer } from '../ai/ai-assistant-drawer'
 import { clearMyAppsDetailOverlayIntent, markMyAppsDetailOverlayIntent } from './my-app-detail-overlay-intent'
 import { useMyApps, type MyApp } from './use-my-apps'
 import { LegacyMyAppLogo } from './my-app-media'
@@ -595,6 +596,7 @@ export function MyAppsPage() {
     const [actionBusy, setActionBusy] = useState(false)
     const [feedback, setFeedback] = useState<ActionFeedback | null>(null)
     const [manualRefreshing, setManualRefreshing] = useState(false)
+    const [aiDrawerOpen, setAiDrawerOpen] = useState(false)
 
     const { data, error, isLoading, refetch, refreshNow } = useMyApps()
     const apps = data ?? []
@@ -911,6 +913,14 @@ export function MyAppsPage() {
                 actions={(
                     <PageHeaderActionGroup>
                         <PageHeaderActionButton
+                            ariaLabel={t('aiAssistant.askAi')}
+                            darkMode={isDarkMode}
+                            label={t('aiAssistant.askAi')}
+                            onClick={() => setAiDrawerOpen(true)}
+                        >
+                            <Sparkles size={16} />
+                        </PageHeaderActionButton>
+                        <PageHeaderActionButton
                             label={t('applicationsHubPage.menu.action')}
                             onClick={() => {
                                 navigate('/applications/deploy')
@@ -1183,6 +1193,12 @@ export function MyAppsPage() {
                 darkMode={isDarkMode}
                 autoHideDuration={cancellationFeedbackKey ? null : undefined}
             /> : null}
+
+            <AiAssistantDrawer
+                open={aiDrawerOpen}
+                onClose={() => setAiDrawerOpen(false)}
+                scope="myapps"
+            />
 
             <Outlet />
         </Box>

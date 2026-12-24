@@ -31,6 +31,7 @@ function lazyPage<TModule extends Record<string, unknown>>(
 const AppStorePage = lazyPage(() => import('../../features/app-store/app-store-page'), 'AppStorePage')
 const MyAppDetailPage = lazyPage(() => import('../../features/my-apps/my-app-detail-page'), 'MyAppDetailPage')
 const MyAppsPage = lazyPage(() => import('../../features/my-apps/my-apps-page'), 'MyAppsPage')
+const AiAssistantPage = lazyPage(() => import('../../features/ai/ai-assistant-page'), 'AiAssistantPage')
 const IntegrationsPage = lazyPage(() => import('../../features/integrations/integrations-page'), 'IntegrationsPage')
 const SettingsPage = lazyPage(() => import('../../features/settings/settings-page'), 'SettingsPage')
 const FilesPage = lazyPage(() => import('../../features/files/files-page'), 'FilesPage')
@@ -80,6 +81,8 @@ function preloadInitialRoute(pathname: string) {
         preloaders.push(MyAppsPage.preload)
     } else if (/^\/myapps\//.test(pathname)) {
         preloaders.push(MyAppsPage.preload, MyAppDetailPage.preload)
+    } else if (pathname === '/ai') {
+        preloaders.push(AiAssistantPage.preload)
     } else if (pathname === '/settings') {
         preloaders.push(SettingsPage.preload)
     } else if (pathname === '/users') {
@@ -157,6 +160,13 @@ export function createAppRouter() {
                         element: <MyAppDetailPage />,
                     },
                 ],
+            }
+        }
+
+        if (item.segment === 'ai') {
+            return {
+                path: item.segment,
+                element: <ProductAuthRouteGuard routeSegment={item.segment}><AiAssistantPage /></ProductAuthRouteGuard>,
             }
         }
 

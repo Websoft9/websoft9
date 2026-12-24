@@ -12,6 +12,10 @@ export const shellNavigationItems = [
         pageKey: 'myApps',
     },
     {
+        segment: 'ai',
+        pageKey: 'ai',
+    },
+    {
         segment: 'databases',
         pageKey: 'databases',
     },

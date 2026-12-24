@@ -48,6 +48,9 @@ def should_skip_api_key_auth(path: str) -> bool:
     if normalized_path == "/settings" or normalized_path.startswith("/settings/"):
         return True
 
+    if normalized_path == "/ai" or normalized_path.startswith("/ai/"):
+        return True
+
     if normalized_path.startswith("/apps/catalog/"):
         return True
 

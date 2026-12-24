@@ -25,7 +25,7 @@ import {
 import { yaml as yamlLanguage } from '@codemirror/lang-yaml'
 import { useQuery } from '@tanstack/react-query'
 import CodeMirror from '@uiw/react-codemirror'
-import { ChevronDown, Plug, Unplug } from 'lucide-react'
+import { ChevronDown, Plug, Sparkles, Unplug } from 'lucide-react'
 import { Link as RouterLink, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -43,6 +43,7 @@ import { UnifiedAppCard } from '../../shared/design-system/unified-app-card'
 import { resolveApiErrorMessage } from '../../shared/lib/api-error'
 import { getContentScopeContainer, useContentScopeRect, type ContentScopeRect } from '../../shared/hooks/useContentScopeRect'
 import { useAppColorMode } from '../../app/providers/color-mode'
+import { AiAssistantDrawer } from '../ai/ai-assistant-drawer'
 import {
     APP_STORE_SYNC_FAILURE_MESSAGE_KEYS,
     getAppStoreInstallDistributions,
@@ -1007,6 +1008,7 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
     const navigate = useNavigate()
     const [searchParams, setSearchParams] = useSearchParams()
     const [searchValue, setSearchValue] = useState(() => searchParams.get('keyword') ?? '')
+    const [aiDrawerOpen, setAiDrawerOpen] = useState(false)
     const [selectedMainCatalogKey, setSelectedMainCatalogKey] = useState('all')
     const [selectedSubCatalogKey, setSelectedSubCatalogKey] = useState('all')
     const [selectedApp, setSelectedApp] = useState<AppStoreApp | null>(null)
@@ -3601,6 +3603,14 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
                                 actions={(
                                     <PageHeaderActionGroup>
                                         <PageHeaderActionButton
+                                            ariaLabel={t('aiAssistant.askAi')}
+                                            darkMode={isDarkMode}
+                                            label={t('aiAssistant.askAi')}
+                                            onClick={() => setAiDrawerOpen(true)}
+                                        >
+                                            <Sparkles size={16} />
+                                        </PageHeaderActionButton>
+                                        <PageHeaderActionButton
                                             ariaLabel={favoriteListAriaLabel}
                                             darkMode={isDarkMode}
                                             label={t('appStorePage.actions.favoriteList', { count: favoriteApps.length }).replace(/\s*\(\d+\)$/, '')}
@@ -6044,6 +6054,13 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
                     setPrewarmResumeOpen(false)
                     void handleImagePrewarm()
                 }}
+            />
+
+            <AiAssistantDrawer
+                open={aiDrawerOpen}
+                onClose={() => setAiDrawerOpen(false)}
+                scope="appstore"
+                query={searchValue}
             />
 
             <SurfaceFeedbackToast

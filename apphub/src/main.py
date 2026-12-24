@@ -10,6 +10,7 @@ from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.responses import JSONResponse
 from starlette.requests import HTTPConnection
 
+from src.api.v1.routers import ai as api_ai
 from src.api.v1.routers import app as api_app
 from src.api.v1.routers import appstore_sync as api_appstore_sync
 from src.api.v1.routers import auth as api_auth
@@ -231,6 +232,7 @@ app.include_router(api_proxy.router, tags=["proxys"], dependencies=operator_sess
 app.include_router(api_backup.router, tags=["backup"])
 app.include_router(api_settings.router, tags=["settings"], dependencies=operator_session)
 app.include_router(api_settings.internal_router, tags=["settings-internal"])
+app.include_router(api_ai.router, tags=["ai"], dependencies=operator_session)
 app.include_router(api_compose_app.router, tags=["compose-apps"])
 app.include_router(api_appstore_sync.router, tags=["appstore-sync"], dependencies=operator_session)
 app.include_router(api_setup_wizard.router, tags=["setup-wizard"])

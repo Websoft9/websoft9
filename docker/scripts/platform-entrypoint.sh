@@ -46,6 +46,11 @@ export WEBSOFT9_NPM_LETSENCRYPT_DIR="${WEBSOFT9_NPM_LETSENCRYPT_DIR:-$data_root/
 export WEBSOFT9_NPM_ACME_ROOT="${WEBSOFT9_NPM_ACME_ROOT:-$data_root/letsencrypt-acme-challenge}"
 export WEBSOFT9_NPM_NGINX_ROOT="${WEBSOFT9_NPM_NGINX_ROOT:-$data_root/nginx}"
 export WEBSOFT9_PLATFORM_RUNTIME_LOG_PATH="${WEBSOFT9_PLATFORM_RUNTIME_LOG_PATH:-$service_log_root/platform-runtime.log}"
+export WEBSOFT9_OPENCODE_DATA_DIR="${WEBSOFT9_OPENCODE_DATA_DIR:-$data_root/opencode}"
+export WEBSOFT9_OPENCODE_PASSWORD_FILE="${WEBSOFT9_OPENCODE_PASSWORD_FILE:-$WEBSOFT9_OPENCODE_DATA_DIR/password}"
+export WEBSOFT9_OPENCODE_PORT="${WEBSOFT9_OPENCODE_PORT:-4197}"
+export WEBSOFT9_OPENCODE_URL="${WEBSOFT9_OPENCODE_URL:-http://127.0.0.1:${WEBSOFT9_OPENCODE_PORT}}"
+export WEBSOFT9_OPENCODE_SKILLS_DIR="${WEBSOFT9_OPENCODE_SKILLS_DIR:-/websoft9/opencode/skills}"
 
 ensure_legacy_compat_link() {
   local target_path="$1"
@@ -75,7 +80,8 @@ ensure_legacy_compat_link() {
 }
 
 ensure_data_managed_paths() {
-  mkdir -p "$custom_root" "$service_log_root" "$WEBSOFT9_APPHUB_CONFIG_DIR"
+  mkdir -p "$custom_root" "$service_log_root" "$service_log_root/opencode" "$WEBSOFT9_APPHUB_CONFIG_DIR"
+  mkdir -p "$data_root/opencode"
   ensure_legacy_compat_link "$custom_root" /etc/custom
   ensure_legacy_compat_link "$service_log_root" /var/log/websoft9
   ensure_legacy_compat_link "$data_root/media" /websoft9/media

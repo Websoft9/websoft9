@@ -52,7 +52,7 @@ type PlatformBrandState = {
 const navigationSections = [
     {
         key: 'system',
-        segments: ['dashboard', 'applications', 'databases', 'cronjob', 'containers', 'gateway', 'repository'],
+        segments: ['dashboard', 'ai', 'applications', 'databases', 'cronjob', 'containers', 'gateway', 'repository'],
     },
     {
         key: 'tools',
@@ -85,6 +85,8 @@ function ShellNavIcon({ segment }: { segment: AppNavIconSegment }) {
             return <SvgIcon viewBox="0 0 24 24"><path d="M6.2 4h11.6l1.35 4.6h1.1v1.8H19V18a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7.6H3.75V8.6h1.1L6.2 4Zm1.35 1.8-.82 2.8h10.54l-.82-2.8H7.55ZM6.8 10.4V18a.2.2 0 0 0 .2.2h10a.2.2 0 0 0 .2-.2v-7.6H6.8Zm2.2 2.2h6v1.8H9v-1.8Z" /></SvgIcon>
         case 'myapps':
             return <SvgIcon viewBox="0 0 24 24"><path d="M6 4h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm0 4v10h12V8H6Zm2 2h4v4H8v-4Z" /></SvgIcon>
+        case 'ai':
+            return <SvgIcon viewBox="0 0 24 24"><path d="M12 2 14.2 8.1 20 10l-5.8 1.9L12 18l-2.2-6.1L4 10l5.8-1.9L12 2Zm6.5 12 1.1 3 3 1.1-3 1.1-1.1 3-1.1-3-3-1.1 3-1.1 1.1-3Z" /></SvgIcon>
         case 'custom-install':
             return <SvgIcon viewBox="0 0 24 24"><path d="M4 6.5A2.5 2.5 0 0 1 6.5 4H11v2H6.5a.5.5 0 0 0-.5.5V11H4V6.5Zm9-2.5h4.5A2.5 2.5 0 0 1 20 6.5V11h-2V6.5a.5.5 0 0 0-.5-.5H13V4ZM4 13h2v4.5a.5.5 0 0 0 .5.5H11v2H6.5A2.5 2.5 0 0 1 4 17.5V13Zm14 0h2v4.5a2.5 2.5 0 0 1-2.5 2.5H13v-2h4.5a.5.5 0 0 0 .5-.5V13Zm-7-4 5 3-5 3V9Z" /></SvgIcon>
         case 'databases':
@@ -263,6 +265,7 @@ export function AppShell() {
     const resolvedLocale = i18n.resolvedLanguage ?? 'en'
     const activeIntegrationRoute = /^\/(containers|gateway|repository)$/.test(location.pathname)
     const terminalRoute = location.pathname === '/terminal'
+    const aiRoute = location.pathname === '/ai'
     const useWhiteWorkspaceSurface =
         location.pathname === '/applications' ||
         location.pathname.startsWith('/applications/') ||
@@ -854,6 +857,17 @@ export function AppShell() {
                             ) : null}
                             <Button
                                 color="inherit"
+                                onClick={() => navigate('/ai')}
+                                size="small"
+                                className={`app-shell-topbar-pill app-shell-topbar-pill--ai${aiRoute ? ' app-shell-topbar-pill--active' : ''}`}
+                                aria-label={t('aiAssistant.open')}
+                                title={t('aiAssistant.open')}
+                                startIcon={<ShellNavIcon segment="ai" />}
+                            >
+                                <span className="app-shell-topbar-pill-label">{t('nav.ai.label')}</span>
+                            </Button>
+                            <Button
+                                color="inherit"
                                 onClick={(event) => {
                                     setLocaleMenuAnchor(event.currentTarget)
                                 }}
@@ -908,11 +922,11 @@ export function AppShell() {
                         className={`app-shell-main ${location.pathname === '/dashboard' ? 'app-shell-main--dashboard' : ''} ${activeIntegrationRoute ? 'app-shell-main--integration' : ''} ${useWhiteWorkspaceSurface ? 'app-shell-main--white-surface' : ''}`}
                         id="app-shell-main"
                         sx={{
-                            px: activeIntegrationRoute ? 0 : { xs: 2, md: 3 },
-                            py: activeIntegrationRoute ? 0 : terminalRoute ? { xs: 1, md: 1.25 } : location.pathname === '/dashboard' ? { xs: 2, md: 2.25 } : { xs: 2.5, md: 3 },
+                            px: activeIntegrationRoute || aiRoute ? 0 : { xs: 2, md: 3 },
+                            py: activeIntegrationRoute || aiRoute ? 0 : terminalRoute ? { xs: 1, md: 1.25 } : location.pathname === '/dashboard' ? { xs: 2, md: 2.25 } : { xs: 2.5, md: 3 },
                             minHeight: activeIntegrationRoute ? 'calc(100dvh - var(--shell-topbar-height) - var(--shell-footer-height, 40px))' : undefined,
-                            overflowX: terminalRoute ? 'hidden' : undefined,
-                            overflowY: activeIntegrationRoute || terminalRoute ? 'hidden' : 'auto',
+                            overflowX: terminalRoute || aiRoute ? 'hidden' : undefined,
+                            overflowY: activeIntegrationRoute || terminalRoute || aiRoute ? 'hidden' : 'auto',
                         }}
                     >
                         <Box className={`app-shell-main-body ${activeIntegrationRoute ? 'app-shell-main-body--integration' : ''}`}>

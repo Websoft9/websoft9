@@ -464,6 +464,20 @@
     color: var(--shell-strong-text);
 }
 
+.app-shell-topbar-pill--ai,
+.app-shell-topbar-pill--ai.MuiButton-root {
+    width: auto;
+    padding: 0 10px;
+}
+
+.app-shell-topbar-pill--ai .MuiButton-startIcon .MuiSvgIcon-root {
+    font-size: 18px;
+}
+
+.app-shell-topbar-pill--ai.app-shell-topbar-pill--active {
+    color: var(--shell-subtle-text);
+}
+
 .app-shell-topbar-pill .MuiButton-startIcon {
     margin-left: 0;
     margin-right: 6px;
