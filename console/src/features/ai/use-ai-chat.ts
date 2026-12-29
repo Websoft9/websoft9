@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { resolveAppCatalogLocale } from '../../shared/i18n/i18n'
 import {
     AiApiError,
+    ASK_AI_AGENT_ID,
     abortAiChat,
     deleteAiSession,
     fetchAiMessages,
@@ -13,10 +14,10 @@ import {
     updateAiSession,
     type AiMessage,
     type AiModelRef,
-    type AiScope,
     type AiSession,
     type AiUploadAttachment,
 } from './ai-api'
+import type { AiPageContext } from './ai-page-context'
 
 function mergeAttachmentPreviews(history: AiMessage[], previous: AiMessage[]): AiMessage[] {
     const previews = new Map<string, string>()
@@ -114,24 +115,24 @@ function replaceAssistantForRegenerate(messages: AiMessage[]): AiMessage[] {
 }
 
 type UseAiChatParams = {
-    scope: AiScope
-    appId?: string
-    endpointId?: number
-    query?: string
+    agentId?: string
+    pageContext?: AiPageContext | null
+    initialSessionId?: string
 }
 
-export function useAiChat({ scope, appId, endpointId, query }: UseAiChatParams) {
+function sessionStorageKey(agentId: string) {
+    return agentId === ASK_AI_AGENT_ID ? 'websoft9:ai-session:global' : `websoft9:ai-session:${agentId}`
+}
+
+export function useAiChat({ agentId = ASK_AI_AGENT_ID, pageContext, initialSessionId }: UseAiChatParams) {
     const { i18n } = useTranslation('shell')
-    const storageKey = useMemo(
-        () => `websoft9:ai-session:${scope}:${appId ?? ''}:${endpointId ?? ''}`,
-        [appId, endpointId, scope],
-    )
     const draftCounterRef = useRef(0)
     const makeDraftKey = useCallback(
         () => `${DRAFT_PREFIX}${Date.now()}:${draftCounterRef.current++}`,
         [],
     )
-    const [activeKey, setActiveKeyState] = useState<string>(() => makeDraftKey())
+    const initialSession = initialSessionId?.trim() ?? ''
+    const [activeKey, setActiveKeyState] = useState<string>(() => initialSession || makeDraftKey())
     const activeKeyRef = useRef(activeKey)
     const [entries, setEntries] = useState<Record<string, ChatEntry>>({})
     const entriesRef = useRef<Record<string, ChatEntry>>({})
@@ -147,20 +148,17 @@ export function useAiChat({ scope, appId, endpointId, query }: UseAiChatParams) 
         setActiveKeyState(key)
     }, [])
 
-    const persistSession = useCallback(
-        (value: string | null) => {
-            try {
-                if (value) {
-                    window.localStorage.setItem(storageKey, value)
-                } else {
-                    window.localStorage.removeItem(storageKey)
-                }
-            } catch {
-                // Storage may be unavailable in restricted browser contexts.
+    const persistSession = useCallback((value: string | null) => {
+        try {
+            if (value) {
+                window.localStorage.setItem(sessionStorageKey(agentId), value)
+            } else {
+                window.localStorage.removeItem(sessionStorageKey(agentId))
             }
-        },
-        [storageKey],
-    )
+        } catch {
+            // Storage may be unavailable in restricted browser contexts.
+        }
+    }, [agentId])
 
     const mutateEntry = useCallback((key: string, updater: (entry: ChatEntry) => ChatEntry) => {
         const current = entriesRef.current[key] ?? EMPTY_ENTRY
@@ -184,19 +182,14 @@ export function useAiChat({ scope, appId, endpointId, query }: UseAiChatParams) 
     const loadSessions = useCallback(async () => {
         setSessionsLoading(true)
         try {
-            const items = await fetchAiSessions({
-                scope,
-                appId,
-                endpointId,
-                limit: 20,
-            })
+            const items = await fetchAiSessions({ agentId, limit: 20 })
             setSessions(items)
         } catch {
             // History is optional; keep the current conversation usable.
         } finally {
             setSessionsLoading(false)
         }
-    }, [appId, endpointId, scope])
+    }, [agentId])
 
     const migrateStreamToSession = useCallback(
         (oldKey: string, newSessionId: string, stream: StreamHandle) => {
@@ -283,14 +276,13 @@ export function useAiChat({ scope, appId, endpointId, query }: UseAiChatParams) 
                 const headerSessionId = await streamAiChat(
                     {
                         session_id: isDraftKey(streamKey) ? undefined : streamKey,
-                        scope,
-                        app_id: appId,
-                        endpoint_id: endpointId,
+                        agent_id: agentId,
                         message: trimmed,
-                        query: query || undefined,
                         locale: resolveAppCatalogLocale(i18n.resolvedLanguage ?? i18n.language),
                         provider_id: model?.provider_id,
                         model_id: model?.id,
+                        variant: model?.variant,
+                        page_context: pageContext ? { ...pageContext } : undefined,
                         files: attachments.length
                             ? attachments.map((attachment) => ({ uri: attachment.uri, name: attachment.name }))
                             : undefined,
@@ -361,15 +353,13 @@ export function useAiChat({ scope, appId, endpointId, query }: UseAiChatParams) 
             }
         },
         [
-            appId,
-            endpointId,
+            agentId,
             i18n.language,
             i18n.resolvedLanguage,
             loadSessions,
             migrateStreamToSession,
             mutateEntry,
-            query,
-            scope,
+            pageContext,
             setEntryStreaming,
         ],
     )
@@ -393,10 +383,11 @@ export function useAiChat({ scope, appId, endpointId, query }: UseAiChatParams) 
             await regenerateAiChat(
                 targetKey,
                 {
-                    query: query || undefined,
                     locale: resolveAppCatalogLocale(i18n.resolvedLanguage ?? i18n.language),
                     provider_id: model?.provider_id,
                     model_id: model?.id,
+                    variant: model?.variant,
+                    page_context: pageContext ? { ...pageContext } : undefined,
                 },
                 (event, data) => {
                     if (!isCurrent()) {
@@ -455,7 +446,7 @@ export function useAiChat({ scope, appId, endpointId, query }: UseAiChatParams) 
                 setEntryStreaming(targetKey, false)
             }
         }
-    }, [i18n.language, i18n.resolvedLanguage, mutateEntry, query, setEntryStreaming])
+    }, [i18n.language, i18n.resolvedLanguage, mutateEntry, pageContext, setEntryStreaming])
 
     const newChat = useCallback(() => {
         loadRequestRef.current += 1
@@ -500,14 +491,19 @@ export function useAiChat({ scope, appId, endpointId, query }: UseAiChatParams) 
     )
 
     useEffect(() => {
-        let stored: string | null = null
-        try {
-            stored = window.localStorage.getItem(storageKey)
-        } catch {
-            stored = null
+        let stored: string | null = initialSession || null
+        if (!stored) {
+            try {
+                stored = window.localStorage.getItem(sessionStorageKey(agentId))
+            } catch {
+                stored = null
+            }
         }
         if (!stored) {
             return
+        }
+        if (initialSession) {
+            persistSession(initialSession)
         }
         const requestId = ++loadRequestRef.current
         activateKey(stored)
@@ -518,7 +514,7 @@ export function useAiChat({ scope, appId, endpointId, query }: UseAiChatParams) 
             })
             .catch(() => {
                 try {
-                    window.localStorage.removeItem(storageKey)
+                    window.localStorage.removeItem(sessionStorageKey(agentId))
                 } catch {
                     // Ignore storage failures.
                 }
@@ -531,7 +527,7 @@ export function useAiChat({ scope, appId, endpointId, query }: UseAiChatParams) 
                     setLoadingSession(false)
                 }
             })
-    }, [activateKey, makeDraftKey, mutateEntry, storageKey])
+    }, [activateKey, agentId, initialSession, makeDraftKey, mutateEntry, persistSession])
 
     useEffect(
         () => () => {

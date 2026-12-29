@@ -9,7 +9,7 @@ from src.core.exception import CustomException
 from src.schemas.ai import (
     AiAbortRequest,
     AiChatRequest,
-    AiCustomProviderUpdate,
+    AiCustomProviderPayload,
     AiIntegrationKeyConnectRequest,
     AiIntegrationMethodConnectRequest,
     AiIntegrationOAuthCompleteRequest,
@@ -17,6 +17,7 @@ from src.schemas.ai import (
     AiRegenerateRequest,
     AiSessionCreateRequest,
     AiSessionUpdateRequest,
+    AiSkillVisibilityUpdate,
 )
 from src.services.ai_assistant import AiAssistantService
 from src.services.product_auth import ProductAuthService, get_product_session_token
@@ -53,8 +54,35 @@ def get_ai_status():
 
 
 @router.get("/models")
-def list_ai_models():
-    return get_ai_service().list_models()
+def list_ai_models(agent_id: Optional[str] = Query(default=None)):
+    return get_ai_service().list_models(agent_id=agent_id)
+
+
+@router.get("/agents")
+def list_ai_agents(_owner_id: str = Depends(get_ai_owner_id)):
+    return {"agents": get_ai_service().list_agents()}
+
+
+@router.get("/skills")
+def list_ai_skills(
+    agent_id: Optional[str] = Query(default=None),
+    _owner_id: str = Depends(get_ai_owner_id),
+):
+    return {"skills": get_ai_service().list_skills(agent_id=agent_id)}
+
+
+@router.patch("/skills/visibility")
+def update_ai_skill_visibility(
+    payload: AiSkillVisibilityUpdate,
+    _owner_id: str = Depends(get_ai_owner_id),
+):
+    return {
+        "skills": get_ai_service().update_skill_visibility(
+            agent_id=payload.agent_id,
+            skill_id=payload.skill_id,
+            enabled=payload.enabled,
+        )
+    }
 
 
 @router.patch("/models/visibility")
@@ -63,28 +91,55 @@ def update_ai_model_visibility(
     _owner_id: str = Depends(get_ai_owner_id),
 ):
     return get_ai_service().update_model_visibility(
+        agent_id=payload.agent_id,
         provider_id=payload.provider_id,
         model_id=payload.model_id,
         enabled=payload.enabled,
     )
 
 
-@router.get("/provider")
-def get_ai_provider(_owner_id: str = Depends(get_ai_owner_id)):
-    return {"provider": get_ai_service().get_custom_provider()}
+@router.get("/custom-providers")
+def list_ai_custom_providers(_owner_id: str = Depends(get_ai_owner_id)):
+    return {"providers": get_ai_service().list_custom_providers()}
 
 
-@router.put("/provider")
-def update_ai_provider(
-    payload: AiCustomProviderUpdate,
+@router.post("/custom-providers")
+def create_ai_custom_provider(
+    payload: AiCustomProviderPayload,
     _owner_id: str = Depends(get_ai_owner_id),
 ):
-    return get_ai_service().configure_custom_provider(
+    return get_ai_service().save_custom_provider(
+        provider_id=None,
+        name=payload.name,
+        protocol=payload.protocol,
         base_url=payload.base_url,
-        model_id=payload.model_id,
-        model_name=payload.model_name,
+        models=[model.model_dump() for model in payload.models],
         api_key=payload.api_key,
     )
+
+
+@router.put("/custom-providers/{provider_id}")
+def update_ai_custom_provider(
+    provider_id: str,
+    payload: AiCustomProviderPayload,
+    _owner_id: str = Depends(get_ai_owner_id),
+):
+    return get_ai_service().save_custom_provider(
+        provider_id=provider_id,
+        name=payload.name,
+        protocol=payload.protocol,
+        base_url=payload.base_url,
+        models=[model.model_dump() for model in payload.models],
+        api_key=payload.api_key,
+    )
+
+
+@router.delete("/custom-providers/{provider_id}")
+def delete_ai_custom_provider(
+    provider_id: str,
+    _owner_id: str = Depends(get_ai_owner_id),
+):
+    return get_ai_service().delete_integration(provider_id)
 
 
 @router.get("/integrations")
@@ -232,11 +287,13 @@ def create_ai_session(
         app_id=payload.app_id,
         endpoint_id=payload.endpoint_id,
         title=payload.title,
+        agent_id=payload.agent_id,
     )
 
 
 @router.get("/sessions")
 def list_ai_sessions(
+    agent_id: Optional[str] = Query(default=None),
     scope: Optional[str] = Query(default=None),
     app_id: Optional[str] = Query(default=None),
     endpoint_id: Optional[int] = Query(default=None, ge=1),
@@ -248,6 +305,7 @@ def list_ai_sessions(
     return {
         "sessions": get_ai_service().list_sessions(
             owner_id,
+            agent_id=agent_id,
             scope=scope,
             app_id=app_id,
             endpoint_id=endpoint_id,
@@ -312,6 +370,8 @@ def regenerate_ai_chat(
         locale=payload.locale,
         provider_id=payload.provider_id,
         model_id=payload.model_id,
+        variant=payload.variant,
+        page_context=payload.page_context.model_dump(exclude_none=True) if payload.page_context else None,
     )
     headers = {
         "Cache-Control": "no-cache",

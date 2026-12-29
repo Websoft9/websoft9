@@ -8,7 +8,7 @@ Welcome to the Websoft9 documentation. Websoft9 is a web-based PaaS/Linux Panel 
 |----------|-------------|
 | [Getting Started](user.md) | Installation, first login, and basic usage |
 | [Architecture](architecture.md) | System architecture, components, and design decisions |
-| [AI 助手](ai-assistant.md) | 首版功能、OpenCode 集成、Skills 与 CLI 扩展、验收标准 |
+| [平台 AI 与 AI 助手架构设计](ai-assistant.md) | 产品边界、总体架构、读写安全模型、多 Agent 演进与实施计划 |
 | [ARM 与容器构建优化方案](arm-container-optimization.md) | ARM64 支持评估与容器构建优化方案 |
 | [Developer Guide](developer.md) | Development environment setup, coding standards, and contribution workflow |
 | [Platform Upgrade Testing](upgrade-testing.md) | 模拟平台升级成功 / 失败与回滚的测试手册 |

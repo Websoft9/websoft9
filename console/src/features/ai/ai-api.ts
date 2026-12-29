@@ -1,15 +1,24 @@
+import type { AiPageContext } from './ai-page-context'
+
+export const ASK_AI_AGENT_ID = 'websoft9'
+
 export type AiScope = 'global' | 'appstore' | 'myapps'
 
 export type AiModel = {
     provider_id: string
     id: string
     name: string
+    provider_name?: string
     enabled: boolean
+    free?: boolean
+    variants?: string[]
+    default_variant?: string | null
 }
 
 export type AiModelRef = {
     provider_id: string
     id: string
+    variant?: string
 }
 
 export type AiModelsResponse = {
@@ -22,13 +31,55 @@ export type AiStatus = {
     ready: boolean
 }
 
-export type AiCustomProvider = {
-    provider_id: string
+export type AiAgent = {
+    id: string
     name: string
+    description: string
+    mode: string
+    provider: string
+    provider_name: string
+    installed: boolean
+    active: boolean
+    builtin: boolean
+}
+
+export type AiSkill = {
+    id: string
+    name: string
+    description: string
+    enabled: boolean
+    builtin?: boolean
+}
+
+export type AiCustomProviderProtocol = 'openai-compatible' | 'openai-responses' | 'anthropic-compatible'
+
+export type AiCustomModel = {
+    id: string
+    name: string
+    context: number
+    output: number
+}
+
+export type AiCustomProvider = {
+    id: string
+    name: string
+    protocol: AiCustomProviderProtocol
     base_url: string
-    model_id: string | null
-    model_name: string
+    models: AiCustomModel[]
     api_key_configured: boolean
+}
+
+export type AiCustomProviderPayload = {
+    name: string
+    protocol: AiCustomProviderProtocol
+    base_url: string
+    api_key?: string
+    models: Array<{
+        id: string
+        name?: string
+        context?: number
+        output?: number
+    }>
 }
 
 export type AiFormOption = {
@@ -105,6 +156,7 @@ export type AiAttemptStatus = {
 
 export type AiSession = {
     id: string
+    agent_id?: string
     scope: AiScope
     endpoint_id: number | null
     app_id: string | null
@@ -138,18 +190,19 @@ export type AiMessage = {
 
 export type AiChatPayload = {
     session_id?: string
-    scope: AiScope
-    app_id?: string
-    endpoint_id?: number
+    agent_id?: string
     message: string
     query?: string
     locale?: string
     provider_id?: string
     model_id?: string
+    variant?: string
+    page_context?: AiPageContext
     files?: { uri: string; name?: string }[]
 }
 
 export type AiSessionListParams = {
+    agentId?: string
     scope?: AiScope
     appId?: string
     endpointId?: number
@@ -243,15 +296,63 @@ export function aiErrorMessageKey(code?: string) {
     return 'aiAssistant.errors.generic'
 }
 
+const CATALOG_RETRY_DELAYS_MS = [600, 900, 1200]
+
+async function requestCatalogWithRetry<T>(
+    loader: () => Promise<T>,
+    hasItems: (data: T) => boolean,
+): Promise<T> {
+    let data = await loader()
+    for (const delay of CATALOG_RETRY_DELAYS_MS) {
+        if (hasItems(data)) {
+            return data
+        }
+        await new Promise<void>((resolve) => globalThis.setTimeout(resolve, delay))
+        data = await loader()
+    }
+    return data
+}
+
 export function fetchAiStatus() {
     return requestJson<AiStatus>('/api/ai/status')
 }
 
-export function fetchAiModels() {
-    return requestJson<AiModelsResponse>('/api/ai/models')
+export async function fetchAiAgents() {
+    const payload = await requestCatalogWithRetry(
+        () => requestJson<{ agents: AiAgent[] }>('/api/ai/agents'),
+        (data) => (data.agents?.length ?? 0) > 0,
+    )
+    return payload.agents ?? []
+}
+
+export async function fetchAiSkills(agentId: string = ASK_AI_AGENT_ID) {
+    const search = new URLSearchParams({ agent_id: agentId })
+    const payload = await requestJson<{ skills: AiSkill[] }>(`/api/ai/skills?${search.toString()}`)
+    return payload.skills ?? []
+}
+
+export async function updateAiSkillVisibility(payload: {
+    agent_id: string
+    skill_id: string
+    enabled: boolean
+}) {
+    const response = await requestJson<{ skills: AiSkill[] }>('/api/ai/skills/visibility', {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+    })
+    return response.skills ?? []
+}
+
+export function fetchAiModels(agentId: string = ASK_AI_AGENT_ID) {
+    const search = new URLSearchParams({ agent_id: agentId })
+    return requestCatalogWithRetry(
+        () => requestJson<AiModelsResponse>(`/api/ai/models?${search.toString()}`),
+        (data) => data.models.length > 0,
+    )
 }
 
 export function updateAiModelVisibility(payload: {
+    agent_id?: string
     provider_id: string
     model_id?: string
     enabled: boolean
@@ -262,25 +363,33 @@ export function updateAiModelVisibility(payload: {
     })
 }
 
-export async function fetchAiCustomProvider() {
-    const payload = await requestJson<{ provider: AiCustomProvider | null }>('/api/ai/provider')
-    return payload.provider
+export async function fetchAiCustomProviders() {
+    const payload = await requestJson<{ providers: AiCustomProvider[] }>('/api/ai/custom-providers')
+    return payload.providers ?? []
 }
 
-export function updateAiCustomProvider(payload: {
-    base_url: string
-    model_id: string
-    model_name?: string
-    api_key?: string
-}) {
-    return requestJson<{ provider: AiCustomProvider | null; models: AiModel[] }>('/api/ai/provider', {
-        method: 'PUT',
+export function createAiCustomProvider(payload: AiCustomProviderPayload) {
+    return requestJson<{ provider: AiCustomProvider }>('/api/ai/custom-providers', {
+        method: 'POST',
         body: JSON.stringify(payload),
     })
 }
 
+export function updateAiCustomProvider(providerId: string, payload: AiCustomProviderPayload) {
+    return requestJson<{ provider: AiCustomProvider }>(
+        `/api/ai/custom-providers/${encodeURIComponent(providerId)}`,
+        {
+            method: 'PUT',
+            body: JSON.stringify(payload),
+        },
+    )
+}
+
 export async function fetchAiIntegrations() {
-    const payload = await requestJson<{ integrations: AiIntegration[] }>('/api/ai/integrations')
+    const payload = await requestCatalogWithRetry(
+        () => requestJson<{ integrations: AiIntegration[] }>('/api/ai/integrations'),
+        (data) => Array.isArray(data.integrations) && data.integrations.length > 0,
+    )
     return payload.integrations
 }
 
@@ -389,6 +498,9 @@ export function activateAiCredential(credentialId: string) {
 
 export async function fetchAiSessions(params: AiSessionListParams = {}) {
     const search = new URLSearchParams()
+    if (params.agentId) {
+        search.set('agent_id', params.agentId)
+    }
     if (params.scope) {
         search.set('scope', params.scope)
     }
@@ -470,6 +582,8 @@ export type AiRegeneratePayload = {
     locale?: string
     provider_id?: string
     model_id?: string
+    variant?: string
+    page_context?: AiPageContext
 }
 
 async function streamAiRequest(

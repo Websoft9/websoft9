@@ -5,29 +5,40 @@ import { useTranslation } from 'react-i18next'
 import { useAppColorMode } from '../../app/providers/color-mode'
 import { getSurfacePalette } from '../../shared/design-system/surface-theme'
 import { AiChat } from './ai-chat'
-import type { AiScope } from './ai-api'
+import type { AiPageContext } from './ai-page-context'
 
 type AiAssistantDrawerProps = {
     open: boolean
     onClose: () => void
-    scope: AiScope
-    appId?: string
-    endpointId?: number
-    query?: string
+    pageContext?: AiPageContext | null
+    initialInput?: string | null
+    onInitialInputApplied?: () => void
 }
 
 export function AiAssistantDrawer({
     open,
     onClose,
-    scope,
-    appId,
-    endpointId,
-    query,
+    pageContext = null,
+    initialInput = null,
+    onInitialInputApplied,
 }: AiAssistantDrawerProps) {
     const { t } = useTranslation('shell')
     const { colorMode } = useAppColorMode()
     const palette = getSurfacePalette(colorMode === 'dark')
-    const contextKey = [scope, appId ?? '', endpointId ?? '', query ?? ''].join('|')
+
+    const headerIconSx = {
+        backgroundColor: palette.panelBg,
+        border: `1px solid ${palette.border}`,
+        borderRadius: 0,
+        color: palette.subtleText,
+        height: 30,
+        width: 30,
+        '&:hover': {
+            backgroundColor: palette.panelSoft,
+            borderColor: palette.borderStrong,
+            color: palette.text,
+        },
+    }
 
     return (
         <Drawer
@@ -85,38 +96,26 @@ export function AiAssistantDrawer({
                         <Sparkles size={15} />
                     </Box>
                     <Typography sx={{ color: palette.text, fontSize: 16, fontWeight: 600, lineHeight: 1.25 }}>
-                        {t('aiAssistant.title')}
+                        {t('aiAssistant.askAi')}
                     </Typography>
                 </Stack>
-                <IconButton
-                    aria-label={t('aiAssistant.close')}
-                    onClick={onClose}
-                    size="small"
-                    sx={{
-                        backgroundColor: palette.panelBg,
-                        border: `1px solid ${palette.border}`,
-                        borderRadius: 0,
-                        color: palette.subtleText,
-                        height: 30,
-                        width: 30,
-                        '&:hover': {
-                            backgroundColor: palette.panelSoft,
-                            borderColor: palette.borderStrong,
-                            color: palette.text,
-                        },
-                    }}
-                >
-                    <X size={16} />
-                </IconButton>
+                <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
+                    <IconButton
+                        aria-label={t('aiAssistant.close')}
+                        onClick={onClose}
+                        size="small"
+                        sx={headerIconSx}
+                    >
+                        <X size={16} />
+                    </IconButton>
+                </Stack>
             </Stack>
             <Box sx={{ flex: 1, minHeight: 0 }}>
                 <AiChat
-                    key={contextKey}
-                    appId={appId}
                     compact
-                    endpointId={endpointId}
-                    query={query}
-                    scope={scope}
+                    initialInput={initialInput}
+                    onInitialInputApplied={onInitialInputApplied}
+                    pageContext={pageContext}
                 />
             </Box>
         </Drawer>

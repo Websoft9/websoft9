@@ -24,19 +24,38 @@ class AiIntegrationOAuthCompleteRequest(BaseModel):
 
 
 class AiModelVisibilityUpdate(BaseModel):
+    agent_id: Optional[str] = Field(default=None, max_length=64)
     provider_id: str = Field(min_length=1, max_length=128)
     model_id: Optional[str] = Field(default=None, max_length=256)
     enabled: bool
 
 
-class AiCustomProviderUpdate(BaseModel):
+class AiSkillVisibilityUpdate(BaseModel):
+    agent_id: Optional[str] = Field(default=None, max_length=64)
+    skill_id: str = Field(min_length=1, max_length=128)
+    enabled: bool
+
+
+AiCustomProviderProtocol = Literal["openai-compatible", "openai-responses", "anthropic-compatible"]
+
+
+class AiCustomModelInput(BaseModel):
+    id: str = Field(min_length=1, max_length=200)
+    name: Optional[str] = Field(default=None, max_length=120)
+    context: Optional[int] = Field(default=None, ge=1, le=10_000_000)
+    output: Optional[int] = Field(default=None, ge=1, le=10_000_000)
+
+
+class AiCustomProviderPayload(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    protocol: AiCustomProviderProtocol = "openai-compatible"
     base_url: str = Field(min_length=1, max_length=500)
-    model_id: str = Field(min_length=1, max_length=200)
-    model_name: Optional[str] = Field(default=None, max_length=120)
-    api_key: Optional[str] = Field(default=None, max_length=500)
+    api_key: Optional[str] = Field(default=None, max_length=2000)
+    models: list[AiCustomModelInput] = Field(min_length=1, max_length=50)
 
 
 class AiSessionCreateRequest(BaseModel):
+    agent_id: Optional[str] = Field(default=None, max_length=64)
     scope: AiScope = "global"
     app_id: Optional[str] = Field(default=None, max_length=128)
     endpoint_id: Optional[int] = Field(default=None, ge=1)
@@ -54,8 +73,17 @@ class AiFileAttachment(BaseModel):
     description: Optional[str] = Field(default=None, max_length=500)
 
 
+class AiPageContext(BaseModel):
+    page: Optional[str] = Field(default=None, max_length=64)
+    app_id: Optional[str] = Field(default=None, max_length=128)
+    endpoint_id: Optional[int] = Field(default=None, ge=1)
+    query: Optional[str] = Field(default=None, max_length=200)
+    app_key: Optional[str] = Field(default=None, max_length=120)
+
+
 class AiChatRequest(BaseModel):
     session_id: Optional[str] = Field(default=None, max_length=128)
+    agent_id: Optional[str] = Field(default=None, max_length=64)
     scope: Optional[AiScope] = None
     app_id: Optional[str] = Field(default=None, max_length=128)
     endpoint_id: Optional[int] = Field(default=None, ge=1)
@@ -64,6 +92,8 @@ class AiChatRequest(BaseModel):
     locale: Optional[str] = Field(default=None, max_length=16)
     provider_id: Optional[str] = Field(default=None, max_length=128)
     model_id: Optional[str] = Field(default=None, max_length=256)
+    variant: Optional[str] = Field(default=None, max_length=64)
+    page_context: Optional[AiPageContext] = None
     files: list[AiFileAttachment] = Field(default_factory=list, max_length=5)
 
 
@@ -76,3 +106,5 @@ class AiRegenerateRequest(BaseModel):
     locale: Optional[str] = Field(default=None, max_length=16)
     provider_id: Optional[str] = Field(default=None, max_length=128)
     model_id: Optional[str] = Field(default=None, max_length=256)
+    variant: Optional[str] = Field(default=None, max_length=64)
+    page_context: Optional[AiPageContext] = None

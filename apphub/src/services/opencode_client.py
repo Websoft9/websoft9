@@ -14,6 +14,30 @@ DEFAULT_OPENCODE_URL = "http://127.0.0.1:4197"
 OPENCODE_EVENT_TIMEOUT = (5, 3600)
 
 
+def _is_free_model(item: dict[str, Any]) -> bool:
+    cost = item.get("cost")
+    if not isinstance(cost, list) or not cost:
+        return False
+    seen_cost = False
+    for entry in cost:
+        if not isinstance(entry, dict):
+            continue
+        for key in ("input", "output"):
+            value = entry.get(key)
+            if isinstance(value, (int, float)):
+                seen_cost = True
+                if value > 0:
+                    return False
+        cache = entry.get("cache")
+        if isinstance(cache, dict):
+            for value in cache.values():
+                if isinstance(value, (int, float)):
+                    seen_cost = True
+                    if value > 0:
+                        return False
+    return seen_cost
+
+
 class OpenCodeUnavailable(Exception):
     """The internal OpenCode server cannot be reached or is not configured."""
 
@@ -99,12 +123,30 @@ class OpenCodeClient:
                 continue
             if item.get("type") not in (None, "chat"):
                 continue
+            variants: list[str] = []
+            raw_variants = item.get("variants")
+            if isinstance(raw_variants, list):
+                for raw_variant in raw_variants:
+                    if not isinstance(raw_variant, dict):
+                        continue
+                    variant_id = str(raw_variant.get("id") or "").strip()
+                    if variant_id and variant_id not in variants:
+                        variants.append(variant_id)
+            experimental = item.get("experimental")
+            default_variant = (
+                str(experimental.get("defaultVariant") or "").strip()
+                if isinstance(experimental, dict)
+                else ""
+            )
             result.append(
                 {
                     "provider_id": provider_id,
                     "id": model_id,
                     "name": str(item.get("name") or model_id),
                     "enabled": item.get("enabled") is not False,
+                    "free": _is_free_model(item),
+                    "variants": variants,
+                    "default_variant": default_variant or None,
                 }
             )
         result.sort(key=lambda item: (item["provider_id"], item["id"]))
@@ -125,6 +167,21 @@ class OpenCodeClient:
         if not provider_id or not model_id:
             return None
         return {"providerID": provider_id, "id": model_id}
+
+    def list_providers(self) -> list[dict[str, Any]]:
+        payload = self._json("GET", "/api/provider", timeout=10)
+        data = payload.get("data")
+        return [item for item in data if isinstance(item, dict)] if isinstance(data, list) else []
+
+    def list_agents(self) -> list[dict[str, Any]]:
+        payload = self._json("GET", "/api/agent", timeout=10)
+        data = payload.get("data")
+        return [item for item in data if isinstance(item, dict)] if isinstance(data, list) else []
+
+    def list_skills(self) -> list[dict[str, Any]]:
+        payload = self._json("GET", "/api/skill", timeout=10)
+        data = payload.get("data")
+        return [item for item in data if isinstance(item, dict)] if isinstance(data, list) else []
 
     def list_integrations(self) -> list[dict[str, Any]]:
         payload = self._json("GET", "/api/integration", timeout=20)

@@ -3,14 +3,32 @@ from __future__ import annotations
 import json
 import os
 import pwd
+import uuid
 from pathlib import Path
 from typing import Any, Optional
 
 from src.services.sqlite_store import resolve_data_root
 
 CUSTOM_PROVIDER_ID = "custom"
+CUSTOM_PROVIDER_PREFIX = "custom-"
 DEFAULT_OPENCODE_TEMPLATE = "/websoft9/opencode/opencode.json"
 DEFAULT_MODEL_LIMIT = {"context": 32000, "output": 4096}
+CUSTOM_PROVIDER_PROTOCOLS = {
+    "openai-compatible": "@opencode/ai/providers/openai-compatible",
+    "openai-responses": "@opencode/ai/providers/openai-compatible-responses",
+    "anthropic-compatible": "@opencode/ai/providers/anthropic-compatible",
+}
+CUSTOM_PROVIDER_PACKAGE_TO_PROTOCOL = {
+    package: protocol for protocol, package in CUSTOM_PROVIDER_PROTOCOLS.items()
+}
+
+
+def _positive_int(value: Any, default: int) -> int:
+    try:
+        numeric = int(value)
+    except (TypeError, ValueError):
+        return default
+    return numeric if numeric > 0 else default
 
 
 class OpenCodeConfigError(Exception):
@@ -82,72 +100,204 @@ class OpenCodeConfigManager:
         self._write_config(config)
         return config
 
-    def get_custom_provider(self) -> Optional[dict[str, Any]]:
+    @staticmethod
+    def is_custom_provider_id(provider_id: str) -> bool:
+        return provider_id == CUSTOM_PROVIDER_ID or provider_id.startswith(CUSTOM_PROVIDER_PREFIX)
+
+    def _parse_custom_provider(self, provider_id: str, provider: Any) -> Optional[dict[str, Any]]:
+        if not isinstance(provider, dict):
+            return None
+        package = str(provider.get("package") or "").strip()
+        protocol = CUSTOM_PROVIDER_PACKAGE_TO_PROTOCOL.get(package)
+        if protocol is None:
+            return None
+        settings = provider.get("settings") if isinstance(provider.get("settings"), dict) else {}
+        raw_models = provider.get("models") if isinstance(provider.get("models"), dict) else {}
+        models: list[dict[str, Any]] = []
+        for raw_id, raw_config in raw_models.items():
+            model_id = str(raw_id or "").strip()
+            if not model_id:
+                continue
+            model_config = raw_config if isinstance(raw_config, dict) else {}
+            limit = model_config.get("limit") if isinstance(model_config.get("limit"), dict) else {}
+            models.append({
+                "id": model_id,
+                "name": str(model_config.get("name") or model_id),
+                "context": _positive_int(limit.get("context"), DEFAULT_MODEL_LIMIT["context"]),
+                "output": _positive_int(limit.get("output"), DEFAULT_MODEL_LIMIT["output"]),
+            })
+        return {
+            "id": provider_id,
+            "name": str(provider.get("name") or provider_id),
+            "protocol": protocol,
+            "base_url": str(settings.get("baseURL") or ""),
+            "models": models,
+        }
+
+    def list_custom_providers(self) -> list[dict[str, Any]]:
+        config = self.read_config()
+        providers = config.get("providers")
+        if not isinstance(providers, dict):
+            return []
+        result: list[dict[str, Any]] = []
+        for provider_id, provider in providers.items():
+            if not isinstance(provider_id, str) or not self.is_custom_provider_id(provider_id):
+                continue
+            parsed = self._parse_custom_provider(provider_id, provider)
+            if parsed is not None:
+                result.append(parsed)
+        result.sort(key=lambda item: str(item.get("name") or item.get("id") or "").lower())
+        return result
+
+    def get_custom_provider(self, provider_id: str = CUSTOM_PROVIDER_ID) -> Optional[dict[str, Any]]:
         config = self.read_config()
         providers = config.get("providers")
         if not isinstance(providers, dict):
             return None
-        provider = providers.get(CUSTOM_PROVIDER_ID)
-        if not isinstance(provider, dict):
-            return None
-        settings = provider.get("settings") if isinstance(provider.get("settings"), dict) else {}
-        models = provider.get("models") if isinstance(provider.get("models"), dict) else {}
-        model_id = next(iter(models.keys()), None)
-        model_config = models.get(model_id) if isinstance(model_id, str) else {}
-        model_name = model_config.get("name") if isinstance(model_config, dict) else None
-        return {
-            "provider_id": CUSTOM_PROVIDER_ID,
-            "name": str(provider.get("name") or "Custom OpenAI Compatible"),
-            "base_url": str(settings.get("baseURL") or ""),
-            "model_id": model_id,
-            "model_name": str(model_name or model_id or ""),
-        }
+        return self._parse_custom_provider(provider_id, providers.get(provider_id))
 
-    def set_custom_provider(
+    def ensure_agent_from_template(self, agent_id: str) -> bool:
+        """Ensure a built-in agent exists in the runtime OpenCode config."""
+        config = self.read_config()
+        agents = config.get("agents")
+        if isinstance(agents, dict) and isinstance(agents.get(agent_id), dict):
+            return False
+        if not self.template_path.is_file():
+            return False
+        try:
+            template = self._read_json(self.template_path)
+        except OpenCodeConfigError:
+            return False
+        template_agents = template.get("agents")
+        if not isinstance(template_agents, dict) or not isinstance(template_agents.get(agent_id), dict):
+            return False
+        if not isinstance(agents, dict):
+            agents = {}
+            config["agents"] = agents
+        agents[agent_id] = template_agents[agent_id]
+        self._write_config(config)
+        return True
+
+    def set_agent_skill_enabled(self, agent_id: str, skill_id: str, enabled: bool) -> None:
+        """Allow or deny one skill for an agent in the runtime OpenCode config."""
+        normalized_agent = str(agent_id or "").strip()
+        normalized_skill = str(skill_id or "").strip()
+        if not normalized_agent or not normalized_skill:
+            raise OpenCodeConfigError("Invalid agent or skill")
+        config = self.read_config()
+        agents = config.get("agents")
+        if not isinstance(agents, dict) or not isinstance(agents.get(normalized_agent), dict):
+            if not self.ensure_agent_from_template(normalized_agent):
+                raise OpenCodeConfigError("Agent is not configured")
+            config = self.read_config()
+            agents = config.get("agents")
+        agent = agents.get(normalized_agent) if isinstance(agents, dict) else None
+        if not isinstance(agent, dict):
+            raise OpenCodeConfigError("Agent is not configured")
+        raw_permissions = agent.get("permissions")
+        permissions = [
+            dict(item)
+            for item in raw_permissions
+            if isinstance(item, dict)
+        ] if isinstance(raw_permissions, list) else []
+        permissions = [
+            item
+            for item in permissions
+            if not (item.get("action") == "skill" and item.get("resource") == normalized_skill)
+        ]
+        permissions.append(
+            {
+                "action": "skill",
+                "resource": normalized_skill,
+                "effect": "allow" if enabled else "deny",
+            }
+        )
+        agent["permissions"] = permissions
+        self._write_config(config)
+
+    def save_custom_provider(
         self,
         *,
+        provider_id: Optional[str] = None,
+        name: str,
+        protocol: str,
         base_url: str,
-        model_id: str,
-        model_name: Optional[str] = None,
+        models: list[dict[str, Any]],
     ) -> dict[str, Any]:
+        package = CUSTOM_PROVIDER_PROTOCOLS.get(protocol)
+        if package is None:
+            raise OpenCodeConfigError("Unsupported custom provider protocol")
+        normalized_name = str(name or "").strip()
+        normalized_url = str(base_url or "").strip().rstrip("/")
+        if not normalized_name or not normalized_url:
+            raise OpenCodeConfigError("Connection name and base URL are required")
+        normalized_models: dict[str, dict[str, Any]] = {}
+        for raw_model in models or []:
+            if not isinstance(raw_model, dict):
+                continue
+            model_id = str(raw_model.get("id") or "").strip()
+            if not model_id:
+                raise OpenCodeConfigError("Model ID is required")
+            if model_id in normalized_models:
+                raise OpenCodeConfigError("Duplicate model ID")
+            normalized_models[model_id] = {
+                "name": str(raw_model.get("name") or "").strip() or model_id,
+                "modelID": model_id,
+                "capabilities": {"tools": True},
+                "limit": {
+                    "context": _positive_int(raw_model.get("context"), DEFAULT_MODEL_LIMIT["context"]),
+                    "output": _positive_int(raw_model.get("output"), DEFAULT_MODEL_LIMIT["output"]),
+                },
+            }
+        if not normalized_models:
+            raise OpenCodeConfigError("At least one model is required")
+
         config = self.read_config()
         providers = config.get("providers")
         if not isinstance(providers, dict):
             providers = {}
             config["providers"] = providers
-        model_display_name = (model_name or model_id).strip()
-        providers[CUSTOM_PROVIDER_ID] = {
-            "name": "Custom OpenAI Compatible",
-            "package": "@opencode/ai/providers/openai-compatible",
-            "settings": {"baseURL": base_url},
-            "models": {
-                model_id: {
-                    "name": model_display_name,
-                    "modelID": model_id,
-                    "capabilities": {"tools": True},
-                    "limit": DEFAULT_MODEL_LIMIT,
-                }
-            },
+        if provider_id is None:
+            for _ in range(10):
+                candidate = f"{CUSTOM_PROVIDER_PREFIX}{uuid.uuid4().hex[:12]}"
+                if candidate not in providers:
+                    provider_id = candidate
+                    break
+            if provider_id is None:
+                raise OpenCodeConfigError("Unable to allocate custom provider ID")
+        else:
+            provider_id = str(provider_id).strip()
+            if not self.is_custom_provider_id(provider_id):
+                raise OpenCodeConfigError("Invalid custom provider ID")
+        providers[provider_id] = {
+            "name": normalized_name,
+            "package": package,
+            "settings": {"baseURL": normalized_url},
+            "models": normalized_models,
         }
         self._write_config(config)
-        provider = self.get_custom_provider()
+        provider = self._parse_custom_provider(provider_id, providers[provider_id])
         if provider is None:
             raise OpenCodeConfigError("Custom provider was not saved")
         return provider
 
-    def remove_custom_provider(self) -> None:
+    def remove_custom_provider(self, provider_id: str = CUSTOM_PROVIDER_ID) -> bool:
         config = self.read_config()
         providers = config.get("providers")
-        if not isinstance(providers, dict) or CUSTOM_PROVIDER_ID not in providers:
-            return
-        providers.pop(CUSTOM_PROVIDER_ID, None)
+        if not isinstance(providers, dict) or provider_id not in providers:
+            return False
+        providers.pop(provider_id, None)
         if not providers:
             config.pop("providers", None)
         self._write_config(config)
+        return True
 
 
 __all__ = [
     "CUSTOM_PROVIDER_ID",
+    "CUSTOM_PROVIDER_PREFIX",
+    "CUSTOM_PROVIDER_PROTOCOLS",
+    "DEFAULT_MODEL_LIMIT",
     "OpenCodeConfigManager",
     "OpenCodeConfigError",
 ]

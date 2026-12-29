@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS ai_sessions (
     id TEXT PRIMARY KEY,
     opencode_session_id TEXT NOT NULL UNIQUE,
     owner_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL DEFAULT 'websoft9',
     scope TEXT NOT NULL,
     endpoint_id INTEGER,
     app_id TEXT,
@@ -36,6 +37,13 @@ CREATE TABLE IF NOT EXISTS ai_model_preferences (
     model_key TEXT PRIMARY KEY,
     enabled INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS ai_model_agent_preferences (
+    agent_id TEXT NOT NULL,
+    model_key TEXT NOT NULL,
+    enabled INTEGER NOT NULL,
+    PRIMARY KEY (agent_id, model_key)
+);
 """
 
 
@@ -47,6 +55,7 @@ def _public_session(row: dict[str, Any] | Any) -> dict[str, Any]:
     data = dict(row)
     return {
         "id": data.get("id"),
+        "agent_id": data.get("agent_id") or "websoft9",
         "scope": data.get("scope"),
         "endpoint_id": data.get("endpoint_id"),
         "app_id": data.get("app_id"),
@@ -67,7 +76,7 @@ class AiStore(SqliteStore):
         path = Path(database_file) if database_file else resolve_data_root() / "config" / "apphub" / "ai-assistant.sqlite"
         super().__init__(
             path,
-            schema_version=4,
+            schema_version=5,
             schema=_AI_SCHEMA,
             migrations={
                 2: "ALTER TABLE ai_sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;",
@@ -76,50 +85,70 @@ class AiStore(SqliteStore):
                     "CREATE TABLE IF NOT EXISTS ai_model_preferences ("
                     "model_key TEXT PRIMARY KEY, enabled INTEGER NOT NULL);"
                 ),
+                5: (
+                    "ALTER TABLE ai_sessions ADD COLUMN agent_id TEXT NOT NULL DEFAULT 'websoft9';"
+                    "CREATE INDEX IF NOT EXISTS idx_ai_sessions_owner_agent_updated "
+                    "ON ai_sessions(owner_id, agent_id, updated_at DESC);"
+                    "CREATE TABLE IF NOT EXISTS ai_model_agent_preferences ("
+                    "agent_id TEXT NOT NULL, model_key TEXT NOT NULL, enabled INTEGER NOT NULL, "
+                    "PRIMARY KEY (agent_id, model_key));"
+                    "INSERT OR IGNORE INTO ai_model_agent_preferences (agent_id, model_key, enabled) "
+                    "SELECT 'websoft9', model_key, enabled FROM ai_model_preferences;"
+                ),
             },
         )
         self.initialize()
+        self.execute(
+            "CREATE INDEX IF NOT EXISTS idx_ai_sessions_owner_agent_updated "
+            "ON ai_sessions(owner_id, agent_id, updated_at DESC)"
+        )
 
     @staticmethod
     def model_key(provider_id: str, model_id: str) -> str:
         return f"{provider_id}/{model_id}"
 
-    def get_model_visibility(self) -> dict[str, bool]:
-        rows = self.query_all("SELECT model_key, enabled FROM ai_model_preferences")
+    def get_model_visibility(self, agent_id: str = "websoft9") -> dict[str, bool]:
+        rows = self.query_all(
+            "SELECT model_key, enabled FROM ai_model_agent_preferences WHERE agent_id = ?",
+            (agent_id,),
+        )
         return {str(row["model_key"]): bool(row["enabled"]) for row in rows}
 
-    def set_model_enabled(self, provider_id: str, model_id: str, enabled: bool) -> None:
+    def set_model_enabled(self, agent_id: str, provider_id: str, model_id: str, enabled: bool) -> None:
         self.execute(
             """
-            INSERT INTO ai_model_preferences (model_key, enabled) VALUES (?, ?)
-            ON CONFLICT(model_key) DO UPDATE SET enabled = excluded.enabled
+            INSERT INTO ai_model_agent_preferences (agent_id, model_key, enabled) VALUES (?, ?, ?)
+            ON CONFLICT(agent_id, model_key) DO UPDATE SET enabled = excluded.enabled
             """,
-            (self.model_key(provider_id, model_id), 1 if enabled else 0),
+            (agent_id, self.model_key(provider_id, model_id), 1 if enabled else 0),
         )
 
-    def set_models_enabled(self, provider_id: str, model_ids: list[str], enabled: bool) -> None:
+    def set_models_enabled(self, agent_id: str, provider_id: str, model_ids: list[str], enabled: bool) -> None:
         if not model_ids:
             return
         with self.transaction() as connection:
             for model_id in model_ids:
                 connection.execute(
                     """
-                    INSERT INTO ai_model_preferences (model_key, enabled) VALUES (?, ?)
-                    ON CONFLICT(model_key) DO UPDATE SET enabled = excluded.enabled
+                    INSERT INTO ai_model_agent_preferences (agent_id, model_key, enabled) VALUES (?, ?, ?)
+                    ON CONFLICT(agent_id, model_key) DO UPDATE SET enabled = excluded.enabled
                     """,
-                    (self.model_key(provider_id, model_id), 1 if enabled else 0),
+                    (agent_id, self.model_key(provider_id, model_id), 1 if enabled else 0),
                 )
 
     def clear_model_visibility(self, provider_id: str, model_ids: Optional[list[str]] = None) -> None:
         if model_ids is None:
-            self.execute("DELETE FROM ai_model_preferences WHERE model_key LIKE ?", (f"{provider_id}/%",))
+            self.execute(
+                "DELETE FROM ai_model_agent_preferences WHERE model_key LIKE ?",
+                (f"{provider_id}/%",),
+            )
             return
         if not model_ids:
             return
         with self.transaction() as connection:
             for model_id in model_ids:
                 connection.execute(
-                    "DELETE FROM ai_model_preferences WHERE model_key = ?",
+                    "DELETE FROM ai_model_agent_preferences WHERE model_key = ?",
                     (self.model_key(provider_id, model_id),),
                 )
 
@@ -128,6 +157,7 @@ class AiStore(SqliteStore):
         *,
         opencode_session_id: str,
         owner_id: str,
+        agent_id: str = "websoft9",
         scope: str,
         endpoint_id: Optional[int],
         app_id: Optional[str],
@@ -138,13 +168,14 @@ class AiStore(SqliteStore):
         self.execute(
             """
             INSERT INTO ai_sessions
-                (id, opencode_session_id, owner_id, scope, endpoint_id, app_id, title, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (id, opencode_session_id, owner_id, agent_id, scope, endpoint_id, app_id, title, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 session_id,
                 opencode_session_id,
                 owner_id,
+                agent_id or "websoft9",
                 scope,
                 endpoint_id,
                 app_id,
@@ -171,6 +202,7 @@ class AiStore(SqliteStore):
         self,
         owner_id: str,
         *,
+        agent_id: Optional[str] = None,
         scope: Optional[str] = None,
         app_id: Optional[str] = None,
         endpoint_id: Optional[int] = None,
@@ -178,6 +210,9 @@ class AiStore(SqliteStore):
     ) -> list[dict[str, Any]]:
         clauses = ["owner_id = ?"]
         params: list[Any] = [owner_id]
+        if agent_id:
+            clauses.append("agent_id = ?")
+            params.append(agent_id)
         if scope:
             clauses.append("scope = ?")
             params.append(scope)

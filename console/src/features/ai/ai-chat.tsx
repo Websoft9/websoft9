@@ -5,6 +5,7 @@ import {
     CircularProgress,
     Divider,
     IconButton,
+    ListSubheader,
     Menu,
     MenuItem,
     Stack,
@@ -14,6 +15,7 @@ import {
 } from '@mui/material'
 import { Check, ChevronDown, CircleAlert, Copy, EllipsisVertical, FileText, History, ListChecks, PanelLeftClose, PanelLeftOpen, Pencil, Pin, PinOff, Plus, RotateCcw, Send, Settings, Sparkles, Square, Trash2, X } from 'lucide-react'
 import {
+    Fragment,
     useCallback,
     useEffect,
     useMemo,
@@ -35,13 +37,15 @@ import { getSurfacePalette } from '../../shared/design-system/surface-theme'
 import { getContentScopeContainer, useContentScopeRect } from '../../shared/hooks/useContentScopeRect'
 import {
     AiApiError,
+    ASK_AI_AGENT_ID,
     aiErrorMessageKey,
     fetchAiModels,
+    type AiModel,
     type AiModelRef,
-    type AiScope,
     type AiSession,
     type AiUploadAttachment,
 } from './ai-api'
+import type { AiPageContext } from './ai-page-context'
 import {
     ATTACHMENT_ACCEPT,
     isSupportedAttachment,
@@ -54,52 +58,122 @@ import { useAiChat } from './use-ai-chat'
 import { useAiStatus } from './use-ai-status'
 
 type AiChatProps = {
-    scope: AiScope
-    appId?: string
-    endpointId?: number
-    query?: string
+    agentId?: string
+    pageContext?: AiPageContext | null
+    initialSessionId?: string
+    initialInput?: string | null
+    onInitialInputApplied?: () => void
     compact?: boolean
+    onActiveSessionChange?: (sessionId: string | null) => void
 }
 
-const SCOPE_SUGGESTIONS: Record<AiScope, readonly string[]> = {
-    global: [
-        'aiAssistant.suggestions.globalStatus',
-        'aiAssistant.suggestions.globalAttention',
-        'aiAssistant.suggestions.globalResources',
-        'aiAssistant.suggestions.globalServices',
-    ],
-    appstore: [
-        'aiAssistant.suggestions.appstoreBlog',
-        'aiAssistant.suggestions.appstoreCompare',
-        'aiAssistant.suggestions.appstoreEcommerce',
-        'aiAssistant.suggestions.appstoreAnalytics',
-    ],
-    myapps: [
-        'aiAssistant.suggestions.myappsFailure',
-        'aiAssistant.suggestions.myappsContainers',
-        'aiAssistant.suggestions.myappsDetailStatus',
-        'aiAssistant.suggestions.myappsDetailFindings',
-    ],
+function selectedModelStorageKey(agentId: string) {
+    return agentId === ASK_AI_AGENT_ID ? 'websoft9:ai-model' : `websoft9:ai-model:${agentId}`
 }
 
-const MYAPPS_LIST_SUGGESTIONS: readonly string[] = [
+const GLOBAL_SUGGESTIONS: readonly string[] = [
+    'aiAssistant.suggestions.globalStatus',
+    'aiAssistant.suggestions.globalAttention',
+    'aiAssistant.suggestions.globalResources',
+    'aiAssistant.suggestions.globalServices',
     'aiAssistant.suggestions.myappsListStatus',
-    'aiAssistant.suggestions.myappsListAttention',
-    'aiAssistant.suggestions.myappsListErrors',
-    'aiAssistant.suggestions.myappsListVersions',
+    'aiAssistant.suggestions.appstoreEcommerce',
 ]
 
-export function AiChat({ scope, appId, endpointId, query, compact = false }: AiChatProps) {
+function formatModelName(model: AiModel) {
+    const name = model.name.trim()
+    if (!model.free) {
+        return name
+    }
+    return name.replace(/\s+free$/i, '').trim() || name
+}
+
+const VARIANT_LABEL_KEYS: Record<string, string> = {
+    none: 'aiAssistant.variantNone',
+    minimal: 'aiAssistant.variantMinimal',
+    low: 'aiAssistant.variantLow',
+    medium: 'aiAssistant.variantMedium',
+    high: 'aiAssistant.variantHigh',
+    xhigh: 'aiAssistant.variantXHigh',
+    max: 'aiAssistant.variantMax',
+}
+
+function formatVariantLabel(variant: string, t: (key: string) => string) {
+    const key = VARIANT_LABEL_KEYS[variant]
+    if (key) {
+        return t(key)
+    }
+    return variant ? formatFallbackVariant(variant) : ''
+}
+
+function formatFallbackVariant(variant: string) {
+    return variant.charAt(0).toUpperCase() + variant.slice(1)
+}
+
+const MODEL_VARIANTS_STORAGE_KEY = 'websoft9:ai-model-variants'
+
+function readModelVariants(): Record<string, string> {
+    try {
+        const raw = window.localStorage.getItem(MODEL_VARIANTS_STORAGE_KEY)
+        if (!raw) {
+            return {}
+        }
+        const parsed = JSON.parse(raw) as unknown
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            return {}
+        }
+        const result: Record<string, string> = {}
+        for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+            if (typeof value === 'string' && value.trim()) {
+                result[key] = value.trim()
+            }
+        }
+        return result
+    } catch {
+        return {}
+    }
+}
+
+function writeModelVariants(variants: Record<string, string>) {
+    try {
+        window.localStorage.setItem(MODEL_VARIANTS_STORAGE_KEY, JSON.stringify(variants))
+    } catch {
+        // Storage may be unavailable in restricted browser contexts.
+    }
+}
+
+export function AiChat({
+    agentId = ASK_AI_AGENT_ID,
+    pageContext = null,
+    initialSessionId,
+    initialInput = null,
+    onInitialInputApplied,
+    compact = false,
+    onActiveSessionChange,
+}: AiChatProps) {
     const { t } = useTranslation('shell')
     const navigate = useNavigate()
     const { colorMode } = useAppColorMode()
     const palette = getSurfacePalette(colorMode === 'dark')
     const statusQuery = useAiStatus()
     const modelsQuery = useQuery({
-        queryKey: ['ai-models'],
-        queryFn: fetchAiModels,
+        queryKey: ['ai-models', agentId],
+        queryFn: () => fetchAiModels(agentId),
         staleTime: 30_000,
-        retry: false,
+        retry: 2,
+        retryDelay: 800,
+        refetchOnWindowFocus: true,
+        refetchInterval: (query) => {
+            const data = query.state.data
+            if (!data) {
+                return false
+            }
+            const updates = query.state.dataUpdateCount
+            if (data.models.length === 0) {
+                return updates < 8 ? 1000 : false
+            }
+            return updates < 4 ? 1000 : false
+        },
     })
     const {
         messages,
@@ -118,15 +192,35 @@ export function AiChat({ scope, appId, endpointId, query, compact = false }: AiC
         deleteSession,
         deleteSessions,
         regenerate,
-    } = useAiChat({ scope, appId, endpointId, query })
+    } = useAiChat({ agentId, pageContext, initialSessionId })
+
+    useEffect(() => {
+        onActiveSessionChange?.(sessionId)
+    }, [onActiveSessionChange, sessionId])
+
     const [input, setInput] = useState('')
+    const appliedInitialInputRef = useRef<string | null>(null)
+    useEffect(() => {
+        if (!initialInput || appliedInitialInputRef.current === initialInput) {
+            return
+        }
+        appliedInitialInputRef.current = initialInput
+        setInput(initialInput)
+        onInitialInputApplied?.()
+    }, [initialInput, onInitialInputApplied])
+    useEffect(() => {
+        if (!initialInput) {
+            appliedInitialInputRef.current = null
+        }
+    }, [initialInput])
     const [selectedModel, setSelectedModel] = useState(() => {
         try {
-            return window.localStorage.getItem('websoft9:ai-model') ?? ''
+            return window.localStorage.getItem(selectedModelStorageKey(agentId)) ?? ''
         } catch {
             return ''
         }
     })
+    const [selectedModelVariants, setSelectedModelVariants] = useState<Record<string, string>>(readModelVariants)
     const [deleteTarget, setDeleteTarget] = useState<AiSession | null>(null)
     const [deletingSession, setDeletingSession] = useState(false)
     const [deleteErrorCode, setDeleteErrorCode] = useState<string | null>(null)
@@ -165,15 +259,56 @@ export function AiChat({ scope, appId, endpointId, query, compact = false }: AiC
     const statusLoading = statusQuery.isLoading
     const available = status?.available ?? false
     const ready = Boolean(status?.available && status.ready)
-    const activeSessionTitle =
-        sessions.find((item) => item.id === sessionId)?.title || t('aiAssistant.newChat')
-    const suggestionKeys = scope === 'myapps' && !appId ? MYAPPS_LIST_SUGGESTIONS : SCOPE_SUGGESTIONS[scope]
+    const activeSessionTitle = sessions.find((item) => item.id === sessionId)?.title || ''
+    const suggestionKeys = GLOBAL_SUGGESTIONS
     const allModels = modelsQuery.data?.models ?? []
-    const models = allModels.filter((model) => model.enabled)
+    const models = useMemo(() => allModels.filter((model) => model.enabled), [allModels])
+    const modelGroups = useMemo(() => {
+        const grouped = new Map<string, { providerId: string; providerName: string; models: AiModel[] }>()
+        for (const model of models) {
+            const providerName =
+                model.provider_id === 'custom'
+                    ? t('aiAssistant.settings.customProvider')
+                    : model.provider_id === 'opencode'
+                        ? 'OpenCode Free'
+                        : model.provider_name || model.provider_id
+            const existing = grouped.get(model.provider_id)
+            if (existing) {
+                existing.models.push(model)
+            } else {
+                grouped.set(model.provider_id, {
+                    providerId: model.provider_id,
+                    providerName,
+                    models: [model],
+                })
+            }
+        }
+        return Array.from(grouped.values())
+    }, [models, t])
     const modelValue = models.some((model) => `${model.provider_id}/${model.id}` === selectedModel)
         ? selectedModel
         : ''
     const selectedModelInfo = models.find((model) => `${model.provider_id}/${model.id}` === modelValue) ?? null
+    const activeVariant = useMemo(() => {
+        if (!selectedModelInfo) {
+            return ''
+        }
+        const variants = selectedModelInfo.variants ?? []
+        if (variants.length === 0) {
+            return ''
+        }
+        const stored = selectedModelVariants[modelValue]
+        if (stored && variants.includes(stored)) {
+            return stored
+        }
+        if (selectedModelInfo.default_variant && variants.includes(selectedModelInfo.default_variant)) {
+            return selectedModelInfo.default_variant
+        }
+        return ''
+    }, [modelValue, selectedModelInfo, selectedModelVariants])
+    const selectedModelLabel = selectedModelInfo
+        ? `${formatModelName(selectedModelInfo)}${activeVariant ? ` ${formatVariantLabel(activeVariant, t)}` : ''}`
+        : t('aiAssistant.settings.selectModel')
     const selectedModelRef = useMemo<AiModelRef | null>(() => {
         if (!modelValue) {
             return null
@@ -183,8 +318,12 @@ export function AiChat({ scope, appId, endpointId, query, compact = false }: AiC
         if (!providerId || !modelId) {
             return null
         }
-        return { provider_id: providerId, id: modelId }
-    }, [modelValue])
+        return {
+            provider_id: providerId,
+            id: modelId,
+            ...(activeVariant ? { variant: activeVariant } : {}),
+        }
+    }, [activeVariant, modelValue])
     const canSend = ready && Boolean(selectedModelInfo) && !isStreaming && !loadingSession
     const canSubmit = canSend && (Boolean(input.trim()) || attachments.length > 0)
     const showModelSelector = Boolean(status) && models.length > 0
@@ -295,6 +434,13 @@ export function AiChat({ scope, appId, endpointId, query, compact = false }: AiC
         '&:hover': { backgroundColor: palette.panelHover, color: palette.text },
         '&.Mui-disabled': { color: palette.placeholderText },
     }
+    const thinScrollbarSx = {
+        scrollbarWidth: 'thin' as const,
+        '&::-webkit-scrollbar': { height: 6, width: 6 },
+        '&::-webkit-scrollbar-thumb': { backgroundColor: palette.borderStrong },
+        '&::-webkit-scrollbar-thumb:hover': { backgroundColor: palette.subtleText },
+        '&::-webkit-scrollbar-track': { backgroundColor: 'transparent' },
+    }
     const renameFieldSx = getSurfaceFieldSx(palette, { borderRadius: 0, minHeight: 38 })
     const dialogSx = {
         zIndex: 1800,
@@ -375,11 +521,11 @@ export function AiChat({ scope, appId, endpointId, query, compact = false }: AiC
                 : `${enabledModels[0].provider_id}/${enabledModels[0].id}`
         setSelectedModel(nextValue)
         try {
-            window.localStorage.setItem('websoft9:ai-model', nextValue)
+            window.localStorage.setItem(selectedModelStorageKey(agentId), nextValue)
         } catch {
             // Storage may be unavailable in restricted browser contexts.
         }
-    }, [modelsQuery.data, selectedModel])
+    }, [agentId, modelsQuery.data, selectedModel])
 
     useEffect(() => {
         void loadSessions()
@@ -407,11 +553,25 @@ export function AiChat({ scope, appId, endpointId, query, compact = false }: AiC
         }
         setSelectedModel(value)
         try {
-            window.localStorage.setItem('websoft9:ai-model', value)
+            window.localStorage.setItem(selectedModelStorageKey(agentId), value)
         } catch {
             // Storage may be unavailable in restricted browser contexts.
         }
-    }, [])
+    }, [agentId])
+
+    const handleVariantChange = useCallback(
+        (variant: string) => {
+            if (!modelValue) {
+                return
+            }
+            setSelectedModelVariants((previous) => {
+                const next = { ...previous, [modelValue]: variant }
+                writeModelVariants(next)
+                return next
+            })
+        },
+        [modelValue],
+    )
 
     const handleConfirmDelete = useCallback(async () => {
         if (!deleteTarget) {
@@ -494,7 +654,10 @@ export function AiChat({ scope, appId, endpointId, query, compact = false }: AiC
     )
 
     const closeHistory = useCallback(() => setHistoryAnchor(null), [])
-    const navigateToSettings = useCallback(() => navigate('/settings#ai-assistant'), [navigate])
+    const navigateToSettings = useCallback(
+        () => navigate(`/ai/models?tab=models&agent=${encodeURIComponent(agentId)}`),
+        [agentId, navigate],
+    )
 
     const toggleHistoryCollapsed = useCallback(() => {
         setHistoryCollapsed((previous) => {
@@ -718,10 +881,10 @@ export function AiChat({ scope, appId, endpointId, query, compact = false }: AiC
         if (!ready) {
             return <Alert action={renderSettingsAction()} severity="warning" variant="outlined" sx={noticeSx}>{t('aiAssistant.notReady')}</Alert>
         }
-        if (!modelsQuery.isLoading && !modelsQuery.isError && allModels.length === 0) {
+        if (!modelsQuery.isLoading && !modelsQuery.isFetching && !modelsQuery.isError && allModels.length === 0) {
             return <Alert action={renderSettingsAction()} severity="warning" variant="outlined" sx={noticeSx}>{t('aiAssistant.notReady')}</Alert>
         }
-        if (!modelsQuery.isLoading && !modelsQuery.isError && models.length === 0) {
+        if (!modelsQuery.isLoading && !modelsQuery.isFetching && !modelsQuery.isError && models.length === 0) {
             return <Alert action={renderSettingsAction()} severity="warning" variant="outlined" sx={noticeSx}>{t('aiAssistant.noEnabledModels')}</Alert>
         }
         return null
@@ -766,9 +929,12 @@ export function AiChat({ scope, appId, endpointId, query, compact = false }: AiC
                 backgroundColor: palette.panelBg,
                 color: palette.text,
                 display: 'flex',
+                flex: 1,
                 height: '100%',
                 minHeight: 0,
+                minWidth: 0,
                 overflow: 'hidden',
+                width: '100%',
             }}
         >
             {!compact && !historyCollapsed ? (
@@ -830,26 +996,9 @@ export function AiChat({ scope, appId, endpointId, query, compact = false }: AiC
                         }}
                     >
                         {selectionMode ? (
-                            <>
-                                <Typography sx={{ color: palette.text, fontSize: 12.5, fontWeight: 600, lineHeight: 1.2 }}>
-                                    {t('aiAssistant.selectionTitle')}
-                                </Typography>
-                                <Button
-                                    onClick={exitSelectionMode}
-                                    size="small"
-                                    sx={{
-                                        color: palette.accent,
-                                        fontSize: 12,
-                                        fontWeight: 600,
-                                        minWidth: 0,
-                                        px: 0.5,
-                                        textTransform: 'none',
-                                        '&:hover': { backgroundColor: 'transparent' },
-                                    }}
-                                >
-                                    {t('aiAssistant.exitSelection')}
-                                </Button>
-                            </>
+                            <Typography sx={{ color: palette.text, fontSize: 12.5, fontWeight: 600, lineHeight: 1.2 }}>
+                                {t('aiAssistant.selectionTitle')}
+                            </Typography>
                         ) : (
                             <>
                                 <Typography
@@ -874,7 +1023,7 @@ export function AiChat({ scope, appId, endpointId, query, compact = false }: AiC
                             })}
                         </Typography>
                     ) : null}
-                    <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto', pb: 1.5, px: 1 }}>
+                    <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto', pb: 1.5, px: 1, ...thinScrollbarSx }}>
                         {!sessionsLoading && sessions.length === 0 ? (
                             <Typography sx={{ color: palette.subtleText, fontSize: 12.5, px: 1, py: 1.5 }}>
                                 {t('aiAssistant.noHistory')}
@@ -947,6 +1096,7 @@ export function AiChat({ scope, appId, endpointId, query, compact = false }: AiC
                             }
                             return (
                                 <Box
+                                    className="ai-session-row"
                                     key={item.id}
                                     sx={{
                                         alignItems: 'center',
@@ -955,9 +1105,17 @@ export function AiChat({ scope, appId, endpointId, query, compact = false }: AiC
                                         display: 'flex',
                                         gap: 0.25,
                                         minHeight: 36,
-                                        pr: selected ? 0.25 : 0,
+                                        pr: 0.25,
                                         transition: 'background-color 120ms ease',
-                                        '&:hover': { backgroundColor: selected ? palette.accentSoft : palette.panelHover },
+                                        '&:hover': {
+                                            backgroundColor: selected ? palette.accentSoft : palette.panelHover,
+                                            '& .ai-session-pin': { opacity: 0 },
+                                            '& .ai-session-more': { opacity: 1 },
+                                        },
+                                        '&:focus-within': {
+                                            '& .ai-session-pin': { opacity: 0 },
+                                            '& .ai-session-more': { opacity: 1 },
+                                        },
                                     }}
                                 >
                                     <Button
@@ -980,13 +1138,40 @@ export function AiChat({ scope, appId, endpointId, query, compact = false }: AiC
                                         }}
                                         title={item.title || t('aiAssistant.newChat')}
                                     >
-                                        <Typography noWrap sx={{ color: 'inherit', fontSize: 13, fontWeight: 'inherit' }}>
+                                        <Typography noWrap sx={{ color: 'inherit', fontSize: 13, fontWeight: 'inherit', minWidth: 0 }}>
                                             {item.title || t('aiAssistant.newChat')}
                                         </Typography>
                                     </Button>
-                                    {selected ? (
+                                    <Box
+                                        sx={{
+                                            alignItems: 'center',
+                                            display: 'flex',
+                                            flexShrink: 0,
+                                            height: 24,
+                                            justifyContent: 'center',
+                                            position: 'relative',
+                                            width: 24,
+                                        }}
+                                    >
+                                        {item.pinned ? (
+                                            <Box
+                                                className="ai-session-pin"
+                                                component="span"
+                                                title={t('aiAssistant.pinnedLabel')}
+                                                sx={{
+                                                    alignItems: 'center',
+                                                    color: selected ? palette.accent : palette.subtleText,
+                                                    display: 'inline-flex',
+                                                    opacity: 1,
+                                                    transition: 'opacity 120ms ease',
+                                                }}
+                                            >
+                                                <Pin fill="currentColor" size={11} />
+                                            </Box>
+                                        ) : null}
                                         <IconButton
                                             aria-label={t('aiAssistant.moreActions')}
+                                            className="ai-session-more"
                                             onClick={(event) => {
                                                 event.stopPropagation()
                                                 setSessionActionErrorCode(null)
@@ -998,14 +1183,17 @@ export function AiChat({ scope, appId, endpointId, query, compact = false }: AiC
                                                 color: palette.subtleText,
                                                 flexShrink: 0,
                                                 height: 24,
+                                                opacity: item.pinned ? 0 : selected ? 1 : 0,
                                                 p: 0.25,
+                                                transition: 'opacity 120ms ease',
                                                 width: 24,
+                                                ...(item.pinned ? { inset: 0, position: 'absolute' } : {}),
                                                 '&:hover': { backgroundColor: palette.panelBg, color: palette.text },
                                             }}
                                         >
                                             <EllipsisVertical size={15} />
                                         </IconButton>
-                                    ) : null}
+                                    </Box>
                                 </Box>
                             )
                         })}
@@ -1023,18 +1211,6 @@ export function AiChat({ scope, appId, endpointId, query, compact = false }: AiC
                                 py: 0.75,
                             }}
                         >
-                            <Tooltip title={t('aiAssistant.collapseHistory')}>
-                                <span>
-                                    <IconButton
-                                        aria-label={t('aiAssistant.collapseHistory')}
-                                        onClick={toggleHistoryCollapsed}
-                                        size="small"
-                                        sx={sidebarIconSx}
-                                    >
-                                        <PanelLeftClose size={15} />
-                                    </IconButton>
-                                </span>
-                            </Tooltip>
                             <Tooltip title={t('aiAssistant.selectConversations')}>
                                 <span>
                                     <IconButton
@@ -1045,6 +1221,18 @@ export function AiChat({ scope, appId, endpointId, query, compact = false }: AiC
                                         sx={sidebarIconSx}
                                     >
                                         <ListChecks size={15} />
+                                    </IconButton>
+                                </span>
+                            </Tooltip>
+                            <Tooltip title={t('aiAssistant.collapseHistory')}>
+                                <span>
+                                    <IconButton
+                                        aria-label={t('aiAssistant.collapseHistory')}
+                                        onClick={toggleHistoryCollapsed}
+                                        size="small"
+                                        sx={sidebarIconSx}
+                                    >
+                                        <PanelLeftClose size={15} />
                                     </IconButton>
                                 </span>
                             </Tooltip>
@@ -1081,9 +1269,22 @@ export function AiChat({ scope, appId, endpointId, query, compact = false }: AiC
                                 {allSessionsSelected ? t('aiAssistant.deselectAll') : t('aiAssistant.selectAll')}
                             </Button>
                             <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
-                                <Typography sx={{ color: palette.subtleText, fontSize: 12, whiteSpace: 'nowrap' }}>
-                                    {t('aiAssistant.selectedCount', { count: selectedSessionIds.length })}
-                                </Typography>
+                                <Button
+                                    onClick={exitSelectionMode}
+                                    size="small"
+                                    sx={{
+                                        borderRadius: 0,
+                                        color: palette.subtleText,
+                                        fontSize: 12.5,
+                                        fontWeight: 500,
+                                        minWidth: 0,
+                                        px: 0.75,
+                                        textTransform: 'none',
+                                        '&:hover': { backgroundColor: 'transparent', color: palette.text },
+                                    }}
+                                >
+                                    {t('aiAssistant.cancel')}
+                                </Button>
                                 <Button
                                     disabled={selectedSessionIds.length === 0}
                                     onClick={openBatchDelete}
@@ -1113,6 +1314,7 @@ export function AiChat({ scope, appId, endpointId, query, compact = false }: AiC
                 anchorEl={sessionMenu?.anchor ?? null}
                 onClose={() => setSessionMenu(null)}
                 open={Boolean(sessionMenu)}
+                sx={{ zIndex: 1800 }}
                 slotProps={{
                     paper: {
                         sx: {
@@ -1201,20 +1403,22 @@ export function AiChat({ scope, appId, endpointId, query, compact = false }: AiC
                                     </span>
                                 </Tooltip>
                             ) : null}
-                            <Typography
-                                noWrap
-                                sx={{
-                                    color: palette.text,
-                                    fontSize: 14,
-                                    fontWeight: 600,
-                                    lineHeight: 1.3,
-                                    minWidth: 0,
-                                    overflow: 'hidden',
-                                    textOverflow: 'ellipsis',
-                                }}
-                            >
-                                {activeSessionTitle}
-                            </Typography>
+                            {activeSessionTitle ? (
+                                <Typography
+                                    noWrap
+                                    sx={{
+                                        color: palette.text,
+                                        fontSize: 14,
+                                        fontWeight: 600,
+                                        lineHeight: 1.3,
+                                        minWidth: 0,
+                                        overflow: 'hidden',
+                                        textOverflow: 'ellipsis',
+                                    }}
+                                >
+                                    {activeSessionTitle}
+                                </Typography>
+                            ) : null}
                         </Stack>
                         <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center' }}>
                             <Stack
@@ -1270,6 +1474,7 @@ export function AiChat({ scope, appId, endpointId, query, compact = false }: AiC
                         anchorEl={historyAnchor}
                         onClose={closeHistory}
                         open={Boolean(historyAnchor)}
+                        sx={{ zIndex: 1800 }}
                         slotProps={{
                             paper: {
                                 sx: {
@@ -1371,7 +1576,7 @@ export function AiChat({ scope, appId, endpointId, query, compact = false }: AiC
                     </Menu>
                 </Box>
 
-                <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto', px: compact ? 2 : 3, py: compact ? 2 : 3 }}>
+                <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto', px: compact ? 2 : 3, py: compact ? 2 : 3, ...thinScrollbarSx }}>
                     <Box
                         sx={{
                             display: 'flex',
@@ -1855,9 +2060,7 @@ export function AiChat({ scope, appId, endpointId, query, compact = false }: AiC
                                                         whiteSpace: 'nowrap',
                                                     }}
                                                 >
-                                                    {selectedModelInfo
-                                                        ? selectedModelInfo.name
-                                                        : t('aiAssistant.settings.selectModel')}
+                                                    {selectedModelLabel}
                                                 </Box>
                                                 <ChevronDown size={14} style={{ flexShrink: 0, marginLeft: 2, opacity: 0.6 }} />
                                             </Button>
@@ -1866,6 +2069,7 @@ export function AiChat({ scope, appId, endpointId, query, compact = false }: AiC
                                                 anchorOrigin={{ horizontal: 'left', vertical: 'top' }}
                                                 onClose={() => setModelMenuAnchor(null)}
                                                 open={Boolean(modelMenuAnchor)}
+                                                sx={{ zIndex: 1800 }}
                                                 slotProps={{
                                                     paper: {
                                                         sx: {
@@ -1877,49 +2081,136 @@ export function AiChat({ scope, appId, endpointId, query, compact = false }: AiC
                                                                     ? '0 16px 36px rgba(2, 6, 23, 0.36)'
                                                                     : '0 12px 28px rgba(15, 23, 42, 0.12)',
                                                             color: palette.text,
-                                                            maxHeight: 320,
+                                                            display: 'flex',
+                                                            flexDirection: 'column',
+                                                            maxHeight: 'min(420px, calc(100vh - 120px))',
                                                             maxWidth: 'calc(100vw - 24px)',
+                                                            overflow: 'hidden',
+                                                            overscrollBehavior: 'contain',
                                                             width: modelMenuWidth,
                                                         },
                                                     },
                                                 }}
                                                 transformOrigin={{ horizontal: 'left', vertical: 'bottom' }}
                                             >
-                                                {models.map((model) => {
-                                                    const value = `${model.provider_id}/${model.id}`
-                                                    const selected = value === modelValue
-                                                    return (
-                                                        <MenuItem
-                                                            key={value}
-                                                            onClick={() => {
-                                                                setModelMenuAnchor(null)
-                                                                if (!selected) {
-                                                                    void handleModelChange(value)
-                                                                }
-                                                            }}
-                                                            selected={selected}
+                                                <Box
+                                                    sx={{
+                                                        maxHeight: 320,
+                                                        overflowY: 'auto',
+                                                        scrollbarWidth: 'none',
+                                                        '&::-webkit-scrollbar': { display: 'none' },
+                                                    }}
+                                                >
+                                                    {modelGroups.map((group) => (
+                                                        <Fragment key={group.providerId}>
+                                                            <ListSubheader
+                                                                disableSticky
+                                                                sx={{
+                                                                    backgroundColor: palette.panelBg,
+                                                                    color: palette.subtleText,
+                                                                    fontSize: 11.5,
+                                                                    fontWeight: 600,
+                                                                    lineHeight: 1.5,
+                                                                    px: 1.5,
+                                                                    py: 0.75,
+                                                                }}
+                                                            >
+                                                                {group.providerName}
+                                                            </ListSubheader>
+                                                            {group.models.map((model) => {
+                                                                const value = `${model.provider_id}/${model.id}`
+                                                                const selected = value === modelValue
+                                                                return (
+                                                                    <MenuItem
+                                                                        key={value}
+                                                                        onClick={() => {
+                                                                            if (!selected) {
+                                                                                void handleModelChange(value)
+                                                                            }
+                                                                        }}
+                                                                        selected={selected}
+                                                                        sx={{
+                                                                            borderRadius: 0,
+                                                                            color: palette.text,
+                                                                            display: 'flex',
+                                                                            fontSize: 13,
+                                                                            gap: 1,
+                                                                            minHeight: 32,
+                                                                            px: 1.25,
+                                                                            '&:hover': { backgroundColor: palette.panelSoft },
+                                                                            '&.Mui-selected': {
+                                                                                backgroundColor: palette.accentSoft,
+                                                                                '&:hover': { backgroundColor: palette.accentSoft },
+                                                                            },
+                                                                        }}
+                                                                    >
+                                                                        <Box sx={{ alignItems: 'center', display: 'flex', flex: 1, gap: 0.75, minWidth: 0 }}>
+                                                                            <Typography sx={{ color: 'inherit', fontSize: 13, lineHeight: 1.4, minWidth: 0, whiteSpace: 'normal', wordBreak: 'break-word' }}>
+                                                                                {selected && activeVariant
+                                                                                    ? `${formatModelName(model)} ${formatVariantLabel(activeVariant, t)}`
+                                                                                    : formatModelName(model)}
+                                                                            </Typography>
+                                                                            {model.free ? (
+                                                                                <Typography component="span" sx={{ color: palette.accent, flexShrink: 0, fontSize: 12 }}>
+                                                                                    {t('aiAssistant.settings.free')}
+                                                                                </Typography>
+                                                                            ) : null}
+                                                                        </Box>
+                                                                        {selected ? <Check size={14} style={{ flexShrink: 0 }} /> : null}
+                                                                    </MenuItem>
+                                                                )
+                                                            })}
+                                                        </Fragment>
+                                                    ))}
+                                                </Box>
+                                                {selectedModelInfo?.variants?.length ? (
+                                                    <>
+                                                        <Divider sx={{ borderColor: palette.border }} />
+                                                        <Box
                                                             sx={{
-                                                                borderRadius: 0,
-                                                                color: palette.text,
+                                                                alignItems: 'center',
                                                                 display: 'flex',
-                                                                fontSize: 13,
-                                                                gap: 1,
-                                                                minHeight: 32,
-                                                                px: 1.25,
-                                                                '&:hover': { backgroundColor: palette.panelSoft },
-                                                                '&.Mui-selected': {
-                                                                    backgroundColor: palette.accentSoft,
-                                                                    '&:hover': { backgroundColor: palette.accentSoft },
-                                                                },
+                                                                flexShrink: 0,
+                                                                gap: 0.5,
+                                                                justifyContent: 'space-around',
+                                                                px: 0.75,
+                                                                py: 0.75,
                                                             }}
                                                         >
-                                                            <Typography sx={{ color: 'inherit', flex: 1, fontSize: 13, lineHeight: 1.4, minWidth: 0, whiteSpace: 'normal', wordBreak: 'break-word' }}>
-                                                                {model.name}
-                                                            </Typography>
-                                                            {selected ? <Check size={14} style={{ flexShrink: 0 }} /> : null}
-                                                        </MenuItem>
-                                                    )
-                                                })}
+                                                            {selectedModelInfo.variants.map((variantId) => {
+                                                                const active = variantId === activeVariant
+                                                                return (
+                                                                    <Button
+                                                                        aria-pressed={active}
+                                                                        disabled={isStreaming}
+                                                                        key={variantId}
+                                                                        onClick={() => handleVariantChange(variantId)}
+                                                                        size="small"
+                                                                        sx={{
+                                                                            backgroundColor: active ? palette.accentSoft : 'transparent',
+                                                                            borderRadius: 0,
+                                                                            color: active ? palette.accent : palette.subtleText,
+                                                                            flex: '1 1 0',
+                                                                            fontSize: 12,
+                                                                            fontWeight: active ? 600 : 500,
+                                                                            minHeight: 26,
+                                                                            minWidth: 0,
+                                                                            px: 0.75,
+                                                                            textTransform: 'none',
+                                                                            '&:hover': {
+                                                                                backgroundColor: active ? palette.accentSoft : palette.panelSoft,
+                                                                                color: active ? palette.accent : palette.text,
+                                                                            },
+                                                                            '&.Mui-disabled': { color: palette.placeholderText },
+                                                                        }}
+                                                                    >
+                                                                        {formatVariantLabel(variantId, t)}
+                                                                    </Button>
+                                                                )
+                                                            })}
+                                                        </Box>
+                                                    </>
+                                                ) : null}
                                                 <Divider sx={{ borderColor: palette.border }} />
                                                 <MenuItem
                                                     onClick={() => {
@@ -1929,6 +2220,7 @@ export function AiChat({ scope, appId, endpointId, query, compact = false }: AiC
                                                     sx={{
                                                         borderRadius: 0,
                                                         color: palette.text,
+                                                        flexShrink: 0,
                                                         fontSize: 13,
                                                         minHeight: 34,
                                                         px: 1.25,

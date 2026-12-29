@@ -17,7 +17,7 @@ import {
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ArrowLeft, ChevronDown, ChevronRight, EllipsisVertical, Plus, RefreshCw, Search, X } from 'lucide-react'
+import { ChevronDown, ChevronRight, EllipsisVertical, Plus, RefreshCw, Search, Settings, X } from 'lucide-react'
 
 import { useAppColorMode } from '../../app/providers/color-mode'
 import { getSurfaceFieldSx } from '../../shared/design-system/form-field-sx'
@@ -26,6 +26,7 @@ import { getSurfacePalette } from '../../shared/design-system/surface-theme'
 import { getContentScopeContainer, useContentScopeRect } from '../../shared/hooks/useContentScopeRect'
 import {
     AiApiError,
+    ASK_AI_AGENT_ID,
     aiErrorMessageKey,
     cancelAiIntegrationCommand,
     cancelAiIntegrationOAuth,
@@ -34,8 +35,9 @@ import {
     connectAiIntegrationExternal,
     connectAiIntegrationKey,
     connectAiIntegrationOAuth,
+    createAiCustomProvider,
     deleteAiIntegration,
-    fetchAiCustomProvider,
+    fetchAiCustomProviders,
     fetchAiIntegrationCommandAttempt,
     fetchAiIntegrationOAuthAttempt,
     fetchAiIntegrations,
@@ -43,6 +45,9 @@ import {
     updateAiCustomProvider,
     updateAiModelVisibility,
     type AiAttemptStatus,
+    type AiCustomProvider,
+    type AiCustomProviderPayload,
+    type AiCustomProviderProtocol,
     type AiFormField,
     type AiIntegration,
     type AiModel,
@@ -53,6 +58,48 @@ import {
 
 type FormValue = string | number | boolean | string[]
 type FormValues = Record<string, FormValue>
+
+type CustomModelDraft = {
+    key: string
+    id: string
+    name: string
+    context: string
+    output: string
+}
+
+let customModelDraftSeq = 0
+
+function makeCustomModelDraft(model?: {
+    id?: string
+    name?: string
+    context?: number
+    output?: number
+}): CustomModelDraft {
+    customModelDraftSeq += 1
+    return {
+        key: `custom-model-${customModelDraftSeq}`,
+        id: model?.id ?? '',
+        name: model?.name ?? '',
+        context: model?.context ? String(model.context) : '32000',
+        output: model?.output ? String(model.output) : '4096',
+    }
+}
+
+const CUSTOM_PROTOCOL_OPTIONS: AiCustomProviderProtocol[] = [
+    'openai-compatible',
+    'openai-responses',
+    'anthropic-compatible',
+]
+
+function customProtocolLabel(protocol: AiCustomProviderProtocol, t: (key: string) => string) {
+    if (protocol === 'openai-responses') {
+        return t('aiAssistant.settings.protocolOpenAIResponses')
+    }
+    if (protocol === 'anthropic-compatible') {
+        return t('aiAssistant.settings.protocolAnthropicCompatible')
+    }
+    return t('aiAssistant.settings.protocolOpenAICompatible')
+}
 
 function whenMatches(field: AiFormField, values: FormValues) {
     if (!field.when || field.when.length === 0) {
@@ -159,7 +206,25 @@ function methodLabel(method: AiIntegrationMethod, t: (key: string) => string) {
     return methodFallbackLabel(method.type, t)
 }
 
-export function AiSettingsSection() {
+type AiSettingsSectionProps = {
+    hideHeading?: boolean
+    mode?: 'all' | 'providers' | 'models'
+    agentId?: string
+    providerFilter?: string | null
+    onManageProviders?: () => void
+    onViewModels?: (providerId: string) => void
+    onClearProviderFilter?: () => void
+}
+
+export function AiSettingsSection({
+    hideHeading = false,
+    mode = 'all',
+    agentId = ASK_AI_AGENT_ID,
+    providerFilter = null,
+    onManageProviders,
+    onViewModels,
+    onClearProviderFilter,
+}: AiSettingsSectionProps = {}) {
     const { t } = useTranslation('shell')
     const { colorMode } = useAppColorMode()
     const palette = getSurfacePalette(colorMode === 'dark')
@@ -218,23 +283,49 @@ export function AiSettingsSection() {
     const integrationsQuery = useQuery({
         queryKey: ['ai-integrations'],
         queryFn: fetchAiIntegrations,
-        retry: false,
+        retry: 2,
+        retryDelay: 800,
         staleTime: 0,
-        refetchOnWindowFocus: false,
+        refetchOnWindowFocus: true,
+        refetchInterval: (query) => {
+            const data = query.state.data
+            if (!data) {
+                return false
+            }
+            const updates = query.state.dataUpdateCount
+            if (data.length === 0) {
+                return updates < 8 ? 1000 : false
+            }
+            return updates < 4 ? 1000 : false
+        },
     })
-    const customProviderQuery = useQuery({
-        queryKey: ['ai-custom-provider'],
-        queryFn: fetchAiCustomProvider,
-        retry: false,
+    const customProvidersQuery = useQuery({
+        queryKey: ['ai-custom-providers'],
+        queryFn: fetchAiCustomProviders,
+        retry: 2,
+        retryDelay: 800,
         staleTime: 0,
-        refetchOnWindowFocus: false,
+        refetchOnWindowFocus: true,
     })
+    const modelsQueryKey = useMemo(() => ['ai-models', agentId] as const, [agentId])
     const modelsQuery = useQuery({
-        queryKey: ['ai-models'],
-        queryFn: fetchAiModels,
-        retry: false,
+        queryKey: modelsQueryKey,
+        queryFn: () => fetchAiModels(agentId),
+        retry: 2,
+        retryDelay: 800,
         staleTime: 0,
-        refetchOnWindowFocus: false,
+        refetchOnWindowFocus: true,
+        refetchInterval: (query) => {
+            const data = query.state.data
+            if (!data) {
+                return false
+            }
+            const updates = query.state.dataUpdateCount
+            if (data.models.length === 0) {
+                return updates < 8 ? 1000 : false
+            }
+            return updates < 4 ? 1000 : false
+        },
     })
     const contentScopeContainer = getContentScopeContainer()
     const { rect: contentScopeRect } = useContentScopeRect(contentScopeContainer)
@@ -250,6 +341,7 @@ export function AiSettingsSection() {
             pb: { xs: 1.5, md: 2.5 },
         },
     }
+    const dialogSelectMenuProps = { sx: { zIndex: 1900 } } as const
 
     const [feedback, setFeedback] = useState<{ severity: 'success' | 'error'; message: string } | null>(null)
     const [providerMenu, setProviderMenu] = useState<{ anchor: HTMLElement; providerId: string } | null>(null)
@@ -259,7 +351,6 @@ export function AiSettingsSection() {
     const [methodIndex, setMethodIndex] = useState(0)
     const [methodValues, setMethodValues] = useState<FormValues>({})
     const [apiKey, setApiKey] = useState('')
-    const [connectionLabel, setConnectionLabel] = useState('')
     const [connecting, setConnecting] = useState(false)
     const [connectingMessage, setConnectingMessage] = useState<string | null>(null)
     const [connectError, setConnectError] = useState<string | null>(null)
@@ -276,37 +367,18 @@ export function AiSettingsSection() {
     } | null>(null)
     const [deletingProvider, setDeletingProvider] = useState(false)
     const [deleteProviderError, setDeleteProviderError] = useState<string | null>(null)
+    const [selectedCustomId, setSelectedCustomId] = useState<string | null>(null)
+    const [customName, setCustomName] = useState('')
+    const [customProtocol, setCustomProtocol] = useState<AiCustomProviderProtocol>('openai-compatible')
     const [customBaseUrl, setCustomBaseUrl] = useState('')
-    const [customModelId, setCustomModelId] = useState('')
-    const [customModelName, setCustomModelName] = useState('')
     const [customApiKey, setCustomApiKey] = useState('')
+    const [customModels, setCustomModels] = useState<CustomModelDraft[]>([makeCustomModelDraft()])
 
-    useEffect(() => {
-        const custom = customProviderQuery.data
-        setCustomBaseUrl(custom?.base_url ?? '')
-        setCustomModelId(custom?.model_id ?? '')
-        setCustomModelName(custom?.model_name ?? '')
-        setCustomApiKey('')
-    }, [customProviderQuery.data])
-
-    const integrations = useMemo(() => {
-        const list = (integrationsQuery.data ?? []).map((item) =>
-            item.id === 'custom' ? { ...item, name: t('aiAssistant.settings.customProvider') } : item,
-        )
-        if (list.some((item) => item.id === 'custom')) {
-            return list
-        }
-        const customEntry: AiIntegration = {
-            id: 'custom',
-            name: t('aiAssistant.settings.customProvider'),
-            methods: [],
-            connections: [],
-        }
-        return [customEntry, ...list]
-    }, [integrationsQuery.data, t])
+    const customProviders = useMemo(() => customProvidersQuery.data ?? [], [customProvidersQuery.data])
+    const integrations = useMemo(() => integrationsQuery.data ?? [], [integrationsQuery.data])
 
     const visibleMethods = useCallback((integration: AiIntegration | null): AiIntegrationMethod[] => {
-        if (!integration || integration.id === 'custom') {
+        if (!integration) {
             return []
         }
         return integration.methods.filter((method) => method.type !== 'env')
@@ -315,6 +387,13 @@ export function AiSettingsSection() {
     const selectedIntegration = useMemo(
         () => integrations.find((item) => item.id === selectedIntegrationId) ?? null,
         [integrations, selectedIntegrationId],
+    )
+    const selectedCustomProvider = useMemo(
+        () =>
+            selectedCustomId && selectedCustomId !== '__new__'
+                ? customProviders.find((item) => item.id === selectedCustomId) ?? null
+                : null,
+        [customProviders, selectedCustomId],
     )
     const selectableMethods = useMemo(
         () => visibleMethods(selectedIntegration),
@@ -325,7 +404,10 @@ export function AiSettingsSection() {
     const catalogEntries = useMemo(() => {
         const keyword = search.trim().toLowerCase()
         return integrations.filter((integration) => {
-            if (integration.id !== 'custom' && visibleMethods(integration).length === 0) {
+            if (integration.id === 'custom' || integration.id.startsWith('custom-')) {
+                return false
+            }
+            if (visibleMethods(integration).length === 0) {
                 return false
             }
             if (!keyword) {
@@ -338,9 +420,34 @@ export function AiSettingsSection() {
         })
     }, [integrations, search, visibleMethods])
 
+    const customCatalogEntries = useMemo(() => {
+        const keyword = search.trim().toLowerCase()
+        return customProviders.filter(
+            (provider) =>
+                !keyword ||
+                provider.name.toLowerCase().includes(keyword) ||
+                provider.id.toLowerCase().includes(keyword),
+        )
+    }, [customProviders, search])
+
+    const showCustomAddEntry = useMemo(() => {
+        const keyword = search.trim().toLowerCase()
+        if (!keyword) {
+            return true
+        }
+        const label = t('aiAssistant.settings.customProvider').toLowerCase()
+        return label.includes(keyword) || 'custom'.includes(keyword)
+    }, [search, t])
+
     const providerName = useCallback(
-        (providerId: string) => integrations.find((item) => item.id === providerId)?.name || providerId,
-        [integrations],
+        (providerId: string, fallback?: string) => {
+            const custom = customProviders.find((item) => item.id === providerId)
+            if (custom) {
+                return custom.name
+            }
+            return integrations.find((item) => item.id === providerId)?.name || fallback || providerId
+        },
+        [customProviders, integrations],
     )
 
     const modelGroups = useMemo(() => {
@@ -352,7 +459,7 @@ export function AiSettingsSection() {
             } else {
                 grouped.set(model.provider_id, {
                     providerId: model.provider_id,
-                    name: providerName(model.provider_id),
+                    name: providerName(model.provider_id, model.provider_name),
                     models: [model],
                 })
             }
@@ -371,10 +478,17 @@ export function AiSettingsSection() {
         }
         return Array.from(grouped.values()).sort((left, right) => left.name.localeCompare(right.name))
     }, [integrations, modelsQuery.data, providerName])
+    const visibleModelGroups = useMemo(
+        () =>
+            providerFilter
+                ? modelGroups.filter((group) => group.providerId === providerFilter)
+                : modelGroups,
+        [modelGroups, providerFilter],
+    )
 
     const providerCanDelete = useCallback(
         (providerId: string) => {
-            if (providerId === 'custom') {
+            if (customProviders.some((item) => item.id === providerId)) {
                 return true
             }
             const integration = integrations.find((item) => item.id === providerId)
@@ -384,7 +498,7 @@ export function AiSettingsSection() {
                 ),
             )
         },
-        [integrations],
+        [customProviders, integrations],
     )
     const menuCanDelete = providerMenu ? providerCanDelete(providerMenu.providerId) : false
 
@@ -392,7 +506,7 @@ export function AiSettingsSection() {
         await Promise.all([
             queryClient.invalidateQueries({ queryKey: ['ai-integrations'] }),
             queryClient.invalidateQueries({ queryKey: ['ai-models'] }),
-            queryClient.invalidateQueries({ queryKey: ['ai-custom-provider'] }),
+            queryClient.invalidateQueries({ queryKey: ['ai-custom-providers'] }),
         ])
     }, [queryClient])
 
@@ -400,6 +514,12 @@ export function AiSettingsSection() {
         (message: string) => {
             setDialogOpen(false)
             setSelectedIntegrationId(null)
+            setSelectedCustomId(null)
+            setCustomName('')
+            setCustomProtocol('openai-compatible')
+            setCustomBaseUrl('')
+            setCustomApiKey('')
+            setCustomModels([makeCustomModelDraft()])
             setOauthAttempt(null)
             setOauthStatus(null)
             setCommandAttemptId(null)
@@ -415,11 +535,16 @@ export function AiSettingsSection() {
 
     const resetDialogState = useCallback(() => {
         setSelectedIntegrationId(null)
+        setSelectedCustomId(null)
+        setCustomName('')
+        setCustomProtocol('openai-compatible')
+        setCustomBaseUrl('')
+        setCustomApiKey('')
+        setCustomModels([makeCustomModelDraft()])
         setSearch('')
         setMethodIndex(0)
         setMethodValues({})
         setApiKey('')
-        setConnectionLabel('')
         setConnectError(null)
         setConnecting(false)
         setConnectingMessage(null)
@@ -443,6 +568,7 @@ export function AiSettingsSection() {
 
     const selectIntegration = useCallback(
         (integration: AiIntegration) => {
+            setSelectedCustomId(null)
             setSelectedIntegrationId(integration.id)
             setMethodIndex(0)
             setConnectError(null)
@@ -457,10 +583,34 @@ export function AiSettingsSection() {
             const firstMethod = methods[0] ?? null
             setMethodValues(firstMethod && 'form' in firstMethod ? buildInitialValues(firstMethod.form) : {})
             setApiKey('')
-            setConnectionLabel('')
         },
         [visibleMethods],
     )
+
+    const selectCustomProvider = useCallback((provider: AiCustomProvider | null) => {
+        setSelectedIntegrationId(null)
+        setSelectedCustomId(provider ? provider.id : '__new__')
+        setCustomName(provider?.name ?? '')
+        setCustomProtocol(provider?.protocol ?? 'openai-compatible')
+        setCustomBaseUrl(provider?.base_url ?? '')
+        setCustomApiKey('')
+        setCustomModels(
+            provider && provider.models.length > 0
+                ? provider.models.map((model) => makeCustomModelDraft(model))
+                : [makeCustomModelDraft()],
+        )
+        setMethodIndex(0)
+        setMethodValues({})
+        setApiKey('')
+        setConnectError(null)
+        setOauthAttempt(null)
+        setOauthStatus(null)
+        setCommandAttemptId(null)
+        setCommandStatus(null)
+        setConnecting(false)
+        setConnectingMessage(null)
+        setSearch('')
+    }, [])
 
     const selectMethod = useCallback((index: number) => {
         const method = selectableMethods[index] ?? null
@@ -580,7 +730,6 @@ export function AiSettingsSection() {
                 await connectAiIntegrationKey(selectedIntegration.id, {
                     key: apiKey.trim(),
                     ...(Object.keys(answer).length > 0 ? { answer } : {}),
-                    ...(connectionLabel.trim() ? { label: connectionLabel.trim() } : {}),
                 })
                 finishConnectSuccess(t('aiAssistant.settings.connectedSuccess'))
             } catch (error) {
@@ -605,7 +754,6 @@ export function AiSettingsSection() {
                 const attempt = await connectAiIntegrationOAuth(selectedIntegration.id, {
                     method_id: selectedMethod.id,
                     ...(Object.keys(answer).length > 0 ? { answer } : {}),
-                    ...(connectionLabel.trim() ? { label: connectionLabel.trim() } : {}),
                 })
                 setOauthAttempt(attempt)
                 setOauthStatus({ status: 'pending' })
@@ -631,7 +779,6 @@ export function AiSettingsSection() {
                 await connectAiIntegrationExternal(selectedIntegration.id, {
                     method_id: selectedMethod.id,
                     ...(Object.keys(answer).length > 0 ? { answer } : {}),
-                    ...(connectionLabel.trim() ? { label: connectionLabel.trim() } : {}),
                 })
                 finishConnectSuccess(t('aiAssistant.settings.connectedSuccess'))
             } catch (error) {
@@ -649,7 +796,6 @@ export function AiSettingsSection() {
             try {
                 const attempt = await connectAiIntegrationCommand(selectedIntegration.id, {
                     method_id: selectedMethod.id,
-                    ...(connectionLabel.trim() ? { label: connectionLabel.trim() } : {}),
                 })
                 setCommandAttemptId(attempt.attemptID)
                 setCommandStatus({ status: 'pending' })
@@ -663,7 +809,6 @@ export function AiSettingsSection() {
         }
     }, [
         apiKey,
-        connectionLabel,
         finishConnectSuccess,
         methodValues,
         selectedIntegration,
@@ -727,23 +872,82 @@ export function AiSettingsSection() {
         setConnectError(null)
     }, [commandAttemptId, selectedIntegrationId])
 
+    const updateCustomModelDraft = useCallback((key: string, patch: Partial<CustomModelDraft>) => {
+        setCustomModels((previous) =>
+            previous.map((item) => (item.key === key ? { ...item, ...patch } : item)),
+        )
+    }, [])
+
+    const addCustomModelDraft = useCallback(() => {
+        setCustomModels((previous) => [...previous, makeCustomModelDraft()])
+    }, [])
+
+    const removeCustomModelDraft = useCallback((key: string) => {
+        setCustomModels((previous) => {
+            if (previous.length <= 1) {
+                return previous
+            }
+            return previous.filter((item) => item.key !== key)
+        })
+    }, [])
+
     const handleSaveCustomProvider = useCallback(async () => {
+        const name = customName.trim()
         const baseUrl = customBaseUrl.trim()
-        const modelId = customModelId.trim()
-        if (!baseUrl || !modelId) {
+        if (!name || !baseUrl || customModels.length === 0) {
             setConnectError(t('aiAssistant.settings.providerInvalid'))
             return
+        }
+        const models: AiCustomProviderPayload['models'] = []
+        const seenModelIds = new Set<string>()
+        for (const draft of customModels) {
+            const modelId = draft.id.trim()
+            if (!modelId || seenModelIds.has(modelId)) {
+                setConnectError(t('aiAssistant.settings.customProviderModelInvalid'))
+                return
+            }
+            seenModelIds.add(modelId)
+            let context: number | undefined
+            let output: number | undefined
+            if (draft.context.trim()) {
+                const parsed = Number(draft.context)
+                if (!Number.isInteger(parsed) || parsed <= 0) {
+                    setConnectError(t('aiAssistant.settings.customProviderModelInvalid'))
+                    return
+                }
+                context = parsed
+            }
+            if (draft.output.trim()) {
+                const parsed = Number(draft.output)
+                if (!Number.isInteger(parsed) || parsed <= 0) {
+                    setConnectError(t('aiAssistant.settings.customProviderModelInvalid'))
+                    return
+                }
+                output = parsed
+            }
+            models.push({
+                id: modelId,
+                ...(draft.name.trim() ? { name: draft.name.trim() } : {}),
+                ...(context !== undefined ? { context } : {}),
+                ...(output !== undefined ? { output } : {}),
+            })
         }
         setConnecting(true)
         setConnectingMessage(t('aiAssistant.settings.savingProvider'))
         setConnectError(null)
         try {
-            await updateAiCustomProvider({
+            const payload: AiCustomProviderPayload = {
+                name,
+                protocol: customProtocol,
                 base_url: baseUrl,
-                model_id: modelId,
-                model_name: customModelName.trim() || undefined,
-                api_key: customApiKey.trim() || undefined,
-            })
+                models,
+                ...(customApiKey.trim() ? { api_key: customApiKey.trim() } : {}),
+            }
+            if (selectedCustomId && selectedCustomId !== '__new__') {
+                await updateAiCustomProvider(selectedCustomId, payload)
+            } else {
+                await createAiCustomProvider(payload)
+            }
             setCustomApiKey('')
             finishConnectSuccess(t('aiAssistant.settings.providerSaved'))
         } catch (error) {
@@ -753,14 +957,23 @@ export function AiSettingsSection() {
             setConnecting(false)
             setConnectingMessage(null)
         }
-    }, [customApiKey, customBaseUrl, customModelId, customModelName, finishConnectSuccess, t])
+    }, [
+        customApiKey,
+        customBaseUrl,
+        customModels,
+        customName,
+        customProtocol,
+        finishConnectSuccess,
+        selectedCustomId,
+        t,
+    ])
 
     const handleModelVisibility = useCallback(
         async (model: AiModel, enabled: boolean) => {
             const key = `${model.provider_id}/${model.id}`
             setPendingModelKeys((previous) => (previous.includes(key) ? previous : [...previous, key]))
             setFeedback(null)
-            queryClient.setQueryData<AiModelsResponse>(['ai-models'], (previous) =>
+            queryClient.setQueryData<AiModelsResponse>(modelsQueryKey, (previous) =>
                 previous
                     ? {
                         ...previous,
@@ -774,11 +987,12 @@ export function AiSettingsSection() {
             )
             try {
                 const payload = await updateAiModelVisibility({
+                    agent_id: agentId,
                     provider_id: model.provider_id,
                     model_id: model.id,
                     enabled,
                 })
-                queryClient.setQueryData(['ai-models'], payload)
+                queryClient.setQueryData(modelsQueryKey, payload)
             } catch (error) {
                 setFeedback({
                     severity: 'error',
@@ -788,12 +1002,12 @@ export function AiSettingsSection() {
                             : 'aiAssistant.errors.generic',
                     ),
                 })
-                void queryClient.invalidateQueries({ queryKey: ['ai-models'] })
+                void queryClient.invalidateQueries({ queryKey: modelsQueryKey })
             } finally {
                 setPendingModelKeys((previous) => previous.filter((item) => item !== key))
             }
         },
-        [queryClient, t],
+        [agentId, modelsQueryKey, queryClient, t],
     )
 
     const handleDeleteProvider = useCallback(async () => {
@@ -844,6 +1058,7 @@ export function AiSettingsSection() {
                     {renderFieldLabel(label, field.required)}
                     <FormControl fullWidth size="small" sx={fieldSx}>
                         <Select
+                            MenuProps={dialogSelectMenuProps}
                             multiple
                             onChange={(event) =>
                                 updateFieldValue(
@@ -881,6 +1096,7 @@ export function AiSettingsSection() {
                     {renderFieldLabel(label, field.required)}
                     <FormControl fullWidth size="small" sx={fieldSx}>
                         <Select
+                            MenuProps={dialogSelectMenuProps}
                             onChange={(event) => updateFieldValue(field.key, event.target.value === 'true')}
                             value={value === undefined ? '' : String(Boolean(value))}
                         >
@@ -898,6 +1114,7 @@ export function AiSettingsSection() {
                     {renderFieldLabel(label, field.required)}
                     <FormControl fullWidth size="small" sx={fieldSx}>
                         <Select
+                            MenuProps={dialogSelectMenuProps}
                             onChange={(event) => updateFieldValue(field.key, String(event.target.value))}
                             value={value === undefined ? '' : String(value)}
                         >
@@ -931,7 +1148,14 @@ export function AiSettingsSection() {
     }
 
     const renderModelGroups = () => {
-        if (modelsQuery.isLoading || integrationsQuery.isLoading) {
+        if (
+            modelsQuery.isLoading ||
+            integrationsQuery.isLoading ||
+            ((modelsQuery.isFetching || integrationsQuery.isFetching) &&
+                modelGroups.length === 0 &&
+                !modelsQuery.isError &&
+                !integrationsQuery.isError)
+        ) {
             return (
                 <Stack direction="row" spacing={1} sx={{ alignItems: 'center', py: 2 }}>
                     <CircularProgress size={16} sx={{ color: palette.subtleText }} />
@@ -962,7 +1186,34 @@ export function AiSettingsSection() {
         }
         return (
             <Stack spacing={2}>
-                {modelGroups.map((group) => {
+                {mode === 'models' && providerFilter ? (
+                    <Stack
+                        direction="row"
+                        spacing={1}
+                        sx={{ alignItems: 'center', flexWrap: 'wrap', gap: 1 }}
+                    >
+                        <Typography sx={{ color: palette.subtleText, fontSize: 12.5 }}>
+                            {t('aiAssistant.settings.providerFilterLabel', {
+                                name: providerName(providerFilter),
+                            })}
+                        </Typography>
+                        {onClearProviderFilter ? (
+                            <Button
+                                onClick={onClearProviderFilter}
+                                size="small"
+                                sx={{ ...secondaryButtonSx, minHeight: 26, px: 1 }}
+                                variant="outlined"
+                            >
+                                {t('aiAssistant.settings.clearProviderFilter')}
+                            </Button>
+                        ) : null}
+                    </Stack>
+                ) : null}
+                {visibleModelGroups.length === 0 ? (
+                    <Typography sx={{ color: palette.subtleText, fontSize: 13 }}>
+                        {t('aiAssistant.settings.noProviderModels')}
+                    </Typography>
+                ) : visibleModelGroups.map((group) => {
                     const collapsed = Boolean(collapsedProviders[group.providerId])
                     return (
                         <Box key={group.providerId}>
@@ -1012,7 +1263,7 @@ export function AiSettingsSection() {
                                         {group.name}
                                     </Typography>
                                 </Box>
-                                {providerCanDelete(group.providerId) ? (
+                                {mode !== 'models' && providerCanDelete(group.providerId) ? (
                                     <IconButton
                                         aria-label={t('aiAssistant.settings.providerActions')}
                                         onClick={(event) =>
@@ -1092,98 +1343,364 @@ export function AiSettingsSection() {
         )
     }
 
+    const renderProviderCards = () => {
+        if (
+            modelsQuery.isLoading ||
+            integrationsQuery.isLoading ||
+            ((modelsQuery.isFetching || integrationsQuery.isFetching) &&
+                modelGroups.length === 0 &&
+                !modelsQuery.isError &&
+                !integrationsQuery.isError)
+        ) {
+            return (
+                <Stack direction="row" spacing={1} sx={{ alignItems: 'center', py: 2 }}>
+                    <CircularProgress size={16} sx={{ color: palette.subtleText }} />
+                    <Typography sx={{ color: palette.subtleText, fontSize: 13 }}>
+                        {t('aiAssistant.settings.providersLoading')}
+                    </Typography>
+                </Stack>
+            )
+        }
+        if (modelGroups.length === 0) {
+            return (
+                <Box
+                    sx={{
+                        backgroundColor: palette.panelSoft,
+                        border: `1px dashed ${palette.borderStrong}`,
+                        px: 2,
+                        py: 2.5,
+                    }}
+                >
+                    <Typography sx={{ color: palette.text, fontSize: 13, fontWeight: 600 }}>
+                        {t('aiAssistant.settings.noModels')}
+                    </Typography>
+                    <Typography sx={{ color: palette.subtleText, fontSize: 12.5, mt: 0.5 }}>
+                        {t('aiAssistant.settings.noModelsHint')}
+                    </Typography>
+                </Box>
+            )
+        }
+        return (
+            <Box
+                sx={{
+                    display: 'grid',
+                    gap: 1.5,
+                    gridTemplateColumns: { xs: '1fr', lg: 'repeat(2, minmax(0, 1fr))' },
+                }}
+            >
+                {modelGroups.map((group) => {
+                    const custom = customProviders.find((item) => item.id === group.providerId)
+                    const integration = integrations.find((item) => item.id === group.providerId)
+                    const connectionCount =
+                        integration?.connections.filter((connection) => connection.type === 'credential').length ?? 0
+                    const providerMeta = custom
+                        ? `${customProtocolLabel(custom.protocol, t)} · ${custom.base_url}`
+                        : connectionCount > 0
+                            ? t('aiAssistant.settings.providerConnections', { count: connectionCount })
+                            : t('aiAssistant.settings.providerManagedByOpenCode')
+                    return (
+                        <Box
+                            key={group.providerId}
+                            sx={{
+                                backgroundColor: palette.panelBg,
+                                border: `1px solid ${palette.border}`,
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: 1.25,
+                                p: 2,
+                            }}
+                        >
+                            <Stack
+                                direction="row"
+                                spacing={1}
+                                sx={{ alignItems: 'flex-start', justifyContent: 'space-between' }}
+                            >
+                                <Box sx={{ minWidth: 0 }}>
+                                    <Typography noWrap sx={{ color: palette.text, fontSize: 14, fontWeight: 600 }}>
+                                        {group.name}
+                                    </Typography>
+                                    <Typography
+                                        noWrap
+                                        sx={{ color: palette.subtleText, fontSize: 12, mt: 0.4 }}
+                                        title={providerMeta}
+                                    >
+                                        {providerMeta}
+                                    </Typography>
+                                </Box>
+                                {providerCanDelete(group.providerId) ? (
+                                    <IconButton
+                                        aria-label={t('aiAssistant.settings.providerActions')}
+                                        onClick={(event) =>
+                                            setProviderMenu({ anchor: event.currentTarget, providerId: group.providerId })
+                                        }
+                                        size="small"
+                                        sx={{
+                                            borderRadius: 0,
+                                            color: palette.subtleText,
+                                            height: 26,
+                                            width: 26,
+                                            '&:hover': { backgroundColor: palette.panelHover, color: palette.text },
+                                        }}
+                                    >
+                                        <EllipsisVertical size={15} />
+                                    </IconButton>
+                                ) : null}
+                            </Stack>
+                            <Box sx={{ borderTop: `1px solid ${palette.border}`, pt: 1 }}>
+                                <Typography sx={{ color: palette.subtleText, fontSize: 12 }}>
+                                    {t('aiAssistant.settings.providerModelCount', { count: group.models.length })}
+                                </Typography>
+                                {group.models.length > 0 ? (
+                                    <Stack direction="row" spacing={0.5} sx={{ flexWrap: 'wrap', gap: 0.5, mt: 0.75 }}>
+                                        {group.models.slice(0, 8).map((model) => (
+                                            <Typography
+                                                key={model.id}
+                                                sx={{
+                                                    backgroundColor: palette.panelSoft,
+                                                    border: `1px solid ${palette.border}`,
+                                                    color: palette.text,
+                                                    fontSize: 11.5,
+                                                    px: 0.75,
+                                                    py: 0.2,
+                                                }}
+                                            >
+                                                {model.name}
+                                            </Typography>
+                                        ))}
+                                        {group.models.length > 8 ? (
+                                            <Typography sx={{ color: palette.subtleText, fontSize: 11.5, px: 0.5, py: 0.2 }}>
+                                                +{group.models.length - 8}
+                                            </Typography>
+                                        ) : null}
+                                    </Stack>
+                                ) : (
+                                    <Typography sx={{ color: palette.subtleText, fontSize: 12.5, mt: 0.75 }}>
+                                        {t('aiAssistant.settings.noProviderModels')}
+                                    </Typography>
+                                )}
+                            </Box>
+                            {onViewModels ? (
+                                <Button
+                                    onClick={() => onViewModels(group.providerId)}
+                                    size="small"
+                                    sx={{ ...secondaryButtonSx, alignSelf: 'flex-start', minHeight: 28, px: 1 }}
+                                    variant="outlined"
+                                >
+                                    {t('aiAssistant.settings.viewModels')}
+                                </Button>
+                            ) : null}
+                        </Box>
+                    )
+                })}
+            </Box>
+        )
+    }
+
+    const renderCustomProviderForm = () => (
+        <Stack spacing={1.5}>
+            <Typography sx={{ color: palette.subtleText, fontSize: 13, lineHeight: 1.7 }}>
+                {t('aiAssistant.settings.customProviderHelper')}
+            </Typography>
+            <Box>
+                {renderFieldLabel(t('aiAssistant.settings.customProviderName'), true)}
+                <TextField
+                    disabled={connecting}
+                    fullWidth
+                    onChange={(event) => setCustomName(event.target.value)}
+                    placeholder={t('aiAssistant.settings.customProviderNamePlaceholder')}
+                    size="small"
+                    sx={fieldSx}
+                    value={customName}
+                />
+            </Box>
+            <Box>
+                {renderFieldLabel(t('aiAssistant.settings.customProviderProtocol'), true)}
+                <FormControl fullWidth size="small" sx={fieldSx}>
+                    <Select
+                        MenuProps={dialogSelectMenuProps}
+                        disabled={connecting}
+                        onChange={(event) =>
+                            setCustomProtocol(event.target.value as AiCustomProviderProtocol)
+                        }
+                        value={customProtocol}
+                    >
+                        {CUSTOM_PROTOCOL_OPTIONS.map((protocol) => (
+                            <MenuItem key={protocol} value={protocol}>
+                                {customProtocolLabel(protocol, t)}
+                            </MenuItem>
+                        ))}
+                    </Select>
+                </FormControl>
+            </Box>
+            <Box>
+                {renderFieldLabel(t('aiAssistant.settings.baseUrl'), true)}
+                <TextField
+                    disabled={connecting}
+                    fullWidth
+                    onChange={(event) => setCustomBaseUrl(event.target.value)}
+                    placeholder="https://api.example.com/v1"
+                    size="small"
+                    sx={fieldSx}
+                    value={customBaseUrl}
+                />
+            </Box>
+            <Box>
+                {renderFieldLabel(t('aiAssistant.settings.apiKey'))}
+                <TextField
+                    disabled={connecting}
+                    fullWidth
+                    onChange={(event) => setCustomApiKey(event.target.value)}
+                    placeholder={
+                        selectedCustomProvider?.api_key_configured
+                            ? t('aiAssistant.settings.apiKeyKeep')
+                            : t('aiAssistant.settings.apiKeyPlaceholder')
+                    }
+                    size="small"
+                    sx={fieldSx}
+                    type="password"
+                    value={customApiKey}
+                />
+            </Box>
+            <Box>
+                <Stack direction="row" sx={{ alignItems: 'center', justifyContent: 'space-between', mb: 0.75 }}>
+                    {renderFieldLabel(t('aiAssistant.settings.customProviderModels'), true)}
+                    <Button
+                        disabled={connecting}
+                        onClick={addCustomModelDraft}
+                        size="small"
+                        startIcon={<Plus size={14} />}
+                        sx={{ ...secondaryButtonSx, minHeight: 28, px: 1 }}
+                        variant="outlined"
+                    >
+                        {t('aiAssistant.settings.addCustomModel')}
+                    </Button>
+                </Stack>
+                <Stack spacing={1}>
+                    {customModels.map((draft, index) => (
+                        <Box
+                            key={draft.key}
+                            sx={{
+                                backgroundColor: palette.panelSoft,
+                                border: `1px solid ${palette.border}`,
+                                p: 1.25,
+                            }}
+                        >
+                            <Stack direction="row" sx={{ alignItems: 'center', justifyContent: 'space-between', mb: 1 }}>
+                                <Typography sx={{ color: palette.subtleText, fontSize: 12, fontWeight: 600 }}>
+                                    {t('aiAssistant.settings.customModelIndex', { index: index + 1 })}
+                                </Typography>
+                                {customModels.length > 1 ? (
+                                    <IconButton
+                                        aria-label={t('aiAssistant.settings.removeCustomModel')}
+                                        disabled={connecting}
+                                        onClick={() => removeCustomModelDraft(draft.key)}
+                                        size="small"
+                                        sx={{
+                                            borderRadius: 0,
+                                            color: palette.subtleText,
+                                            height: 24,
+                                            width: 24,
+                                            '&:hover': { backgroundColor: palette.panelHover, color: palette.danger },
+                                        }}
+                                    >
+                                        <X size={14} />
+                                    </IconButton>
+                                ) : null}
+                            </Stack>
+                            <Box sx={{ display: 'grid', gap: 1, gridTemplateColumns: { sm: '1fr 1fr', xs: '1fr' } }}>
+                                <Box>
+                                    {renderFieldLabel(t('aiAssistant.settings.modelId'), true)}
+                                    <TextField
+                                        disabled={connecting}
+                                        fullWidth
+                                        onChange={(event) => updateCustomModelDraft(draft.key, { id: event.target.value })}
+                                        placeholder={t('aiAssistant.settings.modelId')}
+                                        size="small"
+                                        sx={fieldSx}
+                                        value={draft.id}
+                                    />
+                                </Box>
+                                <Box>
+                                    {renderFieldLabel(t('aiAssistant.settings.modelName'))}
+                                    <TextField
+                                        disabled={connecting}
+                                        fullWidth
+                                        onChange={(event) => updateCustomModelDraft(draft.key, { name: event.target.value })}
+                                        placeholder={t('aiAssistant.settings.modelName')}
+                                        size="small"
+                                        sx={fieldSx}
+                                        value={draft.name}
+                                    />
+                                </Box>
+                                <Box>
+                                    {renderFieldLabel(t('aiAssistant.settings.contextLength'))}
+                                    <TextField
+                                        disabled={connecting}
+                                        fullWidth
+                                        onChange={(event) => updateCustomModelDraft(draft.key, { context: event.target.value })}
+                                        placeholder="32000"
+                                        size="small"
+                                        sx={fieldSx}
+                                        type="number"
+                                        value={draft.context}
+                                    />
+                                </Box>
+                                <Box>
+                                    {renderFieldLabel(t('aiAssistant.settings.outputLength'))}
+                                    <TextField
+                                        disabled={connecting}
+                                        fullWidth
+                                        onChange={(event) => updateCustomModelDraft(draft.key, { output: event.target.value })}
+                                        placeholder="4096"
+                                        size="small"
+                                        sx={fieldSx}
+                                        type="number"
+                                        value={draft.output}
+                                    />
+                                </Box>
+                            </Box>
+                        </Box>
+                    ))}
+                </Stack>
+            </Box>
+            {connectError ? (
+                <Alert severity="error" variant="outlined" sx={noticeSx}>
+                    {connectError}
+                </Alert>
+            ) : null}
+            <Stack direction="row" spacing={1} sx={dialogFooterSx}>
+                <Button
+                    disabled={connecting}
+                    onClick={() => {
+                        setSelectedCustomId(null)
+                        setConnectError(null)
+                        setConnecting(false)
+                        setConnectingMessage(null)
+                    }}
+                    size="small"
+                    sx={secondaryButtonSx}
+                    variant="outlined"
+                >
+                    {t('aiAssistant.settings.back')}
+                </Button>
+                <Button
+                    disabled={connecting}
+                    onClick={() => void handleSaveCustomProvider()}
+                    size="small"
+                    sx={primaryButtonSx}
+                    variant="contained"
+                >
+                    {connecting
+                        ? t('aiAssistant.settings.savingProvider')
+                        : t('aiAssistant.settings.saveProvider')}
+                </Button>
+            </Stack>
+        </Stack>
+    )
+
     const renderConnectBody = () => {
         if (!selectedIntegration) {
             return null
-        }
-        if (selectedIntegration.id === 'custom') {
-            return (
-                <Stack spacing={1.5}>
-                    <Typography sx={{ color: palette.subtleText, fontSize: 13, lineHeight: 1.7 }}>
-                        {t('aiAssistant.settings.customProviderHelper')}
-                    </Typography>
-                    <Box>
-                        {renderFieldLabel(t('aiAssistant.settings.baseUrl'), true)}
-                        <TextField
-                            disabled={connecting}
-                            fullWidth
-                            onChange={(event) => setCustomBaseUrl(event.target.value)}
-                            placeholder="https://api.example.com/v1"
-                            size="small"
-                            sx={fieldSx}
-                            value={customBaseUrl}
-                        />
-                    </Box>
-                    <Box>
-                        {renderFieldLabel(t('aiAssistant.settings.modelId'), true)}
-                        <TextField
-                            disabled={connecting}
-                            fullWidth
-                            onChange={(event) => setCustomModelId(event.target.value)}
-                            placeholder={t('aiAssistant.settings.modelId')}
-                            size="small"
-                            sx={fieldSx}
-                            value={customModelId}
-                        />
-                    </Box>
-                    <Box>
-                        {renderFieldLabel(t('aiAssistant.settings.modelName'))}
-                        <TextField
-                            disabled={connecting}
-                            fullWidth
-                            onChange={(event) => setCustomModelName(event.target.value)}
-                            placeholder={t('aiAssistant.settings.modelName')}
-                            size="small"
-                            sx={fieldSx}
-                            value={customModelName}
-                        />
-                    </Box>
-                    <Box>
-                        {renderFieldLabel(t('aiAssistant.settings.apiKey'))}
-                        <TextField
-                            disabled={connecting}
-                            fullWidth
-                            onChange={(event) => setCustomApiKey(event.target.value)}
-                            placeholder={
-                                customProviderQuery.data?.api_key_configured
-                                    ? t('aiAssistant.settings.apiKeyKeep')
-                                    : t('aiAssistant.settings.apiKeyPlaceholder')
-                            }
-                            size="small"
-                            sx={fieldSx}
-                            type="password"
-                            value={customApiKey}
-                        />
-                    </Box>
-                    {connectError ? (
-                        <Alert severity="error" variant="outlined" sx={noticeSx}>
-                            {connectError}
-                        </Alert>
-                    ) : null}
-                    <Stack direction="row" spacing={1} sx={dialogFooterSx}>
-                        <Button
-                            disabled={connecting}
-                            onClick={closeDialog}
-                            size="small"
-                            sx={secondaryButtonSx}
-                            variant="outlined"
-                        >
-                            {t('aiAssistant.cancel')}
-                        </Button>
-                        <Button
-                            disabled={connecting}
-                            onClick={() => void handleSaveCustomProvider()}
-                            size="small"
-                            sx={primaryButtonSx}
-                            variant="contained"
-                        >
-                            {connecting
-                                ? t('aiAssistant.settings.savingProvider')
-                                : t('aiAssistant.settings.saveProvider')}
-                        </Button>
-                    </Stack>
-                </Stack>
-            )
         }
         if (selectableMethods.length === 0) {
             return (
@@ -1376,20 +1893,6 @@ export function AiSettingsSection() {
                         ) : null}
                     </Box>
                 ) : null}
-                {!oauthAttempt && selectedMethod?.type !== 'command' ? (
-                    <Box>
-                        {renderFieldLabel(t('aiAssistant.settings.labelOptional'))}
-                        <TextField
-                            disabled={connecting}
-                            fullWidth
-                            onChange={(event) => setConnectionLabel(event.target.value)}
-                            placeholder={t('aiAssistant.settings.labelPlaceholder')}
-                            size="small"
-                            sx={fieldSx}
-                            value={connectionLabel}
-                        />
-                    </Box>
-                ) : null}
                 {connectError ? (
                     <Alert severity="error" variant="outlined" sx={noticeSx}>
                         {connectError}
@@ -1446,14 +1949,20 @@ export function AiSettingsSection() {
     return (
         <Stack spacing={2.25} sx={{ py: 1 }}>
             <Stack direction="row" spacing={2} sx={{ alignItems: 'flex-start', justifyContent: 'space-between' }}>
-                <Box sx={{ minWidth: 0 }}>
-                    <Typography sx={{ color: palette.text, fontSize: 14, fontWeight: 600 }}>
-                        {t('aiAssistant.settings.modelsTitle')}
-                    </Typography>
-                    <Typography sx={{ color: palette.subtleText, fontSize: 13, lineHeight: 1.6, mt: 0.5 }}>
-                        {t('aiAssistant.settings.modelsHelper')}
-                    </Typography>
-                </Box>
+                {!hideHeading ? (
+                    <Box sx={{ minWidth: 0 }}>
+                        <Typography sx={{ color: palette.text, fontSize: 14, fontWeight: 600 }}>
+                            {mode === 'providers'
+                                ? t('aiAssistant.settings.providersTitle')
+                                : t('aiAssistant.settings.modelsTitle')}
+                        </Typography>
+                        <Typography sx={{ color: palette.subtleText, fontSize: 13, lineHeight: 1.6, mt: 0.5 }}>
+                            {mode === 'providers'
+                                ? t('aiAssistant.settings.providersHelper')
+                                : t('aiAssistant.settings.modelsHelper')}
+                        </Typography>
+                    </Box>
+                ) : <Box sx={{ flex: 1 }} />}
                 <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', flexShrink: 0 }}>
                     <IconButton
                         aria-label={t('aiAssistant.settings.refreshProviders')}
@@ -1478,18 +1987,33 @@ export function AiSettingsSection() {
                             <RefreshCw size={15} />
                         )}
                     </IconButton>
-                    <Button
-                        onClick={() => {
-                            resetDialogState()
-                            setDialogOpen(true)
-                        }}
-                        size="small"
-                        startIcon={<Plus size={15} />}
-                        sx={{ ...primaryButtonSx, whiteSpace: 'nowrap' }}
-                        variant="contained"
-                    >
-                        {t('aiAssistant.settings.addModel')}
-                    </Button>
+                    {mode === 'models' && onManageProviders ? (
+                        <Button
+                            onClick={onManageProviders}
+                            size="small"
+                            startIcon={<Settings size={15} />}
+                            sx={{ ...secondaryButtonSx, whiteSpace: 'nowrap' }}
+                            variant="outlined"
+                        >
+                            {t('aiAssistant.settings.manageProviders')}
+                        </Button>
+                    ) : null}
+                    {mode !== 'models' ? (
+                        <Button
+                            onClick={() => {
+                                resetDialogState()
+                                setDialogOpen(true)
+                            }}
+                            size="small"
+                            startIcon={<Plus size={15} />}
+                            sx={{ ...primaryButtonSx, whiteSpace: 'nowrap' }}
+                            variant="contained"
+                        >
+                            {mode === 'providers'
+                                ? t('aiAssistant.settings.addProvider')
+                                : t('aiAssistant.settings.addModel')}
+                        </Button>
+                    ) : null}
                 </Stack>
             </Stack>
 
@@ -1497,6 +2021,8 @@ export function AiSettingsSection() {
                 <Alert severity="warning" variant="outlined" sx={noticeSx}>
                     {t('aiAssistant.settings.unavailable')}
                 </Alert>
+            ) : mode === 'providers' ? (
+                renderProviderCards()
             ) : (
                 renderModelGroups()
             )}
@@ -1525,38 +2051,21 @@ export function AiSettingsSection() {
                         py: 1.5,
                     }}
                 >
-                    {selectedIntegration ? (
-                        <IconButton
-                            aria-label={t('aiAssistant.settings.back')}
-                            onClick={() => {
-                                if (oauthAttempt && selectedIntegrationId) {
-                                    void cancelAiIntegrationOAuth(selectedIntegrationId, oauthAttempt.attemptID).catch(
-                                        () => undefined,
-                                    )
-                                }
-                                resetDialogState()
-                            }}
-                            size="small"
-                            sx={{
-                                borderRadius: 0,
-                                color: palette.subtleText,
-                                height: 30,
-                                width: 30,
-                                '&:hover': { backgroundColor: palette.panelSoft, color: palette.text },
-                            }}
-                        >
-                            <ArrowLeft size={16} />
-                        </IconButton>
-                    ) : null}
                     <Typography
                         id="ai-provider-dialog-title"
                         sx={{ color: palette.text, flex: 1, fontSize: 16, fontWeight: 700 }}
                     >
-                        {selectedIntegration
-                            ? selectedIntegration.id === 'custom'
-                                ? t('aiAssistant.settings.customProvider')
-                                : selectedIntegration.name
-                            : t('aiAssistant.settings.addModel')}
+                        {selectedCustomId
+                            ? selectedCustomProvider
+                                ? t('aiAssistant.settings.editCustomProviderTitle', {
+                                    name: selectedCustomProvider.name,
+                                })
+                                : t('aiAssistant.settings.customProvider')
+                            : selectedIntegration
+                                ? t('aiAssistant.settings.connectProviderTitle', {
+                                    name: selectedIntegration.name,
+                                })
+                                : t('aiAssistant.settings.addModel')}
                     </Typography>
                     <IconButton
                         aria-label={t('aiAssistant.close')}
@@ -1574,7 +2083,9 @@ export function AiSettingsSection() {
                     </IconButton>
                 </Box>
                 <Box sx={{ maxHeight: 'min(70vh, 600px)', overflowY: 'auto', px: 2.25, py: 2 }}>
-                    {!selectedIntegration ? (
+                    {selectedCustomId ? (
+                        renderCustomProviderForm()
+                    ) : !selectedIntegration ? (
                         <Stack spacing={1.25}>
                             <Typography sx={{ color: palette.subtleText, fontSize: 13, lineHeight: 1.6 }}>
                                 {t('aiAssistant.settings.chooseProvider')}
@@ -1599,10 +2110,86 @@ export function AiSettingsSection() {
                                 value={search}
                             />
                             <Stack spacing={0}>
-                                {catalogEntries.length === 0 ? (
-                                    <Typography sx={{ color: palette.subtleText, fontSize: 13, py: 2 }}>
-                                        {t('aiAssistant.settings.noProvidersFound')}
-                                    </Typography>
+                                {showCustomAddEntry ? (
+                                    <Button
+                                        fullWidth
+                                        onClick={() => selectCustomProvider(null)}
+                                        sx={{
+                                            alignItems: 'center',
+                                            borderBottom: `1px solid ${palette.border}`,
+                                            borderRadius: 0,
+                                            color: palette.text,
+                                            display: 'flex',
+                                            justifyContent: 'space-between',
+                                            minHeight: 40,
+                                            px: 1,
+                                            textAlign: 'left',
+                                            textTransform: 'none',
+                                            '&:hover': { backgroundColor: palette.panelSoft },
+                                        }}
+                                    >
+                                        <Box sx={{ alignItems: 'center', display: 'flex', gap: 1, minWidth: 0 }}>
+                                            <Plus size={14} style={{ color: palette.accent, flexShrink: 0 }} />
+                                            <Typography noWrap sx={{ color: palette.text, fontSize: 13.5 }}>
+                                                {t('aiAssistant.settings.customProvider')}
+                                            </Typography>
+                                        </Box>
+                                        <ChevronRight size={15} style={{ color: palette.subtleText, flexShrink: 0 }} />
+                                    </Button>
+                                ) : null}
+                                {customCatalogEntries.map((provider) => (
+                                    <Button
+                                        fullWidth
+                                        key={provider.id}
+                                        onClick={() => selectCustomProvider(provider)}
+                                        sx={{
+                                            alignItems: 'center',
+                                            borderBottom: `1px solid ${palette.border}`,
+                                            borderRadius: 0,
+                                            color: palette.text,
+                                            display: 'flex',
+                                            justifyContent: 'space-between',
+                                            minHeight: 40,
+                                            px: 1,
+                                            textAlign: 'left',
+                                            textTransform: 'none',
+                                            '&:hover': { backgroundColor: palette.panelSoft },
+                                        }}
+                                    >
+                                        <Box sx={{ alignItems: 'center', display: 'flex', gap: 1, minWidth: 0 }}>
+                                            <Typography noWrap sx={{ color: palette.text, fontSize: 13.5 }}>
+                                                {provider.name}
+                                            </Typography>
+                                            <Typography sx={{ color: palette.subtleText, fontSize: 11.5, flexShrink: 0 }}>
+                                                {t('aiAssistant.settings.customProvider')}
+                                            </Typography>
+                                            {provider.api_key_configured ? (
+                                                <Typography sx={{ color: palette.subtleText, fontSize: 11.5, flexShrink: 0 }}>
+                                                    {t('aiAssistant.settings.connected')}
+                                                </Typography>
+                                            ) : null}
+                                        </Box>
+                                        <ChevronRight size={15} style={{ color: palette.subtleText, flexShrink: 0 }} />
+                                    </Button>
+                                ))}
+                                {integrationsQuery.isError ? (
+                                    <Alert severity="warning" variant="outlined" sx={{ ...noticeSx, mt: 1 }}>
+                                        {t('aiAssistant.settings.unavailable')}
+                                    </Alert>
+                                ) : integrationsQuery.isLoading ||
+                                    (integrationsQuery.isFetching && integrations.length === 0) ? (
+                                    <Stack direction="row" spacing={1} sx={{ alignItems: 'center', py: 2 }}>
+                                        <CircularProgress size={16} sx={{ color: palette.subtleText }} />
+                                        <Typography sx={{ color: palette.subtleText, fontSize: 13 }}>
+                                            {t('aiAssistant.settings.providersLoading')}
+                                        </Typography>
+                                    </Stack>
+                                ) : catalogEntries.length === 0 ? (
+                                    !showCustomAddEntry && customCatalogEntries.length === 0 ? (
+                                        <Typography sx={{ color: palette.subtleText, fontSize: 13, py: 2 }}>
+                                            {t('aiAssistant.settings.noProvidersFound')}
+                                        </Typography>
+                                    ) : null
                                 ) : (
                                     catalogEntries.map((integration) => {
                                         const connectedCount = integration.connections.filter(
@@ -1629,9 +2216,7 @@ export function AiSettingsSection() {
                                             >
                                                 <Box sx={{ alignItems: 'center', display: 'flex', gap: 1, minWidth: 0 }}>
                                                     <Typography noWrap sx={{ color: palette.text, fontSize: 13.5 }}>
-                                                        {integration.id === 'custom'
-                                                            ? t('aiAssistant.settings.customProvider')
-                                                            : integration.name}
+                                                        {integration.name}
                                                     </Typography>
                                                     {connectedCount > 0 ? (
                                                         <Typography sx={{ color: palette.subtleText, fontSize: 11.5 }}>

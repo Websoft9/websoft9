@@ -1,15 +1,22 @@
 import { Box } from '@mui/material'
 import { useTranslation } from 'react-i18next'
+import { useLocation, useSearchParams } from 'react-router-dom'
 
 import { useAppColorMode } from '../../app/providers/color-mode'
 import { PageDescriptionHeader } from '../../shared/design-system/page-description-header'
 import { getSurfacePalette } from '../../shared/design-system/surface-theme'
 import { AiChat } from './ai-chat'
+import type { AiPageContext } from './ai-page-context'
 
 export function AiAssistantPage() {
     const { t } = useTranslation('shell')
     const { colorMode } = useAppColorMode()
     const palette = getSurfacePalette(colorMode === 'dark')
+    const [searchParams] = useSearchParams()
+    const location = useLocation()
+    const initialSessionId = searchParams.get('session')?.trim() || undefined
+    const locationState = location.state as { aiPageContext?: AiPageContext } | null
+    const pageContext = locationState?.aiPageContext ?? null
 
     return (
         <Box
@@ -41,7 +48,7 @@ export function AiAssistantPage() {
                 />
             </Box>
             <Box sx={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
-                <AiChat scope="global" />
+                <AiChat initialSessionId={initialSessionId} pageContext={pageContext} />
             </Box>
         </Box>
     )

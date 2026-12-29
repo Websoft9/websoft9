@@ -11,7 +11,7 @@ import {
     Typography,
 } from '@mui/material'
 import { useQueryClient } from '@tanstack/react-query'
-import { Plug, Sparkles } from 'lucide-react'
+import { Plug } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useBlocker, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
@@ -33,7 +33,6 @@ import { useAppDatabases } from './use-app-databases'
 import { buildDatabaseRows, formatDatabaseNames, formatDatabaseRoles, formatDatabaseTypeLabel } from './my-app-database-rows'
 import { MyAppAccessPanel } from './my-app-access-panel'
 import { useMyAppPhpInfo } from './use-my-app-php-info'
-import { AiAssistantDrawer } from '../ai/ai-assistant-drawer'
 import './my-app-detail-page.css'
 
 // =====================
@@ -715,7 +714,6 @@ export function MyAppDetailPage() {
     const [actionInProgress, setActionInProgress] = useState<LifecycleActionKey | null>(null)
     const [feedback, setFeedback] = useState<ActionFeedback | null>(null)
     const [redeployDialogOpen, setRedeployDialogOpen] = useState(false)
-    const [aiDrawerOpen, setAiDrawerOpen] = useState(false)
     const [redeployPullImage, setRedeployPullImage] = useState(false)
     const [redeployLogs, setRedeployLogs] = useState<RedeployLogEntry[]>([])
     const [uninstallDialogOpen, setUninstallDialogOpen] = useState(false)
@@ -1420,18 +1418,6 @@ export function MyAppDetailPage() {
 
                             {/* Action buttons */}
                             <div className="myapps-detail-actions">
-                                {data?.endpointId !== undefined ? (
-                                    <Button
-                                        aria-label={t('aiAssistant.open')}
-                                        className="myapps-detail-toolbar-button"
-                                        onClick={() => setAiDrawerOpen(true)}
-                                        style={primaryToolbarButtonStyle}
-                                        title={t('aiAssistant.open')}
-                                        variant="contained"
-                                    >
-                                        <Sparkles aria-hidden="true" size={16} />
-                                    </Button>
-                                ) : null}
                                 {/* Start */}
                                 <Button
                                     className="myapps-detail-toolbar-button"
@@ -2813,16 +2799,6 @@ export function MyAppDetailPage() {
                 scopeRect={contentScopeRect}
                 onClose={() => setActiveVolumeFileManager(null)}
             />
-
-            {data?.endpointId !== undefined ? (
-                <AiAssistantDrawer
-                    open={aiDrawerOpen}
-                    onClose={() => setAiDrawerOpen(false)}
-                    scope="myapps"
-                    appId={data.app_id || appId}
-                    endpointId={data.endpointId}
-                />
-            ) : null}
 
             {/* ── Feedback toast ── */}
             <SurfaceFeedbackToast

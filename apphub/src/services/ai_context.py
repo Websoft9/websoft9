@@ -4,6 +4,7 @@ import json
 import os
 import re
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Optional
 
 from src.cli.cli_output import mask_sensitive_text
@@ -316,6 +317,200 @@ class AiContextBuilder:
             ),
             "alerts": alerts,
         }
+
+    def _build_appstore_catalog_context(self, *, locale: Optional[str]) -> dict[str, Any]:
+        data = self._run_cli_json(
+            [
+                "appstore",
+                "search",
+                "--locale",
+                self._safe_locale(locale),
+                "--limit",
+                "500",
+                "--json",
+                "--",
+                "",
+            ]
+        )
+        items: list[dict[str, Any]] = []
+        for item in data.get("items") or []:
+            if not isinstance(item, dict):
+                continue
+            items.append(
+                {
+                    "key": _clean_optional_text(item.get("key"), limit=120),
+                    "trademark": _clean_optional_text(item.get("trademark"), limit=120),
+                    "summary": _clean_optional_text(item.get("summary"), limit=240),
+                    "origin": _clean_optional_text(item.get("origin"), limit=40),
+                    "is_web_app": item.get("is_web_app"),
+                    "vm_memory": _clean_optional_text(item.get("vm_memory"), limit=80),
+                }
+            )
+        return {
+            "total": data.get("total", len(items)),
+            "items": items,
+            "warnings": self._safe_warnings(data.get("warnings")),
+        }
+
+    @staticmethod
+    def _normalize_page_context(page_context: Optional[dict[str, Any]]) -> dict[str, Any]:
+        raw = page_context if isinstance(page_context, dict) else {}
+        page = _clean_text(raw.get("page"), limit=64) or "global"
+        result: dict[str, Any] = {"page": page}
+        app_id = _clean_optional_text(raw.get("app_id"), limit=128)
+        if app_id:
+            result["app_id"] = app_id
+        endpoint_id = raw.get("endpoint_id")
+        if endpoint_id is not None:
+            try:
+                result["endpoint_id"] = int(endpoint_id)
+            except (TypeError, ValueError):
+                pass
+        query = _clean_optional_text(raw.get("query"), limit=200)
+        if query:
+            result["query"] = query
+        app_key = _clean_optional_text(raw.get("app_key"), limit=120)
+        if app_key:
+            result["app_key"] = app_key
+        return result
+
+    @staticmethod
+    def _find_mentioned_app(message: str, apps: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
+        needle = str(message or "").lower()
+        if not needle:
+            return None
+        matches: list[dict[str, Any]] = []
+        for app in apps:
+            if not isinstance(app, dict):
+                continue
+            candidates = [
+                str(app.get("app_id") or "").lower(),
+                str(app.get("app_name") or "").lower(),
+            ]
+            if any(candidate and candidate in needle for candidate in candidates):
+                matches.append(app)
+        return matches[0] if matches else None
+
+    def _find_installed_app(self, app_id: str) -> Optional[dict[str, Any]]:
+        try:
+            data = self._run_cli_json(["app", "list", "--json"])
+        except CustomException:
+            return None
+        for item in data.get("items") or []:
+            if not isinstance(item, dict) or str(item.get("app_id") or "") != app_id:
+                continue
+            return {
+                "app_id": app_id,
+                "endpoint_id": item.get("endpoint_id"),
+                "app_name": _clean_optional_text(item.get("app_name"), limit=120),
+            }
+        return None
+
+    def build_chat_context(
+        self,
+        *,
+        page_context: Optional[dict[str, Any]] = None,
+        message: str = "",
+        query: Optional[str] = None,
+        locale: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Build a layered read-only context for the global assistant.
+
+        The page the user opened the assistant from is surfaced first, while
+        platform, installed-app, and App Store data remain available so users
+        can ask cross-domain questions from any page.
+        """
+        normalized_page = self._normalize_page_context(page_context)
+        page = str(normalized_page.get("page") or "global")
+
+        with ThreadPoolExecutor(max_workers=3) as executor:
+            platform_future = executor.submit(self._build_global_context)
+            installed_future = executor.submit(self._build_myapps_list_context)
+            appstore_future = executor.submit(self._build_appstore_catalog_context, locale=locale)
+
+            platform = platform_future.result()
+            warnings: list[str] = []
+            try:
+                installed_apps = installed_future.result()
+            except CustomException:
+                installed_apps = {"view": "list", "apps": [], "total": 0, "warnings": []}
+                warnings.append("Installed application context is temporarily unavailable")
+            try:
+                appstore_catalog = appstore_future.result()
+            except CustomException:
+                appstore_catalog = {"total": 0, "items": [], "warnings": []}
+                warnings.append("App Store context is temporarily unavailable")
+
+        apps = installed_apps.get("apps") if isinstance(installed_apps.get("apps"), list) else []
+        app_detail: Optional[dict[str, Any]] = None
+        target_app: Optional[dict[str, Any]] = None
+        if page == "myapp_detail":
+            app_id = str(normalized_page.get("app_id") or "").strip()
+            if app_id:
+                target_app = next(
+                    (
+                        item
+                        for item in apps
+                        if isinstance(item, dict) and str(item.get("app_id") or "") == app_id
+                    ),
+                    None,
+                )
+                if target_app is None:
+                    target_app = self._find_installed_app(app_id)
+        if target_app is None:
+            target_app = self._find_mentioned_app(message, apps)
+
+        if target_app is not None:
+            target_app_id = str(target_app.get("app_id") or "").strip()
+            raw_endpoint = normalized_page.get("endpoint_id") or target_app.get("endpoint_id")
+            if target_app_id and raw_endpoint is not None:
+                try:
+                    endpoint_id = self._validate_endpoint_id(raw_endpoint)
+                except CustomException:
+                    endpoint_id = None
+                if endpoint_id is not None:
+                    try:
+                        app_detail = self._build_myapps_context(
+                            app_id=target_app_id,
+                            endpoint_id=endpoint_id,
+                            locale=locale,
+                        )
+                    except CustomException:
+                        warnings.append("Application detail context is temporarily unavailable")
+
+        appstore: dict[str, Any] = {
+            "total": appstore_catalog.get("total", 0),
+            "catalog": appstore_catalog.get("items", []),
+            "warnings": appstore_catalog.get("warnings", []),
+        }
+        if page == "appstore":
+            search_query = (
+                str(normalized_page.get("query") or "").strip()
+                or str(normalized_page.get("app_key") or "").strip()
+            )
+            if not search_query and query:
+                search_query = str(query).strip()
+            if search_query:
+                try:
+                    appstore["search"] = self._build_appstore_context(
+                        message=message,
+                        query=search_query,
+                        locale=locale,
+                    )
+                except CustomException:
+                    warnings.append("App Store search context is temporarily unavailable")
+
+        result: dict[str, Any] = {
+            "current_page": normalized_page,
+            "platform": platform,
+            "installed_apps": installed_apps,
+            "appstore": appstore,
+        }
+        if app_detail is not None:
+            result["app_detail"] = app_detail
+        if warnings:
+            result["warnings"] = warnings
+        return result
 
     def _build_appstore_context(
         self,
