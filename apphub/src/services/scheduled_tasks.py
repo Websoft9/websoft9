@@ -1063,6 +1063,25 @@ class ScheduledTaskService:
             "prewarm_records": prewarm_tasks,
         }
 
+    def collect_tasks_for_owner(self, owner_id: str) -> dict[str, Any]:
+        """Collect scheduled tasks visible to one platform owner without requiring a session token."""
+        normalized_owner = str(owner_id or "").strip()
+        if not normalized_owner:
+            raise CustomException(400, "Owner Context Required", "Owner Context Required")
+        self._ensure_storage()
+        self.reconcile_prewarm_state()
+        tasks: list[dict[str, Any]] = []
+        prewarm_tasks: list[dict[str, Any]] = []
+        for task in self._list_tasks(normalized_owner):
+            if task["category"] == "prewarm":
+                prewarm_tasks.append(self._public_task(task))
+                continue
+            tasks.append(self._public_task(task))
+        system_tasks = [self._public_task(task) for task in self._list_system_tasks()]
+        if prewarm_tasks:
+            system_tasks.append(self._prewarm_summary(prewarm_tasks, readonly=True))
+        return {"tasks": tasks, "system_tasks": system_tasks}
+
     def collect_runs_local(self, task_id: str, offset: int = 0, limit: int = 20) -> dict[str, Any]:
         task = self._get_task_readonly(task_id)
         return self._collect_runs_for_task(task, session_token=None, offset=offset, limit=limit, readonly=True)

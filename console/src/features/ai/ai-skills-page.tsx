@@ -38,9 +38,17 @@ const SKILL_TEXT_KEYS: Record<string, { name: string; description: string }> = {
         name: 'aiAssistant.pages.skills.appstoreName',
         description: 'aiAssistant.pages.skills.appstoreDescription',
     },
+    'app-install': {
+        name: 'aiAssistant.pages.skills.appInstallName',
+        description: 'aiAssistant.pages.skills.appInstallDescription',
+    },
     myapps: {
         name: 'aiAssistant.pages.skills.myappsName',
         description: 'aiAssistant.pages.skills.myappsDescription',
+    },
+    'app-access': {
+        name: 'aiAssistant.pages.skills.appAccessName',
+        description: 'aiAssistant.pages.skills.appAccessDescription',
     },
 }
 
@@ -50,12 +58,20 @@ const SKILL_EXAMPLE_KEYS: Record<string, string[]> = {
         'aiAssistant.suggestions.globalServices',
     ],
     appstore: [
-        'aiAssistant.suggestions.appstoreEcommerce',
-        'aiAssistant.suggestions.appstoreCompare',
+        'aiAssistant.suggestions.compareApps',
+        'aiAssistant.suggestions.searchEcommerce',
+    ],
+    'app-install': [
+        'aiAssistant.suggestions.installChoice',
+        'aiAssistant.suggestions.installProgress',
     ],
     myapps: [
-        'aiAssistant.suggestions.myappsListStatus',
-        'aiAssistant.suggestions.myappsFailure',
+        'aiAssistant.suggestions.manageAppsData',
+        'aiAssistant.suggestions.globalAttention',
+    ],
+    'app-access': [
+        'aiAssistant.suggestions.manageAccess',
+        'aiAssistant.suggestions.manageDomains',
     ],
 }
 

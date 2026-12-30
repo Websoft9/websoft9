@@ -5,6 +5,7 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel, Field
 
 AiScope = Literal["global", "appstore", "myapps"]
+AiPermissionMode = Literal["ask", "auto"]
 
 
 class AiIntegrationKeyConnectRequest(BaseModel):
@@ -60,11 +61,13 @@ class AiSessionCreateRequest(BaseModel):
     app_id: Optional[str] = Field(default=None, max_length=128)
     endpoint_id: Optional[int] = Field(default=None, ge=1)
     title: Optional[str] = Field(default=None, max_length=120)
+    permission_mode: Optional[AiPermissionMode] = None
 
 
 class AiSessionUpdateRequest(BaseModel):
     title: Optional[str] = Field(default=None, max_length=120)
     pinned: Optional[bool] = None
+    permission_mode: Optional[AiPermissionMode] = None
 
 
 class AiFileAttachment(BaseModel):
@@ -84,6 +87,7 @@ class AiPageContext(BaseModel):
 class AiChatRequest(BaseModel):
     session_id: Optional[str] = Field(default=None, max_length=128)
     agent_id: Optional[str] = Field(default=None, max_length=64)
+    permission_mode: Optional[AiPermissionMode] = None
     scope: Optional[AiScope] = None
     app_id: Optional[str] = Field(default=None, max_length=128)
     endpoint_id: Optional[int] = Field(default=None, ge=1)
@@ -108,3 +112,14 @@ class AiRegenerateRequest(BaseModel):
     model_id: Optional[str] = Field(default=None, max_length=256)
     variant: Optional[str] = Field(default=None, max_length=64)
     page_context: Optional[AiPageContext] = None
+
+
+class AiMcpToolCallRequest(BaseModel):
+    session_id: str = Field(min_length=1, max_length=256)
+    tool_name: str = Field(min_length=1, max_length=128)
+    arguments: Optional[dict[str, Any]] = None
+
+
+class AiPermissionReplyRequest(BaseModel):
+    decision: Literal["once", "always", "reject"]
+    message: Optional[str] = Field(default=None, max_length=2000)

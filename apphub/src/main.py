@@ -35,6 +35,7 @@ from src.core.logger import clear_logging_context, logger, set_request_id
 from src.core.request_auth import has_valid_internal_gateway_auth, require_operator_session
 from src.schemas.errorResponse import ErrorResponse
 from src.services.apps_stream_cache import apps_stream_cache
+from src.services.ai_mcp import ensure_ai_mcp_token
 from src.services.platform_readiness import PlatformReadinessService
 from src.services.product_runtime_state import read_release_channel
 from src.services.release_checker import ReleaseVersionChecker
@@ -92,6 +93,10 @@ async def _lifespan(_app: FastAPI):
     # host-access.sqlite is lazily created on first use; initialize it eagerly
     # so a fresh cloud boot can reach the fully-ready state.
     api_host_access._get_host_access_service()._ensure_storage()
+    try:
+        ensure_ai_mcp_token()
+    except OSError:
+        logger.warning("Unable to initialize the AI MCP token file")
     # The container filesystem is rebuilt from the image on every upgrade, so the cron entries for
     # container scheduled tasks — the platform's own maintenance jobs included — have to be
     # restored here; this also seeds the platform tasks when they are missing.
@@ -233,6 +238,7 @@ app.include_router(api_backup.router, tags=["backup"])
 app.include_router(api_settings.router, tags=["settings"], dependencies=operator_session)
 app.include_router(api_settings.internal_router, tags=["settings-internal"])
 app.include_router(api_ai.router, tags=["ai"], dependencies=operator_session)
+app.include_router(api_ai.internal_router, tags=["ai-internal"])
 app.include_router(api_compose_app.router, tags=["compose-apps"])
 app.include_router(api_appstore_sync.router, tags=["appstore-sync"], dependencies=operator_session)
 app.include_router(api_setup_wizard.router, tags=["setup-wizard"])

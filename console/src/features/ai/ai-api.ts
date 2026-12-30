@@ -3,6 +3,7 @@ import type { AiPageContext } from './ai-page-context'
 export const ASK_AI_AGENT_ID = 'websoft9'
 
 export type AiScope = 'global' | 'appstore' | 'myapps'
+export type AiPermissionMode = 'ask' | 'auto'
 
 export type AiModel = {
     provider_id: string
@@ -157,6 +158,7 @@ export type AiAttemptStatus = {
 export type AiSession = {
     id: string
     agent_id?: string
+    permission_mode?: AiPermissionMode
     scope: AiScope
     endpoint_id: number | null
     app_id: string | null
@@ -188,9 +190,29 @@ export type AiMessage = {
     attachments?: AiMessageAttachment[]
 }
 
+export type AiPermissionRequest = {
+    id: string
+    session_id: string
+    action: string
+    tool_name?: string
+    risk_level?: string | null
+    resources: string[]
+    input: Record<string, unknown>
+    source?: Record<string, unknown> | null
+    message?: string | null
+}
+
+export type AiPermissionDecision = 'once' | 'always' | 'reject'
+
+export type AiSessionPermissions = {
+    permission_mode: AiPermissionMode
+    permissions: AiPermissionRequest[]
+}
+
 export type AiChatPayload = {
     session_id?: string
     agent_id?: string
+    permission_mode?: AiPermissionMode
     message: string
     query?: string
     locale?: string
@@ -234,6 +256,9 @@ export const AI_ERROR_CODES = new Set([
     'AI_PROVIDER_AUTH',
     'AI_TIMEOUT',
     'AI_ABORTED',
+    'AI_PERMISSION_NOT_FOUND',
+    'AI_PERMISSION_CONFLICT',
+    'AI_PERMISSION_EXPLICIT_REQUIRED',
     'AI_ERROR',
 ])
 
@@ -527,6 +552,27 @@ export async function fetchAiMessages(sessionId: string) {
     return payload.messages
 }
 
+export function fetchAiSessionPermissions(sessionId: string) {
+    return requestJson<AiSessionPermissions>(
+        `/api/ai/sessions/${encodeURIComponent(sessionId)}/permissions`,
+    )
+}
+
+export function replyAiPermission(
+    sessionId: string,
+    requestId: string,
+    decision: AiPermissionDecision,
+    message?: string,
+) {
+    return requestJson<{ ok: boolean }>(
+        `/api/ai/sessions/${encodeURIComponent(sessionId)}/permissions/${encodeURIComponent(requestId)}/reply`,
+        {
+            method: 'POST',
+            body: JSON.stringify({ decision, ...(message ? { message } : {}) }),
+        },
+    )
+}
+
 export function abortAiChat(sessionId: string) {
     return requestJson<{ ok: boolean }>('/api/ai/abort', {
         method: 'POST',
@@ -536,7 +582,7 @@ export function abortAiChat(sessionId: string) {
 
 export function updateAiSession(
     sessionId: string,
-    payload: { title?: string; pinned?: boolean },
+    payload: { title?: string; pinned?: boolean; permission_mode?: AiPermissionMode },
 ) {
     return requestJson<AiSession>(`/api/ai/sessions/${encodeURIComponent(sessionId)}`, {
         method: 'PATCH',

@@ -1042,7 +1042,7 @@
 
 .myapps-access-domain-list {
     display: grid;
-    grid-template-columns: 24px minmax(0, max-content) minmax(0, 1fr);
+    grid-template-columns: 24px minmax(0, 1fr) max-content;
     align-items: center;
     column-gap: 4px;
     row-gap: 6px;
@@ -1050,7 +1050,7 @@
 }
 
 .myapps-access-domain-list.has-root-actions {
-    grid-template-columns: 24px minmax(0, max-content) 24px minmax(0, 1fr);
+    grid-template-columns: 24px minmax(0, 1fr) 24px max-content;
 }
 
 .myapps-access-domain-list .myapps-domain-https-cell {
@@ -1059,14 +1059,16 @@
 }
 
 .myapps-access-domain-list .myapps-access-address-link {
-    display: inline-flex;
-    align-items: center;
+    display: block;
+    align-self: center;
     min-width: 0;
+    max-width: 100%;
     min-height: 24px;
     padding-right: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    line-height: 24px;
 }
 
 .myapps-access-domain-list .myapps-domain-action-tooltip {
@@ -1090,6 +1092,7 @@
 .myapps-access-domain-list .myapps-access-domain-cell-actions {
     justify-self: end;
     align-self: center;
+    min-width: max-content;
 }
 
 .myapps-access-domain-separator {

@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import subprocess
 
 import pytest
 
@@ -57,7 +56,9 @@ class FakeClient:
                     {"action": "*", "resource": "*", "effect": "deny"},
                     {"action": "skill", "resource": "websoft9", "effect": "allow"},
                     {"action": "skill", "resource": "appstore", "effect": "allow"},
+                    {"action": "skill", "resource": "app-install", "effect": "allow"},
                     {"action": "skill", "resource": "myapps", "effect": "allow"},
+                    {"action": "skill", "resource": "app-access", "effect": "allow"},
                 ],
             },
             {
@@ -69,7 +70,9 @@ class FakeClient:
                     {"action": "*", "resource": "*", "effect": "deny"},
                     {"action": "skill", "resource": "websoft9", "effect": "allow"},
                     {"action": "skill", "resource": "appstore", "effect": "allow"},
+                    {"action": "skill", "resource": "app-install", "effect": "allow"},
                     {"action": "skill", "resource": "myapps", "effect": "allow"},
+                    {"action": "skill", "resource": "app-access", "effect": "allow"},
                 ],
             },
         ]
@@ -77,7 +80,9 @@ class FakeClient:
             {"id": "browser", "name": "Browser", "description": "Browser skill"},
             {"id": "websoft9", "name": "Websoft9", "description": "Platform skill"},
             {"id": "appstore", "name": "App Store", "description": "App Store skill"},
+            {"id": "app-install", "name": "App Install", "description": "App Install skill"},
             {"id": "myapps", "name": "My Apps", "description": "My Apps skill"},
+            {"id": "app-access", "name": "App Access", "description": "App Access skill"},
         ]
         self.integrations = [
             {
@@ -126,6 +131,11 @@ class FakeClient:
         self.created_models: list[dict] = []
         self.created_agents: list[str] = []
         self.reload_count = 0
+        self.session_metadata: dict[str, dict] = {}
+        self.session_permissions: dict[str, list[dict]] = {}
+        self.permission_updates: list[tuple[str, list[dict] | None, dict | None]] = []
+        self.pending_permissions: dict[str, list[dict]] = {}
+        self.permission_replies: list[tuple[str, str, str, str | None]] = []
 
     def is_available(self):
         return self.available
@@ -232,8 +242,11 @@ class FakeClient:
         self.created_sessions += 1
         self.created_models.append(dict(model))
         self.created_agents.append(agent)
+        session_id = f"os_{self.created_sessions}"
+        self.session_metadata[session_id] = metadata
+        self.session_permissions[session_id] = []
         return {
-            "id": f"os_{self.created_sessions}",
+            "id": session_id,
             "title": title,
             "agent": agent,
             "model": model,
@@ -241,7 +254,37 @@ class FakeClient:
         }
 
     def get_session(self, session_id):
-        return {"id": session_id}
+        return {
+            "id": session_id,
+            "metadata": self.session_metadata.get(session_id),
+            "permissions": self.session_permissions.get(session_id),
+        }
+
+    def update_session_config(self, session_id, *, permissions=None, metadata=None):
+        self.permission_updates.append((session_id, permissions, metadata))
+        if permissions is not None:
+            self.session_permissions[session_id] = [dict(item) for item in permissions]
+        if metadata is not None:
+            self.session_metadata[session_id] = dict(metadata)
+
+    def list_session_permissions(self, session_id):
+        return [dict(item) for item in self.pending_permissions.get(session_id, [])]
+
+    def get_session_permission(self, session_id, request_id):
+        return next(
+            (
+                dict(item)
+                for item in self.pending_permissions.get(session_id, [])
+                if item.get("id") == request_id
+            ),
+            None,
+        )
+
+    def reply_session_permission(self, session_id, request_id, decision, *, message=None):
+        self.permission_replies.append((session_id, request_id, decision, message))
+        self.pending_permissions[session_id] = [
+            item for item in self.pending_permissions.get(session_id, []) if item.get("id") != request_id
+        ]
 
     def delete_session(self, session_id):
         self.deleted.append(session_id)
@@ -467,7 +510,13 @@ def test_agents_and_skills_expose_current_opencode_capability(tmp_path):
     ]
 
     skills = service.list_skills()
-    assert [item["id"] for item in skills] == ["websoft9", "appstore", "myapps"]
+    assert [item["id"] for item in skills] == [
+        "websoft9",
+        "appstore",
+        "app-install",
+        "myapps",
+        "app-access",
+    ]
     assert all(item["enabled"] for item in skills)
     assert all("description" in item for item in skills)
 
@@ -1047,11 +1096,9 @@ def test_session_can_be_renamed_and_pinned(tmp_path):
 
 
 def test_context_builder_myapps_list_uses_sanitized_apps(tmp_path):
-    def runner(command, timeout):
-        assert command[:3] == ["websoft9", "app", "list"]
-        payload = {
-            "ok": True,
-            "data": {
+    class Provider:
+        def list_apps(self):
+            return {
                 "items": [
                     {
                         "app_id": "demo-app",
@@ -1069,11 +1116,9 @@ def test_context_builder_myapps_list_uses_sanitized_apps(tmp_path):
                 ],
                 "total": 1,
                 "warnings": ["failed at 59.82.83.233"],
-            },
-        }
-        return subprocess.CompletedProcess(command, 0, json.dumps(payload), "")
+            }
 
-    context = AiContextBuilder(runner=runner).build("myapps")
+    context = AiContextBuilder(provider=Provider()).build("myapps")
     serialized = json.dumps(context, ensure_ascii=False)
     assert context["view"] == "list"
     assert context["apps"][0]["app_id"] == "demo-app"
@@ -1082,58 +1127,129 @@ def test_context_builder_myapps_list_uses_sanitized_apps(tmp_path):
     assert "[ip]" in serialized
 
 
-def test_context_builder_never_sends_raw_logs_env_or_ip_addresses(tmp_path):
-    def runner(command, timeout):
-        assert command[0] == "websoft9"
-        if command[1:3] == ["app", "diagnose"]:
-            payload = {
-                "ok": True,
-                "data": {
-                    "app": {
+def test_history_messages_merges_consecutive_assistant_messages():
+    history = AiAssistantService._history_messages(
+        [
+            {"type": "assistant", "content": [{"type": "text", "text": "Final answer."}]},
+            {"type": "assistant", "content": [{"type": "text", "text": "Let me check the current state."}]},
+            {"type": "synthetic", "text": "context"},
+            {"type": "user", "text": "What is the status?"},
+        ]
+    )
+    assert history == [
+        {"role": "user", "text": "What is the status?"},
+        {"role": "assistant", "text": "Let me check the current state.\n\nFinal answer."},
+    ]
+
+
+def test_context_builder_uses_container_runtime_status_for_apps():
+    class Provider:
+        def list_apps(self):
+            return {
+                "items": [
+                    {
                         "app_id": "demo-app",
                         "endpoint_id": 1,
+                        "type": "store",
                         "status": {"code": 1, "name": "active"},
-                        "env": {"MYSQL_PASSWORD": "secret"},
-                        "error": None,
-                    },
-                    "evidence": [
-                        {
-                            "source": "containers",
-                            "status": "collected",
-                            "data": [
-                                {
-                                    "id": "hidden",
-                                    "name": "demo-app",
-                                    "image": "demo:1",
-                                    "state": "running",
-                                    "status": "Up",
-                                    "health": None,
-                                    "exit_code": 0,
-                                    "oom_killed": False,
-                                    "restart_count": 0,
-                                }
-                            ],
-                        },
-                        {
-                            "source": "container_logs:demo-app",
-                            "status": "collected",
-                            "data": [
-                                {
-                                    "stream": "stdout",
-                                    "text": "Mozilla/5.0 secret from 59.82.83.233 password=abc",
-                                }
-                            ],
-                        },
-                    ],
-                    "findings": [],
-                    "warnings": ["temporary failure at 59.82.83.233"],
-                },
+                        "runtime_status": "inactive",
+                        "app_name": "wordpress",
+                        "version": "7.1",
+                        "proxy_enabled": True,
+                        "published_ports": [
+                            {"private_port": 3306, "public_port": 9002, "protocol": "tcp"}
+                        ],
+                    }
+                ],
+                "total": 1,
+                "warnings": [],
             }
-        else:
-            raise AssertionError(f"unexpected command: {command}")
-        return subprocess.CompletedProcess(command, 0, json.dumps(payload), "")
 
-    builder = AiContextBuilder(runner=runner)
+        def diagnose_app(self, app_id, endpoint_id=None, *, lines=1, locale="en"):
+            assert (app_id, endpoint_id, lines, locale) == ("demo-app", 1, 1, "en")
+            return {
+                "app": {
+                    "app_id": "demo-app",
+                    "endpoint_id": 1,
+                    "type": "store",
+                    "status": {"code": 1, "name": "active"},
+                    "app_name": "wordpress",
+                    "version": "7.1",
+                    "proxy_enabled": True,
+                },
+                "evidence": [
+                    {
+                        "source": "containers",
+                        "status": "collected",
+                        "data": [
+                            {
+                                "name": "demo-app",
+                                "state": "exited",
+                                "status": "Exited (0)",
+                            }
+                        ],
+                    }
+                ],
+                "findings": [],
+                "warnings": [],
+            }
+
+    builder = AiContextBuilder(provider=Provider())
+    listed = builder.build("myapps")
+    assert listed["apps"][0]["status"] == {"code": 2, "name": "inactive"}
+    assert listed["apps"][0]["published_ports"] == [
+        {"protocol": "tcp", "private_port": 3306, "public_port": 9002}
+    ]
+    detail = builder.build("myapps", app_id="demo-app", endpoint_id=1)
+    assert detail["app"]["status"] == {"code": 2, "name": "inactive"}
+
+
+def test_context_builder_never_sends_raw_logs_env_or_ip_addresses(tmp_path):
+    class Provider:
+        def diagnose_app(self, app_id, endpoint_id=None, *, lines=1, locale="en"):
+            assert (app_id, endpoint_id, lines, locale) == ("demo-app", 1, 1, "en")
+            return {
+                "app": {
+                    "app_id": "demo-app",
+                    "endpoint_id": 1,
+                    "status": {"code": 1, "name": "active"},
+                    "env": {"MYSQL_PASSWORD": "secret"},
+                    "error": None,
+                },
+                "evidence": [
+                    {
+                        "source": "containers",
+                        "status": "collected",
+                        "data": [
+                            {
+                                "id": "hidden",
+                                "name": "demo-app",
+                                "image": "demo:1",
+                                "state": "running",
+                                "status": "Up",
+                                "health": None,
+                                "exit_code": 0,
+                                "oom_killed": False,
+                                "restart_count": 0,
+                            }
+                        ],
+                    },
+                    {
+                        "source": "container_logs:demo-app",
+                        "status": "collected",
+                        "data": [
+                            {
+                                "stream": "stdout",
+                                "text": "Mozilla/5.0 secret from 59.82.83.233 password=abc",
+                            }
+                        ],
+                    },
+                ],
+                "findings": [],
+                "warnings": ["temporary failure at 59.82.83.233"],
+            }
+
+    builder = AiContextBuilder(provider=Provider())
     context = builder.build("myapps", app_id="demo-app", endpoint_id=1)
     serialized = json.dumps(context, ensure_ascii=False)
     assert context["app"]["app_id"] == "demo-app"
@@ -1145,113 +1261,490 @@ def test_context_builder_never_sends_raw_logs_env_or_ip_addresses(tmp_path):
     assert "[ip]" in serialized
 
 
-def test_chat_context_includes_current_page_and_cross_domain_data():
-    def runner(command, timeout):
-        assert command[0] == "websoft9"
-        if command[1:3] == ["overview", "status"]:
-            payload = {
-                "ok": True,
-                "data": {
-                    "product": {"version": "2.4.7"},
-                    "apps": {"installed_count": 1},
-                    "services": {"total_count": 5},
-                    "runtime": {"available": True},
-                    "host_runtime": {},
-                    "alerts": [],
-                },
-            }
-        elif command[1:3] == ["app", "list"]:
-            payload = {
-                "ok": True,
-                "data": {
-                    "items": [
-                        {
-                            "app_id": "demo-app",
-                            "endpoint_id": 1,
-                            "type": "store",
-                            "status": {"code": 4, "name": "error"},
-                            "app_name": "wordpress",
-                            "version": "7.1",
-                        }
-                    ],
-                    "total": 1,
-                    "warnings": [],
-                },
-            }
-        elif command[1:3] == ["appstore", "search"]:
-            payload = {
-                "ok": True,
-                "data": {
-                    "items": [
-                        {
-                            "key": "woocommerce",
-                            "trademark": "WooCommerce",
-                            "summary": "电商平台",
-                            "origin": "official",
-                            "is_web_app": True,
-                            "vm_memory": "512M",
-                        }
-                    ],
-                    "total": 1,
-                    "warnings": [],
-                },
-            }
-        elif command[1:3] == ["app", "diagnose"]:
-            payload = {
-                "ok": True,
-                "data": {
-                    "app": {
-                        "app_id": "demo-app",
-                        "endpoint_id": 1,
-                        "app_name": "wordpress",
-                        "status": {"code": 4, "name": "error"},
-                    },
-                    "evidence": [
-                        {
-                            "source": "containers",
-                            "status": "collected",
-                            "data": [
-                                {
-                                    "name": "demo-app",
-                                    "image": "demo:1",
-                                    "state": "exited",
-                                    "status": "Exited",
-                                    "exit_code": 1,
-                                }
-                            ],
-                        }
-                    ],
-                    "findings": [
-                        {
-                            "code": "CONTAINER_EXITED",
-                            "severity": "error",
-                            "summary": "Container exited",
-                            "next_steps": ["Check logs"],
-                        }
-                    ],
-                    "warnings": [],
-                },
-            }
-        else:
-            raise AssertionError(f"unexpected command: {command}")
-        return subprocess.CompletedProcess(command, 0, json.dumps(payload), "")
+def test_chat_context_keeps_only_page_context_for_mcp_tools():
+    class Provider:
+        def __getattr__(self, name):
+            raise AssertionError(f"unexpected provider call: {name}")
 
-    builder = AiContextBuilder(runner=runner)
+    builder = AiContextBuilder(provider=Provider())
     context = builder.build_chat_context(
         page_context={"page": "myapp_detail", "app_id": "demo-app", "endpoint_id": 1},
         message="Why did this app fail?",
         locale="zh",
     )
-    assert context["current_page"] == {
-        "page": "myapp_detail",
-        "app_id": "demo-app",
-        "endpoint_id": 1,
+    assert context == {
+        "current_page": {
+            "page": "myapp_detail",
+            "app_id": "demo-app",
+            "endpoint_id": 1,
+        }
     }
-    assert context["platform"]["product"]["version"] == "2.4.7"
-    assert context["installed_apps"]["apps"][0]["app_id"] == "demo-app"
-    assert context["app_detail"]["app"]["app_id"] == "demo-app"
-    assert context["app_detail"]["containers"][0]["state"] == "exited"
-    assert context["appstore"]["catalog"][0]["key"] == "woocommerce"
+    assert "platform" not in context
+    assert "installed_apps" not in context
+    assert "app_detail" not in context
+    assert "appstore" not in context
+
+
+def test_context_builder_appstore_search_returns_sanitized_items():
+    calls = {}
+
+    class Provider:
+        def search_appstore(self, *, query="", locale="en", limit=50):
+            calls.update(query=query, locale=locale, limit=limit)
+            return {
+                "items": [
+                    {
+                        "key": "wordpress",
+                        "trademark": "WordPress",
+                        "summary": "Blog platform at 59.82.83.233",
+                        "origin": "official",
+                        "is_web_app": True,
+                        "default_scheme": "http",
+                        "vm_memory": "512M",
+                        "editions": [
+                            {
+                                "dist": "community",
+                                "versions": ["7.1", "59.82.83.233"],
+                            }
+                        ],
+                    }
+                ],
+                "total": 1,
+                "warnings": ["temporary failure at 59.82.83.233"],
+            }
+
+    result = AiContextBuilder(provider=Provider()).search_appstore(
+        query="wordpress",
+        locale="zh",
+        limit=5,
+    )
+    serialized = json.dumps(result, ensure_ascii=False)
+    assert calls == {"query": "wordpress", "locale": "zh", "limit": 5}
+    assert result["scope"] == "appstore"
+    assert result["query"] == "wordpress"
+    assert result["total"] == 1
+    assert result["items"][0]["key"] == "wordpress"
+    assert "59.82.83.233" not in serialized
+    assert "[ip]" in serialized
+
+
+def test_context_builder_platform_services_and_logs_are_sanitized():
+    calls = {}
+
+    class Provider:
+        def list_services(self):
+            return {
+                "services": [
+                    {
+                        "key": "apphub-api",
+                        "label": "AppHub",
+                        "description": "API token=service-secret",
+                        "runtime_state": "running",
+                        "runtime_detail": "running",
+                        "health_state": "healthy",
+                        "updated_at": "2026-12-30T00:00:00Z",
+                        "indicators": [
+                            {
+                                "key": "health-endpoint",
+                                "status": "ok",
+                                "value": "HTTP 200 at 59.82.83.233",
+                            }
+                        ],
+                    }
+                ],
+                "warnings": [],
+            }
+
+        def get_logs(
+            self,
+            *,
+            source="runtime",
+            service_key=None,
+            level=None,
+            keyword=None,
+            time_range="1h",
+            limit=50,
+        ):
+            calls.update(
+                source=source,
+                service_key=service_key,
+                level=level,
+                keyword=keyword,
+                time_range=time_range,
+                limit=limit,
+            )
+            return {
+                "source": source,
+                "available": True,
+                "entries": [
+                    {
+                        "timestamp": "2026-12-30T00:00:00Z",
+                        "level": "ERR",
+                        "source": "gitea.log",
+                        "message": "password=abc failed from 59.82.83.233",
+                        "raw": "raw-secret-line",
+                    },
+                    {
+                        "timestamp": "2026-12-30T00:01:00Z",
+                        "level": "INF",
+                        "source": "gitea.log",
+                        "message": "started",
+                    },
+                ],
+                "warnings": ["temporary failure at 59.82.83.233"],
+            }
+
+    builder = AiContextBuilder(provider=Provider())
+    services = builder.read_platform_services()
+    services_serialized = json.dumps(services, ensure_ascii=False)
+    assert services["services"][0]["key"] == "apphub-api"
+    assert services["services"][0]["indicators"][0]["status"] == "ok"
+    assert "service-secret" not in services_serialized
+    assert "59.82.83.233" not in services_serialized
+    assert "[ip]" in services_serialized
+
+    logs = builder.read_platform_logs(
+        source="service",
+        service_key="gitea",
+        level="error",
+        keyword="failed",
+        time_range="24h",
+        limit=1,
+    )
+    logs_serialized = json.dumps(logs, ensure_ascii=False)
+    assert calls == {
+        "source": "service",
+        "service_key": "gitea",
+        "level": "error",
+        "keyword": "failed",
+        "time_range": "24h",
+        "limit": 1,
+    }
+    assert logs["truncated"] is True
+    assert len(logs["entries"]) == 1
+    assert logs["entries"][0]["level"] == "error"
+    assert "raw-secret-line" not in logs_serialized
+    assert "password=abc" not in logs_serialized
+    assert "59.82.83.233" not in logs_serialized
+    assert "[ip]" in logs_serialized
+
+
+def test_context_builder_databases_and_backups_are_sanitized_and_limited():
+    calls = {}
+
+    class Provider:
+        def list_apps(self):
+            return {
+                "items": [{"app_id": "wordpress-1", "endpoint_id": 1}],
+                "total": 1,
+                "warnings": [],
+            }
+
+        def get_databases(self, app_id, endpoint_id=None):
+            calls["databases"] = (app_id, endpoint_id)
+            return {
+                "app_id": app_id,
+                "declaration": "v2",
+                "external_active": False,
+                "components": [
+                    {
+                        "id": "mysql",
+                        "driver": "mysql",
+                        "service": "mysql",
+                        "mode": "internal",
+                        "host": "10.20.30.40",
+                        "port": 3306,
+                        "names": ["wordpress"],
+                        "accounts": [{"user": "root", "password": "db-secret"}],
+                        "auth": "password",
+                        "tools": [{"label": "phpMyAdmin", "app_key": "phpmyadmin"}],
+                        "unknown_fields": [],
+                    }
+                ],
+                "warnings": [],
+            }
+
+        def list_backups(self, app_id=None):
+            calls["backups"] = app_id
+            return {
+                "app_id": app_id,
+                "items": [
+                    {
+                        "short_id": "old12345",
+                        "time": "2026-12-29T00:00:00Z",
+                        "tags": ["wordpress-1"],
+                        "paths": ["/secret/path"],
+                        "hostname": "internal-host",
+                        "username": "root",
+                        "summary": {
+                            "total_bytes_processed": 2048,
+                            "total_files_processed": 12,
+                            "files_new": 3,
+                        },
+                    },
+                    {
+                        "short_id": "new67890",
+                        "time": "2026-12-30T00:00:00Z",
+                        "tags": ["wordpress-1"],
+                        "summary": {"total_bytes_processed": 1024, "total_files_processed": 2},
+                    },
+                ],
+                "warnings": [],
+            }
+
+    builder = AiContextBuilder(provider=Provider())
+    databases = builder.read_app_databases("wordpress-1", endpoint_id=1)
+    databases_serialized = json.dumps(databases, ensure_ascii=False)
+    assert calls["databases"] == ("wordpress-1", 1)
+    assert databases["components"][0]["id"] == "mysql"
+    assert databases["components"][0]["names"] == ["wordpress"]
+    assert "accounts" not in databases["components"][0]
+    assert "db-secret" not in databases_serialized
+    assert "root" not in databases_serialized
+    assert "10.20.30.40" not in databases_serialized
+    assert "[ip]" in databases_serialized
+
+    backups = builder.read_backups(app_id="wordpress-1", limit=1)
+    backups_serialized = json.dumps(backups, ensure_ascii=False)
+    assert calls["backups"] == "wordpress-1"
+    assert backups["total"] == 2
+    assert backups["limit"] == 1
+    assert len(backups["items"]) == 1
+    assert backups["items"][0]["snapshot_id"] == "new67890"
+    assert backups["items"][0]["total_bytes_processed"] == 1024
+    assert "/secret/path" not in backups_serialized
+    assert "internal-host" not in backups_serialized
+    assert "paths" not in backups_serialized
+    assert "hostname" not in backups_serialized
+    assert "username" not in backups_serialized
+
+
+def test_context_builder_app_access_is_sanitized():
+    calls = {}
+
+    class Provider:
+        def list_apps(self):
+            return {
+                "items": [{"app_id": "wordpress-1", "endpoint_id": 1}],
+                "total": 1,
+                "warnings": [],
+            }
+
+        def get_app_access(self, app_id, endpoint_id=None):
+            calls["access"] = (app_id, endpoint_id)
+            return {
+                "app_id": app_id,
+                "requires_definition": False,
+                "profile": {
+                    "enabled": True,
+                    "default_scheme": "https",
+                    "forward_scheme": "http",
+                    "require_https": True,
+                    "forward_host": "10.20.30.40",
+                },
+                "service_entries": [
+                    {
+                        "role": "web",
+                        "url": "https://10.20.30.40/wp-admin",
+                        "direct_url": "http://10.20.30.41:8080/",
+                    }
+                ],
+                "service_groups": [
+                    {
+                        "service": "wordpress",
+                        "protocol": "tcp",
+                        "container_port": 80,
+                        "mapped_port": 8080,
+                        "roles": ["web", "admin"],
+                        "primary_domain": "wp.example.test",
+                        "external_address": "http://10.20.30.42:8080",
+                        "internal_address": "wordpress-1:80",
+                        "usage": "web-admin",
+                        "bindings": [{"id": 1, "domain_names": ["wp.example.test"]}],
+                    }
+                ],
+                "proxy_hosts": [
+                    {
+                        "id": 1,
+                        "domain_names": ["wp.example.test"],
+                        "forward_scheme": "http",
+                        "forward_host": "10.20.30.43",
+                        "forward_port": 80,
+                        "ssl_forced": True,
+                    }
+                ],
+                "credentials": [{"field": "password", "note": "secret-credential"}],
+                "cli_commands": [{"id": "read", "command": "cat /secret/key"}],
+                "warnings": [],
+            }
+
+    result = AiContextBuilder(provider=Provider()).read_app_access("wordpress-1", endpoint_id=1)
+    serialized = json.dumps(result, ensure_ascii=False)
+    assert calls["access"] == ("wordpress-1", 1)
+    assert result["entries"][0]["role"] == "web"
+    assert result["services"][0]["container_port"] == 80
+    assert result["services"][0]["mapped_port"] == 8080
+    assert result["domains"][0]["domain_names"] == ["wp.example.test"]
+    assert result["domains"][0]["ssl_forced"] is True
+    for internal in ("credentials", "cli_commands", "secret-credential", "/secret/key", "bindings"):
+        assert internal not in serialized
+    assert "forward_host" not in result["profile"]
+    assert "10.20.30." not in serialized
+    assert "[ip]" in serialized
+
+
+def test_context_builder_scheduled_tasks_are_owner_scoped_and_sanitized():
+    calls = {}
+
+    class Provider:
+        def list_scheduled_tasks(self, owner_id):
+            calls["owner"] = owner_id
+            return {
+                "tasks": [
+                    {
+                        "task_id": "task-1",
+                        "name": "Nightly backup",
+                        "target": "container",
+                        "schedule": "0 2 * * *",
+                        "timezone": "UTC",
+                        "enabled": True,
+                        "last_run_at": "2026-12-29T02:00:00Z",
+                        "last_status": "success",
+                        "next_run_at": "2026-12-31T02:00:00Z",
+                        "origin": "user",
+                        "command": "curl token=task-secret",
+                        "script_path": "/secret/task.sh",
+                        "execution_path": "/secret/path",
+                        "profile_id": "profile-secret",
+                    }
+                ],
+                "system_tasks": [
+                    {
+                        "task_id": "system:log-cleanup",
+                        "name": "Log Cleanup",
+                        "schedule": "daily",
+                        "enabled": True,
+                        "last_status": "success",
+                    }
+                ],
+            }
+
+    result = AiContextBuilder(provider=Provider()).read_scheduled_tasks(owner_id="owner-1")
+    serialized = json.dumps(result, ensure_ascii=False)
+    assert calls == {"owner": "owner-1"}
+    assert result["tasks"][0]["task_id"] == "task-1"
+    assert result["tasks"][0]["name"] == "Nightly backup"
+    assert result["tasks"][0]["enabled"] is True
+    assert result["system_tasks"][0]["name"] == "Log Cleanup"
+    for internal in (
+        "task-secret",
+        "/secret/task.sh",
+        "/secret/path",
+        "profile-secret",
+        "command",
+        "script_path",
+        "execution_path",
+        "profile_id",
+    ):
+        assert internal not in serialized
+
+
+def test_context_builder_volumes_settings_and_upgrade_are_sanitized():
+    calls = {}
+
+    class Provider:
+        def list_apps(self):
+            return {"items": [{"app_id": "wordpress-1", "endpoint_id": 1}], "total": 1, "warnings": []}
+
+        def get_app_volumes(self, app_id, endpoint_id=None):
+            calls["volumes"] = (app_id, endpoint_id)
+            return {
+                "app_id": app_id,
+                "items": [
+                    {
+                        "Name": "wp-data",
+                        "Driver": "local",
+                        "Scope": "local",
+                        "CreatedAt": "2026-12-30T00:00:00Z",
+                        "Mountpoint": "/var/lib/docker/volumes/wp-data/_data",
+                        "Labels": {"password": "volume-secret"},
+                        "Portainer": {"ResourceID": "secret-id"},
+                    }
+                ],
+            }
+
+        def get_settings_summary(self):
+            return {
+                "groups": [
+                    {
+                        "id": "network",
+                        "items": [
+                            {
+                                "group": "platform_gateway",
+                                "key": "bound_domain",
+                                "value": "https://10.20.30.40",
+                                "sensitive": False,
+                                "masked": False,
+                                "metadata": {"cert_path": "/secret/cert.pem"},
+                            },
+                            {
+                                "group": "api",
+                                "key": "api_key",
+                                "value": "setting-secret",
+                                "sensitive": True,
+                                "masked": True,
+                            },
+                        ],
+                    }
+                ]
+            }
+
+        def get_upgrade_status(self):
+            return {
+                "current_version": "2.4.7",
+                "channel": "dev",
+                "state": "failed",
+                "detail": "failed at 10.20.30.41 token=upgrade-secret",
+                "last_failure": "failure token=failure-secret",
+                "log_path": "/secret/upgrade.log",
+                "run_id": "secret-run-id",
+                "exit_code": 1,
+            }
+
+    builder = AiContextBuilder(provider=Provider())
+    volumes = builder.read_app_volumes("wordpress-1", endpoint_id=1)
+    volumes_serialized = json.dumps(volumes, ensure_ascii=False)
+    assert calls["volumes"] == ("wordpress-1", 1)
+    assert volumes["items"][0]["name"] == "wp-data"
+    assert "Mountpoint" not in volumes_serialized
+    assert "/var/lib/docker" not in volumes_serialized
+    assert "volume-secret" not in volumes_serialized
+    assert "ResourceID" not in volumes_serialized
+
+    settings = builder.read_settings_summary()
+    settings_serialized = json.dumps(settings, ensure_ascii=False)
+    assert settings["groups"][0]["items"] == [
+        {"group": "platform_gateway", "key": "bound_domain", "value": "https://[ip]"}
+    ]
+    assert "setting-secret" not in settings_serialized
+    assert "/secret/cert.pem" not in settings_serialized
+    assert "metadata" not in settings_serialized
+    assert "10.20.30.40" not in settings_serialized
+
+    upgrade = builder.read_upgrade_status()
+    upgrade_serialized = json.dumps(upgrade, ensure_ascii=False)
+    assert upgrade["state"] == "failed"
+    assert upgrade["current_version"] == "2.4.7"
+    assert upgrade["detail"].startswith("failed")
+    assert "upgrade-secret" not in upgrade_serialized
+    assert "failure-secret" not in upgrade_serialized
+    assert "/secret/upgrade.log" not in upgrade_serialized
+    assert "secret-run-id" not in upgrade_serialized
+    assert "log_path" not in upgrade_serialized
+    assert "run_id" not in upgrade_serialized
+    assert "exit_code" not in upgrade_serialized
+    assert "10.20.30.41" not in upgrade_serialized
+    assert "[ip]" in upgrade_serialized
 
 
 def test_prepare_chat_forwards_page_context_to_unified_builder(tmp_path):
@@ -1268,3 +1761,140 @@ def test_prepare_chat_forwards_page_context_to_unified_builder(tmp_path):
     assert '"page":"dashboard"' in plan["context_text"]
     assert "prioritize current_page" in plan["context_text"]
     assert "appstore" in plan["context_text"]
+
+
+def test_chat_stream_forwards_opencode_permission_requests(tmp_path):
+    client = FakeClient()
+    service = make_service(tmp_path, client)
+    plan = service.prepare_chat(
+        "owner-1",
+        {"scope": "global", "message": "start demo app"},
+    )
+    opencode_session_id = plan["opencode_session_id"]
+    client.events = [
+        {
+            "type": "permission.asked",
+            "data": {
+                "id": "per_1",
+                "sessionID": opencode_session_id,
+                "action": "websoft9_apps_start",
+                "resources": ["*"],
+                "metadata": {"input": {"app_id": "demo-app", "endpoint_id": 1}},
+                "source": {"type": "tool", "messageID": "msg_1", "id": "call_1"},
+            },
+        },
+        {
+            "type": "permission.replied",
+            "data": {"sessionID": opencode_session_id, "requestID": "per_1", "reply": "once"},
+        },
+        {"type": "session.text.started", "data": {"sessionID": opencode_session_id}},
+        {"type": "session.text.delta", "data": {"sessionID": opencode_session_id, "delta": "started"}},
+        {"type": "session.execution.succeeded", "data": {"sessionID": opencode_session_id}},
+    ]
+
+    frames = list(service.stream_chat(plan))
+    events = [parse_sse(frame) for frame in frames]
+    session_event = next(data for event, data in events if event == "session")
+    assert session_event["permission_mode"] == "ask"
+    required = [data for event, data in events if event == "permission.required"]
+    assert len(required) == 1
+    permission = required[0]["permission"]
+    assert permission["id"] == "per_1"
+    assert permission["tool_name"] == "apps.start"
+    assert permission["risk_level"] == "R1"
+    assert permission["input"] == {"app_id": "demo-app", "endpoint_id": 1}
+    resolved = [data for event, data in events if event == "permission.resolved"]
+    assert resolved == [{"request_id": "per_1", "reply": "once"}]
+
+
+def test_session_permission_mode_and_reply_proxy_to_opencode(tmp_path):
+    client = FakeClient()
+    service = make_service(tmp_path, client)
+    created = service.create_session(
+        "owner-1",
+        scope="global",
+        title="Auto mode",
+        permission_mode="auto",
+    )
+    opencode_session_id = f"os_{client.created_sessions}"
+    assert created["permission_mode"] == "auto"
+    rules = client.session_permissions[opencode_session_id]
+    assert {"action": "websoft9_apps_start", "resource": "*", "effect": "allow"} in rules
+
+    updated = service.update_session("owner-1", created["id"], permission_mode="ask")
+    assert updated["permission_mode"] == "ask"
+    assert client.session_metadata[opencode_session_id]["websoft9"]["permission_mode"] == "ask"
+    assert {"action": "websoft9_apps_start", "resource": "*", "effect": "ask"} in client.session_permissions[opencode_session_id]
+
+    client.pending_permissions[opencode_session_id] = [
+        {
+            "id": "per_2",
+            "sessionID": opencode_session_id,
+            "action": "websoft9_apps_start",
+            "resources": ["*"],
+            "metadata": {"input": {"app_id": "demo-app", "endpoint_id": 1}},
+        }
+    ]
+    state = service.get_session_permissions("owner-1", created["id"])
+    assert state["permission_mode"] == "ask"
+    assert state["permissions"][0]["id"] == "per_2"
+    assert state["permissions"][0]["tool_name"] == "apps.start"
+
+    response = service.reply_permission("owner-1", created["id"], "per_2", "always")
+    assert response["ok"] is True
+    assert client.permission_replies == [(opencode_session_id, "per_2", "once", None)]
+    assert {"action": "websoft9_apps_start", "resource": "*", "effect": "allow"} in client.session_permissions[opencode_session_id]
+    assert client.session_metadata[opencode_session_id]["websoft9"]["permission_mode"] == "ask"
+    assert service.get_session_permissions("owner-1", created["id"])["permissions"] == []
+    audit = service.store.list_audit_entries("owner-1")
+    assert audit[0]["event_type"] == "permission_reply"
+    assert audit[0]["tool_name"] == "apps.start"
+    assert audit[0]["decision"] == "always"
+    assert audit[0]["status"] == "succeeded"
+
+    client.pending_permissions[opencode_session_id] = [
+        {
+            "id": "per_3",
+            "sessionID": opencode_session_id,
+            "action": "websoft9_apps_start",
+            "resources": ["*"],
+        }
+    ]
+    service.reply_permission("owner-1", created["id"], "per_3", "reject")
+    assert client.permission_replies[-1] == (
+        opencode_session_id,
+        "per_3",
+        "reject",
+        "The user rejected this action.",
+    )
+
+
+def test_high_risk_permission_cannot_be_always_allowed(tmp_path):
+    client = FakeClient()
+    service = make_service(tmp_path, client)
+    created = service.create_session(
+        "owner-1",
+        scope="global",
+        title="High risk",
+        permission_mode="ask",
+    )
+    opencode_session_id = f"os_{client.created_sessions}"
+    client.pending_permissions[opencode_session_id] = [
+        {
+            "id": "per_r3",
+            "sessionID": opencode_session_id,
+            "action": "websoft9_apps_uninstall",
+            "resources": ["*"],
+            "metadata": {"input": {"app_id": "demo-app", "purge_data": False}},
+        }
+    ]
+    before_permissions = list(client.session_permissions.get(opencode_session_id, []))
+    with pytest.raises(CustomException) as error:
+        service.reply_permission("owner-1", created["id"], "per_r3", "always")
+    assert error.value.code == "AI_PERMISSION_EXPLICIT_REQUIRED"
+    assert client.session_permissions.get(opencode_session_id, []) == before_permissions
+    assert client.permission_replies == []
+
+    response = service.reply_permission("owner-1", created["id"], "per_r3", "once")
+    assert response["ok"] is True
+    assert client.permission_replies == [(opencode_session_id, "per_r3", "once", None)]

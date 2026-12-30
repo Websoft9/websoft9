@@ -156,6 +156,110 @@ class OpenCodeConfigManager:
             return None
         return self._parse_custom_provider(provider_id, providers.get(provider_id))
 
+    def ensure_platform_config(self) -> bool:
+        """Apply the platform-managed MCP, prompts and permissions to runtime config.
+
+        Existing skill visibility choices are preserved; all other platform
+        capabilities (MCP server, system prompt, step limit and MCP permissions)
+        are synchronized from the image template so upgrades pick them up.
+        """
+        if not self.template_path.is_file():
+            return False
+        try:
+            template = self._read_json(self.template_path)
+        except OpenCodeConfigError:
+            return False
+        config = self.read_config()
+        before = json.dumps(config, sort_keys=True, ensure_ascii=False)
+
+        template_mcp = template.get("mcp")
+        template_servers = (
+            template_mcp.get("servers")
+            if isinstance(template_mcp, dict) and isinstance(template_mcp.get("servers"), dict)
+            else {}
+        )
+        has_platform_mcp = "websoft9" in template_servers
+        if isinstance(template_mcp, dict):
+            config["mcp"] = template_mcp
+        template_permissions = template.get("permissions")
+        if isinstance(template_permissions, list) and template_permissions:
+            config["permissions"] = template_permissions
+        for key in ("skills", "default_agent"):
+            if key in template and not config.get(key):
+                config[key] = template[key]
+
+        template_agents = template.get("agents") if isinstance(template.get("agents"), dict) else {}
+        agents = config.get("agents")
+        if not isinstance(agents, dict):
+            agents = {}
+            config["agents"] = agents
+        for agent_id in ("websoft9", "opencode"):
+            template_agent = template_agents.get(agent_id)
+            if not isinstance(template_agent, dict):
+                continue
+            current = agents.get(agent_id)
+            if not isinstance(current, dict):
+                current = dict(template_agent)
+                agents[agent_id] = current
+                continue
+            for field in ("description", "mode", "system", "steps"):
+                if field in template_agent:
+                    current[field] = template_agent[field]
+            if not has_platform_mcp:
+                continue
+            raw_permissions = current.get("permissions")
+            permissions = [
+                dict(item)
+                for item in raw_permissions
+                if isinstance(item, dict)
+            ] if isinstance(raw_permissions, list) else []
+            permissions = [
+                item
+                for item in permissions
+                if not str(item.get("action") or "").startswith("websoft9_")
+            ]
+            template_permissions = template_agent.get("permissions")
+            existing_skill_resources = {
+                str(item.get("resource") or "")
+                for item in permissions
+                if item.get("action") == "skill"
+                and item.get("resource") not in (None, "", "*")
+            }
+            template_skill_rules = [
+                dict(item)
+                for item in template_permissions
+                if isinstance(item, dict)
+                and item.get("action") == "skill"
+                and item.get("resource") not in (None, "", "*")
+            ] if isinstance(template_permissions, list) else []
+            for rule in template_skill_rules:
+                resource = str(rule.get("resource") or "")
+                if resource and resource not in existing_skill_resources:
+                    permissions.append(rule)
+                    existing_skill_resources.add(resource)
+            template_platform_rules = [
+                dict(item)
+                for item in template_permissions
+                if isinstance(item, dict)
+                and str(item.get("action") or "").startswith("websoft9_")
+            ] if isinstance(template_permissions, list) else []
+            if not template_platform_rules:
+                template_platform_rules = [
+                    {
+                        "action": "websoft9_*",
+                        "resource": "*",
+                        "effect": "allow",
+                    }
+                ]
+            permissions.extend(template_platform_rules)
+            current["permissions"] = permissions
+
+        after = json.dumps(config, sort_keys=True, ensure_ascii=False)
+        if after == before:
+            return False
+        self._write_config(config)
+        return True
+
     def ensure_agent_from_template(self, agent_id: str) -> bool:
         """Ensure a built-in agent exists in the runtime OpenCode config."""
         config = self.read_config()

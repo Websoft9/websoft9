@@ -2,9 +2,9 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 文档版本 | 1.1 |
+| 文档版本 | 1.10 |
 | 文档状态 | 评审稿 |
-| 日期 | 2026-12-29 |
+| 日期 | 2026-12-30 |
 | 适用范围 | Websoft9 Console、AppHub、平台 AI（询问 AI）、AI 助手（多 Agent 工作区） |
 | 关联文档 | [系统架构设计](architecture.md)、[CLI 实施设计](cli-implementation-design.md) |
 
@@ -14,6 +14,15 @@
 | --- | --- | --- |
 | 1.0 | 2026-12-29 | 基于平台 AI 与多 Agent 架构讨论整理；替代 2026-12-24 只读首版方案 |
 | 1.1 | 2026-12-29 | 补充 AppHub/Portainer/Gitea/NPM 组件 Provider 能力层及能力汇总边界 |
+| 1.2 | 2026-12-29 | 对齐当前实现：AI 读写工具改为直接服务访问；写操作采用 OpenCode 原生权限审批；更新 MCP 工具、API、SSE 与数据模型 |
+| 1.3 | 2026-12-30 | 接入 `appstore.search` MCP 工具；聊天合成上下文收缩为仅保留页面上下文 |
+| 1.4 | 2026-12-30 | 接入 `platform.services` 与 `platform.logs` MCP 只读工具，支持核心服务健康和受限日志查询 |
+| 1.5 | 2026-12-30 | 接入 `databases.list` 与 `backups.list` MCP 只读工具，支持应用数据库组件和备份快照查询 |
+| 1.6 | 2026-12-30 | 接入 `app_access.get` MCP 只读工具，支持应用访问地址、域名绑定和服务端口查询 |
+| 1.7 | 2026-12-30 | 接入 `scheduled_tasks.list` 只读工具（按当前用户隔离）与 `apps.restart` 写工具；自动模式仅放行 R1/R2 工具 |
+| 1.8 | 2026-12-30 | 接入 `files.volumes`、`settings.summary`、`upgrade.status` 只读工具；新增工具调用/权限审批审计表（schema v9） |
+| 1.9 | 2026-12-30 | 接入应用安装/取消安装/重部署/卸载，以及域名、Root URL、服务端口和 Let's Encrypt 证书管理写工具；R3 卸载始终人工审批 |
+| 1.10 | 2026-12-30 | 将内置 Skill 按搜索/安装/管理/访问拆分为 `websoft9`、`appstore`、`app-install`、`myapps`、`app-access`；空状态推荐问题按应用流程改为扁平推荐 |
 
 ## 摘要
 
@@ -37,7 +46,7 @@ Coding Agent 的 AI 助手。为避免后续多 Agent、容器化、模型与技
 
 ### 1.3 范围
 
-- 平台内置询问 AI：入口、会话、领域工具、MCP 接入、写操作确认、审计。
+- 平台内置询问 AI：入口、会话、领域工具、MCP 接入、写操作权限审批、审计。
 - AI 助手：后续工作区容器、原生 Agent UI、模型/技能/MCP 共享与隔离方案。
 - 平台能力层：工具注册/执行、权限模型、数据模型和扩展边界。
 
@@ -100,17 +109,17 @@ Coding Agent 的 AI 助手。为避免后续多 Agent、容器化、模型与技
 ```mermaid
 flowchart LR
   C[Console] --> A[AppHub /api/ai/*]
-  A --> S[Ask AI 服务<br/>会话 / 操作确认 / 审计]
+  A --> S[Ask AI 服务<br/>会话归属 / 权限代理 / SSE]
   S --> O[平台 OpenCode<br/>websoft9，Websoft9 容器内无头服务]
-  O --> M[平台 MCP Server（本地 stdio）<br/>AppHub / Portainer / Gitea / NPM Provider]
-  S --> D[(ai-assistant.sqlite<br/>会话 / 待确认操作 / 审计)]
+  O --> M[平台 MCP Server（本地 stdio）<br/>当前：25 个 AppHub 工具]
+  M --> T[PlatformDataProvider<br/>直接调用 AppHub 领域服务]
+  S --> D[(ai-assistant.sqlite<br/>会话归属 / 模型可见性)]
 
-  M --> T[AppHub 领域服务<br/>应用 / 应用商店 / 概览]
-  M --> PT[Portainer API<br/>容器 / Stack / 镜像 / 网络]
-  M --> GT[Gitea API<br/>仓库 / 文件 / 分支 / 提交]
-  M --> NP[NPM API<br/>代理 / 证书 / 重定向 / Stream]
+  T --> AM[AppManger / OverviewService<br/>应用列表 / 应用详情 / 概览]
+  T --> DI[应用诊断服务<br/>AppManger + Portainer 容器与日志]
+  T --> AS[应用商店目录<br/>官方目录 / 本地目录]
 
-  subgraph FUTURE[后续 AI 助手]
+  subgraph FUTURE[后续 AI 助手 / 扩展]
     U[用户工作区容器<br/>OpenCode / Codex / Claude]
     N[原生 UI / 终端]
     G1[模型网关]
@@ -118,9 +127,7 @@ flowchart LR
     U --> G1
     U --> M2[平台 MCP Server<br/>按用户令牌访问]
     M2 --> T
-    M2 --> PT
-    M2 --> GT
-    M2 --> NP
+    M2 --> PT[Portainer / Gitea / NPM<br/>组件 Provider 规划]
   end
 ```
 
@@ -128,12 +135,14 @@ flowchart LR
 
 | 组件 | 职责 |
 | --- | --- |
-| Console | 统一聊天入口、页面上下文、操作确认卡片、工作区入口 |
-| AppHub | 身份和权限、会话归属、操作确认、审计和产品 API；不在 AppHub 重复封装全部组件 API |
+| Console | 统一聊天入口、页面上下文、权限审批卡片、工作区入口 |
+| AppHub | 身份和权限校验、会话归属、权限请求代理、SSE 转发和产品 API |
 | 平台 OpenCode | 运行平台内置 `websoft9` Agent，无头模式，不暴露原生 UI |
-| 平台 MCP Server | 统一工具出口；内部按 AppHub、Portainer、Gitea、NPM Provider 组织任务级工具 |
-| 组件 Provider | 直接封装对应组件 API，提供参数校验、资源映射、风险声明和脱敏；不开放原始 API |
-| Portainer / Gitea / NPM | 作为 Websoft9 内置能力提供者，保存各自资源和配置 |
+| 平台 MCP Server | 本地 stdio 工具出口；转发到 AppHub 内部 MCP 调用接口并校验收到的会话上下文 |
+| PlatformDataProvider | 当前 AI 读工具的统一数据入口，直接调用 AppHub 领域服务和目录服务，不启动 CLI 子进程 |
+| 应用诊断服务 | 复用 AppManger 与 PortainerManager 读取容器状态、检查结果和脱敏日志 |
+| 产品 CLI（独立保留） | 面向运维人员的命令行；复用共享的应用序列化/诊断服务，不供 AI 运行时调用 |
+| 组件 Provider（后续） | 按能力矩阵逐步开放 Portainer / Gitea / NPM 的组件级任务工具，不开放原始 API |
 | 模型网关（后续） | 统一模型供应商、密钥、配额和审计，容器只拿受限令牌 |
 | 用户工作区容器（后续） | 按用户/任务隔离运行 Coding Agent，保存工作区和原生会话 |
 
@@ -141,28 +150,34 @@ flowchart LR
 
 **读流程**
 
-1. 用户在 Console 提问，AppHub 创建或复用当前用户会话。
-2. OpenCode 按需调用平台 MCP 读工具。
-3. MCP Provider 根据当前用户和工具声明，调用 AppHub 领域服务或对应组件 API，返回裁剪、脱敏后的结果。
-4. 模型基于工具结果回答，AppHub 通过 SSE 转发文本和状态事件。
+1. 用户在 Console 提问，AppHub 创建或复用当前用户会话，并注入最少量的页面上下文。
+2. OpenCode 按需调用本地 MCP 的只读工具（`platform.overview`、`platform.services`、`platform.logs`、`apps.list`、`apps.get`、`apps.diagnose`、`app_access.get`、`appstore.search`、`databases.list`、`backups.list`、`scheduled_tasks.list`、`files.volumes`、`settings.summary`、`upgrade.status`）。
+3. 本地 MCP Server 将调用转发到 AppHub 内部接口；AppHub 根据 OpenCode 会话解析 `owner_id`，通过 `AiContextBuilder` → `PlatformDataProvider` 直接调用 `OverviewService`、`CoreServicesService`、`RuntimeLogsService`、`AppManger`、应用诊断服务、`AppAccessManager`、`AppDatabaseManager`、`BackupManager`、`ScheduledTaskService`、`SettingsManager`、`UpgradeManager` 和应用商店目录搜索。
+4. 结果经过字段裁剪、敏感信息/IP 脱敏和大小限制后返回模型；模型基于工具结果回答，AppHub 通过 SSE 转发状态和文本增量，并记录工具调用审计。
 
 **写流程**
 
-1. 模型调用写工具，AppHub 只校验并生成待确认操作，不执行。
-2. Console 显示确认卡片，用户确认或取消。
-3. AppHub 再次校验权限和目标状态，调用对应 Provider 或领域服务执行。
-4. 操作状态和结果回填会话并写入审计。
+1. 模型调用写工具（`apps.start`、`apps.restart`、`apps.stop`、`apps.install`、`apps.cancel_install`、`apps.redeploy`、`apps.uninstall`、`app_access.domains_update`、`app_access.root_url_update`、`app_access.ports_update`、`app_access.certs_add`），OpenCode 权限层根据当前会话模式决定是否先请求人工批准。
+2. `ask` 模式下 OpenCode 发出 `permission.asked`；AppHub 转成 SSE `permission.required`，Console 在输入区显示权限卡片。
+3. 用户选择「允许一次」「本对话内始终允许」或「拒绝」，AppHub 通过权限回复接口调用 OpenCode；`always` 会把该工具加入当前会话的 allow 规则，`once` 只批准当前请求，并记录权限审批审计。
+4. 批准后 OpenCode 才调用 MCP 执行工具；AppHub 直接调用应用生命周期、安装服务或 `AppAccessManager` 执行，并把工具结果返回模型；模型在收到成功结果前不得声明操作成功。
+5. `auto` 模式由用户显式开启，会话规则允许写工具直接执行，不再弹出权限卡片；R3 高风险工具始终不进入自动放行。
 
 ### 3.5 当前实现与目标架构
 
-当前询问 AI 使用自定义 Console 聊天 UI 和无头 OpenCode，上下文由 AppHub 通过
-CLI 预取后拼成 `<websoft9_context>` 注入；三个内置 Skill 仅用于分析和回答。
-该实现可作为过渡，但无法支持完整平台能力、按需查询和受控写入。
+当前询问 AI 已使用本地 stdio MCP 和 `PlatformDataProvider`：AI 读工具直接调用
+AppHub 领域服务，不再通过产品 CLI 子进程预取或查询；`AiContextBuilder` 负责统一的
+脱敏、裁剪和工具数据适配，聊天合成上下文只保留 `current_page`。写工具由 AppHub 直接调用
+`AppManger`、`accept_store_install` 或 `AppAccessManager` 执行，执行前由 OpenCode 原生权限层
+根据会话模式（`ask` / `auto`）审批，AppHub 负责代理权限请求和 SSE 事件。
 
-目标架构保留现有入口、会话归属和 SSE，新增平台 MCP 工具出口与组件 Provider；
-读操作改为按需工具调用，写操作走待确认流程。当前 `AiContextBuilder` 的清洗逻辑
-可复用为工具实现，但写操作不得通过 CLI 或 shell 执行。AppHub 已有组件 Manager 可被
-Provider 复用，但不要求把 Portainer、Gitea、NPM 的全部 API 在 AppHub 再封装一遍。
+当前已实现 14 个只读工具、11 个写工具（生命周期/安装管理 7 个、应用访问管理 4 个）和
+5 个内置 Skill（`websoft9`、`appstore`、`app-install`、`myapps`、`app-access`）。`apps.install` 异步接受安装请求；
+`apps.uninstall` 为 R3，需清理数据时显式传 `purge_data=true`，且始终不进入自动批准。
+证书管理仅支持 Let's Encrypt 申请，不通过 AI 上传自定义证书私钥。后续按能力矩阵继续补齐
+组件级能力和更多异步任务状态查询。
+当前数据模型已移除旧的待确认操作表，权限请求保存在 OpenCode 运行时，工具调用和权限审批
+写入 `ai_audit_log` 审计表。
 
 ## 4. 平台 AI（询问 AI）详细设计
 
@@ -192,35 +207,71 @@ Provider 复用，但不要求把 Portainer、Gitea、NPM 的全部 API 在 AppH
 可控、对象可映射”四个条件分为纳入 AI、只读/引导、明确排除三类；第一阶段用户常用
 的平台任务能力必须有覆盖。
 
-| 风险等级 | 含义 | 确认策略 |
+| 风险等级 | 含义 | 当前/规划确认策略 |
 | --- | --- | --- |
 | R0 只读 | 查询状态、列表、摘要、脱敏日志 | 无需确认 |
-| R1 低风险 | 可逆、影响小，如启动应用、修改名称 | 普通确认卡片 |
-| R2 中风险 | 可能中断服务或修改对外配置，如停止、重启、域名/端口、代理 | 确认卡片展示影响与参数，异步操作跟踪状态 |
-| R3 高风险 | 删除/恢复/覆盖数据、升级平台、修改安全/用户配置 | 管理员权限 + 强确认（如输入目标名称），默认策略可关闭 |
+| R1 低风险 | 可逆、影响小，如启动应用 | OpenCode 原生权限审批；`ask` 模式弹卡片，`auto` 模式按会话规则允许（当前 `apps.start`） |
+| R2 中风险 | 可能中断服务或修改对外配置，如停止/重启应用、安装、域名/端口、证书 | OpenCode 原生权限审批，卡片展示目标与风险（当前 `apps.restart`、`apps.stop`、`apps.install`、`apps.cancel_install`、`apps.redeploy`、`app_access.domains_update`、`app_access.root_url_update`、`app_access.ports_update`、`app_access.certs_add`） |
+| R3 高风险 | 删除/恢复/覆盖数据、升级平台、修改安全/用户配置 | 当前仅开放 `apps.uninstall`（默认保留数据），仍需 OpenCode 人工审批，且不进入 `auto` 自动放行；其他 R3 操作继续默认关闭 |
 
-#### 4.2.2 完整能力矩阵
+当前写工具为应用生命周期/安装管理（`apps.start`、`apps.restart`、`apps.stop`、`apps.install`、`apps.cancel_install`、`apps.redeploy`、`apps.uninstall`）和应用访问管理（`app_access.domains_update`、`app_access.root_url_update`、`app_access.ports_update`、`app_access.certs_add`）。
+
+#### 4.2.2 当前已实现 MCP 工具
+
+| MCP 工具 | OpenCode 权限动作 | 风险 | 实现行为 |
+| --- | --- | --- | --- |
+| `platform.overview` | `websoft9_platform_overview` | R0 | 通过 `PlatformDataProvider` 直接调用 `OverviewService().collect_overview()`，返回产品/应用/服务/资源摘要与告警 |
+| `platform.services` | `websoft9_platform_services` | R0 | 调用 `CoreServicesService().collect_services()`，返回核心服务运行状态、健康状态和脱敏指标 |
+| `platform.logs` | `websoft9_platform_logs` | R0 | 调用 `RuntimeLogsService` 或 `CoreServicesService` 查询运行时/核心服务日志，支持级别、关键词、时间窗限制并进行脱敏与总量裁剪 |
+| `apps.list` | `websoft9_apps_list` | R0 | 直接调用 `AppManger().get_apps()`，复用共享序列化逻辑返回脱敏应用列表和发布端口 |
+| `apps.get` | `websoft9_apps_get` | R0 | 通过会话中的已安装应用上下文返回单应用摘要 |
+| `apps.diagnose` | `websoft9_apps_diagnose` | R0 | 直接调用应用诊断服务，返回容器证据、发现问题和脱敏日志摘要 |
+| `app_access.get` | `websoft9_app_access_get` | R0 | 通过 `AppAccessManager.get_access_overview()` 返回访问 URL、域名绑定和服务端口；不返回凭据和命令 |
+| `appstore.search` | `websoft9_appstore_search` | R0 | 通过 `PlatformDataProvider.search_appstore()` 查询官方与本地目录，返回脱敏的模板摘要、版本与来源 |
+| `databases.list` | `websoft9_databases_list` | R0 | 通过 `AppDatabaseManager.get_databases()` 返回应用数据库引擎、模式、内部地址、数据库名和管理工具；不返回账号和密码 |
+| `backups.list` | `websoft9_backups_list` | R0 | 通过 `BackupManager.list_snapshots()` 返回备份时间、短 ID、标签和安全摘要；不返回原始路径、主机或凭据 |
+| `scheduled_tasks.list` | `websoft9_scheduled_tasks_list` | R0 | 按当前用户隔离计划任务列表并返回平台任务摘要；不返回命令、脚本或主机路径 |
+| `files.volumes` | `websoft9_files_volumes` | R0 | 调用 `AppManger.get_app_by_id()` 返回应用持久化卷的名称、驱动、作用域和创建时间；不返回挂载路径和标签 |
+| `settings.summary` | `websoft9_settings_summary` | R0 | 调用 `SettingsManager.read_summary()` 返回非敏感设置摘要；跳过敏感/脱敏项和元数据 |
+| `upgrade.status` | `websoft9_upgrade_status` | R0 | 调用 `UpgradeManager.status()` 返回版本、通道、升级状态和失败摘要；不返回日志路径或运行 ID |
+| `apps.start` | `websoft9_apps_start` | R1 | OpenCode 权限审批通过后，直接调用 `AppManger.start_app()` |
+| `apps.restart` | `websoft9_apps_restart` | R2 | OpenCode 权限审批通过后，直接调用 `AppManger.restart_app()` |
+| `apps.stop` | `websoft9_apps_stop` | R2 | OpenCode 权限审批通过后，直接调用 `AppManger.stop_app()` |
+| `apps.install` | `websoft9_apps_install` | R2 | 通过 `accept_store_install()` 校验并异步接受安装，返回 app_id 和安装跟踪结果；模型不得提前宣称安装完成 |
+| `apps.cancel_install` | `websoft9_apps_cancel_install` | R2 | 调用 `request_install_cancel()` 请求取消进行中的安装；不可取消时返回 409 |
+| `apps.redeploy` | `websoft9_apps_redeploy` | R2 | 调用 `AppManger.redeploy_app()` 重建/重部署应用，默认不拉取镜像 |
+| `apps.uninstall` | `websoft9_apps_uninstall` | R3 | 调用 `AppManger.uninstall_app()`；默认保留数据，`purge_data=true` 才清理；始终人工审批且不自动放行 |
+| `app_access.domains_update` | `websoft9_app_access_domains_update` | R2 | 调用 `AppAccessManager.save_domain_binding()` 创建/更新域名绑定，支持证书、HTTPS 和服务端口定位 |
+| `app_access.root_url_update` | `websoft9_app_access_root_url_update` | R2 | 调用 `AppAccessManager.update_root_url()` 设置主域名 Root URL |
+| `app_access.ports_update` | `websoft9_app_access_ports_update` | R2 | 调用 `AppAccessManager.update_group_ports()` 开放、关闭或修改服务发布端口 |
+| `app_access.certs_add` | `websoft9_app_access_certs_add` | R2 | 调用 `AppAccessManager.issue_letsencrypt_certificate()` 申请 Let's Encrypt 证书；不开放自定义私钥上传 |
+
+说明：MCP 工具名由本地 MCP Server 注册；OpenCode 侧按 `websoft9_<工具名>` 规范化权限动作。
+读写工具都不启动 CLI 子进程；写工具也不创建 AppHub `pending_action`，审批状态由 OpenCode 会话权限机制维护。
+
+#### 4.2.3 后续能力矩阵（规划）
 
 | 能力域 | 只读工具（示例） | 写工具（示例） | 主 Skill | 风险与控制 |
 | --- | --- | --- | --- | --- |
-| 平台运行 | `platform.overview`、`platform.services`、`platform.logs` | 诊断、查询、导航为主；不直接改系统 | `platform-overview` | R0；日志裁剪脱敏 |
-| 应用生命周期 | `apps.list`、`apps.get`、`apps.diagnose`、`apps.catalog`、`apps.available` | `apps.install`、`apps.redeploy`、`apps.start`、`apps.stop`、`apps.restart`、`apps.uninstall`、`apps.cancel_install` | `myapps` | R1–R3；安装/重部署异步；卸载清理 R3 |
-| 应用接入与网络 | `app_access.get`、`app_access.domains`、`app_access.ports`、`app_access.certs`、`app_access.php`、`app_access.fields`、`app_repo.files`、`network.domain_check`、`network.port_check`、`proxy.list` | `app_access.update`、`app_access.domains_update`、`app_access.ports_update`、`app_access.root_url_update`、`app_access.certs_add`、`app_access.php_migrate`、`app_access.fields_update`、`app_repo.write`、`proxy.create`、`proxy.update`、`proxy.delete` | `app-access` | R2–R3；域名/代理/证书变更需影响提示；仓库写文件 R3 |
-| 应用商店 | `appstore.search`、`appstore.info`、`appstore.catalog`、`appstore.local`、`appstore.sync_status` | `appstore.sync`、`appstore.reload`、`appstore.local_refresh`、`appstore.install` | `appstore` | R1–R2；同步/安装异步 |
+| 平台运行 | （当前已实现 `platform.overview`、`platform.services`、`platform.logs`） | 诊断、查询、导航为主；不直接改系统 | `platform-overview` | R0；日志裁剪脱敏 |
+| 应用生命周期 | `apps.list`、`apps.get`、`apps.diagnose`（已实现）；后续 `apps.catalog`、`apps.available` | `apps.install`、`apps.redeploy`、`apps.start`、`apps.stop`、`apps.restart`、`apps.uninstall`、`apps.cancel_install`（已实现） | `appstore`、`app-install`、`myapps` | R1–R3；安装异步接受；卸载清理 R3 且不自动放行 |
+| 应用接入与网络 | `app_access.get`（已实现）；后续 `app_access.domains`、`app_access.ports`、`app_access.certs`、`app_access.php`、`app_access.fields`、`app_repo.files`、`network.domain_check`、`network.port_check`、`proxy.list` | `app_access.domains_update`、`app_access.root_url_update`、`app_access.ports_update`、`app_access.certs_add`（已实现）；后续 `app_access.update`、`app_access.php_migrate`、`app_access.fields_update`、`app_repo.write`、`proxy.create`、`proxy.update`、`proxy.delete` | `app-access` | R2–R3；域名/端口/证书变更需人工审批；自定义私钥上传不开放 |
+| 应用商店 | `appstore.info`、`appstore.catalog`、`appstore.local`、`appstore.sync_status` | `appstore.sync`、`appstore.reload`、`appstore.local_refresh`、`appstore.install` | `appstore`、`app-install` | R1–R2；同步/安装异步 |
 | Compose 应用 | `compose.list`、`compose.get`、`compose.content` | `compose.start`、`compose.stop`、`compose.restart`、`compose.redeploy`、`compose.update_content`、`compose.delete` | `compose-apps` | R1–R3；内容变更/删除强确认 |
-| 数据库与备份 | `databases.list`、`databases.app_list`、`databases.external_test_result`、`backups.list` | `databases.external_test`、`backups.create`、`backups.restore`、`backups.delete` | `databases-backup` | R1–R3；恢复/删除 R3 且异步 |
-| 计划任务 | `scheduled_tasks.list`、`scheduled_tasks.runs`、`scheduled_tasks.log` | `scheduled_tasks.create`、`scheduled_tasks.update`、`scheduled_tasks.toggle`、`scheduled_tasks.run`、`scheduled_tasks.delete`、`scheduled_tasks.prewarm` | `scheduled-tasks` | R1–R2；执行异步 |
-| 文件与卷 | `files.volumes`、`files.tree`、`files.read`、`app_repo.files` | `files.write`、`files.move`、`files.copy`、`files.delete`、`files.attributes` | `files-volumes` | R2–R3；默认只读，写/删需强确认 |
-| 平台设置与升级 | `settings.summary`、`settings.get`、`settings.gateway`、`settings.smtp`、`settings.mirrors`、`upgrade.status`、`upgrade.logs` | `settings.update`、`settings.gateway_apply`、`settings.smtp_test`、`settings.mirrors_update`、`upgrade.check`、`upgrade.prepare`、`upgrade.apply`、`upgrade.retry` | `platform-settings` | 管理员；R2–R3；升级异步 |
+| 数据库与备份 | （当前已实现 `databases.list`、`backups.list`；后续 `databases.external_test_result`） | `databases.external_test`、`backups.create`、`backups.restore`、`backups.delete` | `databases-backup` | R1–R3；恢复/删除 R3 且异步 |
+| 计划任务 | （当前已实现 `scheduled_tasks.list`；后续 `scheduled_tasks.runs`、`scheduled_tasks.log`） | `scheduled_tasks.create`、`scheduled_tasks.update`、`scheduled_tasks.toggle`、`scheduled_tasks.run`、`scheduled_tasks.delete`、`scheduled_tasks.prewarm` | `scheduled-tasks` | R1–R2；执行异步 |
+| 文件与卷 | （当前已实现 `files.volumes`；后续 `files.tree`、`files.read`、`app_repo.files`） | `files.write`、`files.move`、`files.copy`、`files.delete`、`files.attributes` | `files-volumes` | R2–R3；默认只读，写/删需强确认 |
+| 平台设置与升级 | （当前已实现 `settings.summary`、`upgrade.status`；后续 `settings.get`、`settings.gateway`、`settings.smtp`、`settings.mirrors`、`upgrade.logs`） | `settings.update`、`settings.gateway_apply`、`settings.smtp_test`、`settings.mirrors_update`、`upgrade.check`、`upgrade.prepare`、`upgrade.apply`、`upgrade.retry` | `platform-settings` | 管理员；R2–R3；升级异步 |
 | 用户与访问安全 | `users.list`、`host_access.profiles`、`host_access.sftp_status` | `users.create`、`users.update`、`users.disable`、`host_access.update`（全部 R3，默认关闭或仅引导） | `accounts-security` | 管理员 + 强确认；不返回密码、密钥和私钥 |
 
-说明：表格中的工具名为任务级能力示例，实际 MCP 工具名由命名空间规范化；同一域
-可按需要拆分或合并，但必须保持能力覆盖和风险元数据。
+说明：以上为后续能力域的规划示例，当前并未全部注册为 MCP 工具；实际工具名由命名空间规范化，
+同一域可按需要拆分或合并，但必须保持能力覆盖和风险元数据。
 
-#### 4.2.3 内置组件能力汇总
+#### 4.2.4 内置组件能力规划
 
-三个内置组件通过 MCP 组件 Provider 直接封装；以下为任务级能力范围，最终以能力
-清单为准。并非所有组件 API 都开放给模型。
+三个内置组件计划通过 MCP 组件 Provider 逐步开放；当前仅 AppHub 领域服务读工具已接入，
+Portainer 仅由应用诊断服务用于读取容器与日志，Gitea/NPM 尚未暴露为 MCP 工具。
+以下为任务级能力规划，最终以能力清单为准；并非所有组件 API 都开放给模型。
 
 | 组件 | 资产/对象映射 | 纳入 AI 的读能力 | 纳入 AI 的写能力 | 不开放或仅引导 | 风险控制 |
 | --- | --- | --- | --- | --- | --- |
@@ -235,10 +286,11 @@ Provider 复用，但不要求把 Portainer、Gitea、NPM 的全部 API 在 AppH
 - **优先 AppHub 已有业务能力**：应用运维优先用 AppHub 工具；Portainer/Gitea/NPM
   Provider 主要补组件级能力（镜像、网络、仓库分支、代理/证书扩展等），避免与 AppHub
   应用操作重复。
-- **统一治理**：组件 Provider 使用组件服务凭据但不交给模型；写操作仍走 AppHub
-  待确认、权限复核和审计；对象必须映射到平台用户可访问的资源。
+- **统一治理**：组件 Provider 使用组件服务凭据但不交给模型；写操作需经 OpenCode 原生
+  权限审批与 AppHub 会话/资源校验，高风险操作后续增加强确认和独立审计；对象必须
+  映射到平台用户可访问的资源。
 
-#### 4.2.4 覆盖规则与限制
+#### 4.2.5 覆盖规则与限制
 
 - 第一阶段的“完整”指：每个平台能力域至少有一个可达读工具，写工具按风险等级
   接入或明确标记为默认关闭；不允许整块能力域缺失。
@@ -252,91 +304,135 @@ Provider 复用，但不要求把 Portainer、Gitea、NPM 的全部 API 在 AppH
 
 ### 4.3 Skill 与 Tool 职责
 
-- **Tool** 解决“能查什么、能做什么”：参数 schema、权限、风险、确认、异步状态、
-  领域服务调用。
+- **Tool** 解决“能查什么、能做什么”：参数 schema、风险元数据、读写声明、结果裁剪
+  和领域服务调用。当前共 25 个工具：14 个只读、11 个写（`apps.install`、`apps.cancel_install`、`apps.start`、`apps.restart`、`apps.stop`、`apps.redeploy`、`apps.uninstall`、`app_access.domains_update`、`app_access.root_url_update`、`app_access.ports_update`、`app_access.certs_add`）。
 - **Skill** 解决“什么时候做、怎么做、怎么回答”：领域分析方法、工具组合顺序、
   判断标准、输出格式和风险提示。
-- Skill 按能力域/任务划分（当前约 10 个，与能力矩阵的主 Skill 对应），不按工具
-  划分；简单查询由工具描述完成。
-- Skill 不负责授权，不能替代工具层的权限校验和写操作确认。
+- 当前内置 5 个 Skill：`websoft9`（平台概览、服务、日志、设置和升级）、`appstore`（应用搜索、对比和选型）、
+  `app-install`（安装、取消安装和进度确认）、`myapps`（已安装应用诊断、生命周期、数据库、备份、
+  计划任务和卷）、`app-access`（域名、Root URL、服务端口和证书）。
+- 空状态推荐问题不再增加小标题，按搜索、安装、管理顺序平铺展示，点击后直接进入对应 Skill 的对话流程。
+- Skill 不负责授权，不能替代 OpenCode 权限审批和服务端校验。
+- 工具结果由 `ai_tool_presentation` 统一格式化为面向运维人员的自然语言，避免暴露内部字段名。
 - Skill 可以版本化并共享给其他 Agent，但需按运行时格式打包或转换（详见第 7 节）。
 
 ### 4.4 MCP 接入方案
 
-- 使用**本地 stdio MCP Server**，不做 OpenCode 专用插件；按 Provider 分为
-  AppHub、Portainer、Gitea、NPM 四类工具模块。
-- MCP Provider 是统一能力出口：AppHub Provider 调领域服务，组件 Provider 直接调
-  Portainer/Gitea/NPM API；AppHub 只负责用户身份、会话、确认和审计，不重复封装组件
-  的全部 API。
-- OpenCode 通过会话上下文中的 `sessionID` 调用 MCP；MCP/AppHub 根据会话映射得到
-  当前用户，不信任模型传入的身份参数。
-- MCP Server 不对外监听，不开放公网端口；后续供用户工作区容器使用时，改为按用户
-  受限令牌鉴权。
-- 读工具直接返回裁剪后的结构化数据；写工具只创建待确认操作，执行 API 不注册为
-  MCP 工具，确认后由 AppHub 调度对应 Provider 执行。
-- MCP 引入一次本地转发，但只影响工具调用，不影响普通对话和模型流式输出；需要设置
-  超时、错误映射和大小限制。
+- 平台使用**本地 stdio MCP Server**：`python3 -u -m src.ai_mcp_server`，由平台
+  OpenCode 配置（模板 `docker/opencode/opencode.json`）启动；不监听公网端口。
+- 本地 MCP Server 将工具调用转发到 AppHub 内部接口
+  `POST /api/ai/internal/mcp/call`，使用内部令牌 `x-websoft9-ai-mcp-token` 鉴权。
+  OpenCode 只在会话上下文中提供 `sessionID`，AppHub 根据 `sessionID` 查找会话归属
+  并得到 `owner_id`，不信任模型传入的身份参数。
+- 当前 MCP 工具只包含 AppHub Provider 的任务级工具（见 4.2.2）。数据访问统一经过
+  `AiToolRegistry` → `AiContextBuilder` → `PlatformDataProvider`：
+  - `OverviewService().collect_overview()`、`CoreServicesService().collect_services()` 与 `RuntimeLogsService`；
+  - `AppManger().get_apps()` 与 `AppManger().get_app_by_id()`；
+  - 应用诊断服务（AppManger + PortainerManager 容器 inspect / 受限日志）；
+  - `AppAccessManager().get_access_overview()` 与 `AppManger` 应用卷查询；
+  - `AppDatabaseManager().get_databases()`、`BackupManager().list_snapshots()` 与 `ScheduledTaskService.collect_tasks_for_owner()`；
+  - `SettingsManager().read_summary()` 与 `UpgradeManager().status()`；
+  - 官方与本地 App Store 目录加载、搜索和统一字段映射（`appstore.search`）。
+  - 工具调用与权限审批写入 `ai_audit_log`，不保存原始参数和敏感内容。
+  AI 读写路径不调用产品 CLI；产品 CLI 仍保留给运维使用，并与 AI 共用
+  `app_inventory` / `app_diagnostics` 服务实现，避免行为分叉。
+- 日志工具只返回脱敏后的有限条目，不返回原始行、密钥或内部 IP；11 个写工具均在 OpenCode 原生
+  权限批准后才被调用，调用后由 AppHub 直接执行领域服务并返回结果，不创建待确认操作记录。
+- MCP 只影响工具调用，不影响普通对话和模型流式输出；内部调用设置超时、错误映射和
+  输出大小限制。
+- App Store 搜索已作为 `appstore.search` MCP 工具接入；`build_chat_context` 现在只注入
+  `current_page`，不再预置应用商店目录或搜索结果。
+- 后续组件 Provider（Portainer / Gitea / NPM）及更多任务级工具按能力矩阵逐步接入。
 
-### 4.5 写操作确认机制
+### 4.5 写操作权限与审批机制
 
-操作流程：
+平台写操作使用 OpenCode 原生权限系统，不在 AppHub 维护独立的 `pending_action` 状态机。
 
-```text
-模型调用写工具
-→ AppHub 校验参数、用户权限、目标资源
-→ 创建 pending_action，返回等待确认
-→ Console 显示确认卡片（操作、目标、参数、影响、风险）
-→ 用户确认或取消
-→ AppHub 再次校验权限与目标状态
-→ 调用 AppHub 服务或对应组件 Provider 执行
-→ 记录结果/任务 ID，并回填会话
-```
+会话模式：
 
-状态：`pending → confirmed → executing → succeeded / failed`，另有
-`cancelled / expired / conflict`。
+| 模式 | UI 文案 | 行为 |
+| --- | --- | --- |
+| `ask` | 每次询问 | 默认模式；写工具调用前由 OpenCode 请求用户批准 |
+| `auto` | 自动批准 | 用户显式选择后，会话规则允许写工具直接执行 |
 
-必须满足：
+`ask` / `auto` 保存在 OpenCode 会话 metadata 的 `websoft9.permission_mode`，并同步为
+会话 permission rules：`ask` 对写工具设置 `effect=ask`，`auto` 设置 `effect=allow`。
 
-- 操作带过期时间、幂等键，只能执行一次；
-- 执行前重新检查权限、目标状态和参数，目标变化时返回冲突并要求重新确认；
-- 异步安装、重部署、备份恢复等返回任务 ID，未完成前不得报告成功；
-- 记录操作者、会话、工具、目标、参数摘要、结果和时间；
-- 支持只读模式；模型不能自行确认，确认只能由已登录用户操作；
-- 前端支持确认卡片、状态卡片和历史还原。
+审批流程：
+
+1. 模型调用 `apps.start` / `apps.restart` / `apps.stop` / `apps.install` / `app_access.*` 等写工具。
+2. `ask` 模式下 OpenCode 产生 `permission.asked` 事件；AppHub 转为 SSE `permission.required`。
+3. Console 在输入区/权限卡片显示待审批工具、目标和风险，提供：
+   - **允许一次**：回复 `once`，仅批准当前请求；
+   - **本对话内始终允许**：AppHub 先为该工具追加会话级 allow 规则，再回复 `once` 放行当前请求；
+   - **拒绝**：回复 `reject`，OpenCode 收到默认拒绝说明，模型不得继续该操作。
+4. 用户回复通过 `POST /api/ai/sessions/{session_id}/permissions/{request_id}/reply` 提交；
+   OpenCode 回发 `permission.replied`，AppHub 转为 SSE `permission.resolved`。
+5. 只有批准后 OpenCode 才调用 MCP 写工具，AppHub 调用领域服务执行，工具结果回传模型；
+   模型在收到成功结果前不得声称操作成功。
+
+约束：
+
+- 权限请求和回复始终校验 `owner_id` 与当前会话归属；越权返回 404/权限错误。
+- 模型不能自行批准权限请求；`auto` 只能由已登录用户在会话中显式选择。
+- 权限卡片和回复事件在中英文环境下均使用本地化文案，不展示内部字段名或堆栈。
+- `apps.uninstall` 虽已开放，但属于 R3，不进入 `auto` 自动放行，必须每次人工审批；恢复、删除、
+  升级、用户/安全配置等其他 R3 操作继续默认关闭，并增加管理员权限和强确认。
 
 ### 4.6 OpenCode 配置与权限隔离
 
-- 平台 OpenCode 使用系统级只读配置（Linux `/etc/opencode`）和 `policies` 硬限制。
-- 全局默认 `deny`，只允许平台 MCP 工具；禁用 shell、文件编辑、外部目录访问、
-  webfetch、websearch 和用户插件。
-- OpenCode 原生权限询问不用于平台写操作；写操作统一由 AppHub 待确认流程控制。
-- 如果 AI 助手允许用户修改模型、技能或 Agent 配置，询问 AI 与 AI 助手必须使用
-  独立的 OpenCode 实例和配置/数据目录；不能共享可写配置。
-- OpenCode 服务仅监听本机/内部网络并启用内部认证，不授予 Docker Socket 或平台密钥。
+- 平台 OpenCode 使用受控配置（模板 `docker/opencode/opencode.json`，运行时由
+  `OpenCodeConfigManager` 管理），默认策略 `{"action":"*","resource":"*","effect":"deny"}`
+  拒绝全部非显式允许动作。
+- 仅允许平台 Skill（`websoft9`、`appstore`、`app-install`、`myapps`、`app-access`）和平台 MCP 工具
+  （`websoft9_*`）；shell、文件编辑、webfetch/websearch、任意本地命令等因默认 deny 不可用。
+- Agent 默认允许 `websoft9_*` 工具，并对全部 11 个写工具显式设置 `ask`（含 `apps.uninstall`）；
+  实际会话可通过权限模式（`ask`/`auto`）允许 R1/R2 写工具，但 R3 始终需要人工审批。
+- OpenCode 原生权限询问**就是**当前平台写操作的审批入口；AppHub 负责会话归属校验、
+  权限请求转发和 SSE 映射，不重复实现第二套待确认操作流程。
+- 平台 OpenCode 只监听内部地址并使用内部认证，不向 Console 前端直接暴露其 API、配置或
+  原始事件；不授予 Docker Socket、平台数据库凭据或模型密钥。
+- 如果 AI 助手允许用户修改模型、技能或 Agent 配置，询问 AI 与 AI 助手必须使用独立的
+  OpenCode 实例和配置/数据目录。
 
 ### 4.7 API 与前端交互
 
-- 保持 `/api/ai/chat` 和现有会话接口；Console 只访问 AppHub `/api/ai/*`。
-- 新增操作接口：
-  - `POST /api/ai/actions/{id}/confirm`
-  - `POST /api/ai/actions/{id}/cancel`
-  - `GET /api/ai/actions/{id}`
-- SSE 增加 `action.required`、`action.updated` 事件；
-- 前端 `use-ai-chat` 接收操作事件，`ai-chat` 展示确认和状态卡片；历史加载时按会话
-  还原操作记录；
-- 错误统一返回本地化错误码，不暴露技术堆栈、密钥或内部路径。
+- Console 只访问 AppHub `/api/ai/*`，主要接口包括：
+  - 会话：`POST/GET /api/ai/sessions`、`PATCH/DELETE /api/ai/sessions/{session_id}`、
+    `GET /api/ai/sessions/{session_id}/messages`；
+  - 对话：`POST /api/ai/chat`、`POST /api/ai/sessions/{session_id}/regenerate`、
+    `POST /api/ai/abort`；
+  - 权限：`GET /api/ai/sessions/{session_id}/permissions`（返回当前 `permission_mode` 和待处理请求）、
+    `POST /api/ai/sessions/{session_id}/permissions/{request_id}/reply`
+    （`once` / `always` / `reject`）；
+  - 模型与配置：`/api/ai/models`、`/api/ai/agents`、`/api/ai/skills`、
+    `/api/ai/custom-providers` 等。
+- `POST /api/ai/chat` 使用 SSE 返回：`session`、`status`（`started` / `tool`）、`delta`、
+  `permission.required`、`permission.resolved`、`done`、`error`。旧的 `action.*` 事件和
+  `/api/ai/actions/*` 接口已移除。
+- 前端 `use-ai-chat` 维护流式状态、会话恢复、权限模式与权限请求回复；`ai-chat` 展示消息，
+  `ai-permission-card` 在输入区展示审批卡片，支持「允许一次」「本对话内始终允许」「拒绝」。
+- 错误统一使用本地化错误码，不暴露技术堆栈、密钥、内部路径或 OpenCode 原始错误。
 
 ### 4.8 数据模型与审计
 
-在现有 `ai-assistant.sqlite` 中扩展（当前 schema v5）：
+当前 `ai-assistant.sqlite`（schema v9）保存会话归属、模型可见性和轻量审计：
 
 | 数据 | 关键字段 | 说明 |
 | --- | --- | --- |
-| `ai_pending_actions` | `id`、`session_id`、`owner_id`、`tool_name`、`target`、`params`、`risk_level`、`status`、`idempotency_key`、`task_id`、`expires_at`、`result` | 待确认操作和执行结果 |
-| `ai_action_audit` | `id`、`owner_id`、`session_id`、`action_id`、`tool_name`、`summary`、`status`、`error_code`、`created_at` | 工具调用和操作审计 |
+| `ai_sessions` | `id`、`opencode_session_id`、`owner_id`、`agent_id`、`scope`、`app_id`、`endpoint_id`、`title`、`pinned`、时间戳 | 平台会话归属与 OpenCode 会话运行时映射；对话消息保存在 OpenCode 自己的数据库 |
+| `ai_model_preferences` | `model_key`、`enabled` | 旧版模型可见性兼容表 |
+| `ai_model_agent_preferences` | `agent_id`、`model_key`、`enabled` | 按 Agent 控制模型可见性 |
+| `ai_audit_log` | `id`、`owner_id`、`session_id`、`opencode_session_id`、`event_type`、`tool_name`、`risk_level`、`decision`、`status`、`summary`、`created_at` | 工具调用和权限回复审计；不保存原始参数、凭据或日志内容 |
 
-会话归属仍保存在 `ai_sessions`；OpenCode session ID 仅用于运行时映射，不直接暴露给
-前端。删除会话或重建会话时清理关联的待确认操作和临时数据。
+- 迁移 v8 已删除 `ai_pending_actions` 和 `ai_action_audit` 表；当前审批请求由 OpenCode
+  运行时保存，通过权限 API 查询和回复。
+- 会话权限模式保存在 OpenCode 会话 metadata（`websoft9.permission_mode`）中，不属于
+  AppHub 业务表字段。
+- 迁移 v9 新增 `ai_audit_log`：MCP 工具调用和权限回复会记录事件类型、工具名、风险等级、
+  决策、状态和时间；独立审计查询 API/UI 仍可后续补充。
+- 删除会话时清理 AppHub 的 `ai_sessions` 映射，并同步删除 OpenCode 会话；OpenCode
+  session ID 不直接暴露给前端。
 
 ## 5. AI 助手（多 Agent 工作区）详细设计
 
@@ -364,7 +460,7 @@ Provider 复用，但不要求把 Portainer、Gitea、NPM 的全部 API 在 AppH
 - **模型**：平台模型网关统一 provider、密钥、配额和模型目录；容器只配置网关地址
   和受限令牌。原生 UI 中的 provider/API Key 管理隐藏或只读。
 - **MCP**：平台 MCP 工具对所有 Agent 复用；每个 Agent 使用独立用户令牌和工具
-  子集，写操作仍由平台确认和审计。
+  子集，写操作遵循 Agent 原生权限审批和平台校验。
 - **技能**：领域 Skill 以版本化包维护；不同运行时通过适配器转换成其格式并只读
   提供，用户自定义技能只在自己的作用域内生效。
 - **配置锁定**：OpenCode 可使用系统配置 + `policies` 限制 provider、MCP、技能和
@@ -399,7 +495,8 @@ Provider 复用，但不要求把 Portainer、Gitea、NPM 的全部 API 在 AppH
 
 - 所有会话、工作区、工具调用和模型调用都携带 `owner_id` 与权限范围。
 - 读取、创建、修改、删除前均校验当前用户权限；管理员跨用户操作需审计。
-- 询问 AI 的写操作和平台设置类操作按管理员/普通用户角色区分。
+- 当前询问 AI 会话按 `owner_id` 隔离，MCP 调用由会话映射解析归属；后续高风险写操作和
+  平台设置类操作按管理员/普通用户角色区分。
 - 模型参数不能指定其他用户或资源的归属。
 
 ### 6.2 凭据与工具安全
@@ -408,7 +505,9 @@ Provider 复用，但不要求把 Portainer、Gitea、NPM 的全部 API 在 AppH
 - MCP 工具使用当前用户受限令牌，禁止共享全局管理员令牌。
 - 询问 AI 禁止 shell、文件编辑、Docker Socket 和任意命令执行。
 - 用户 Agent 的代码执行只发生在工作区容器内，受文件、网络和资源限制。
-- 写操作必须经过服务端校验、用户确认、幂等和审计，不能依赖提示词约束。
+- 写操作必须经过服务端会话/资源校验，并遵循会话权限模式：默认 `ask` 由用户审批，
+  `auto` 仅在用户显式选择后生效；不能依赖提示词约束。高风险操作后续增加强确认和幂等，
+  工具调用与权限审批已写入 `ai_audit_log`。
 
 ### 6.3 数据隔离与审计
 
@@ -416,7 +515,8 @@ Provider 复用，但不要求把 Portainer、Gitea、NPM 的全部 API 在 AppH
 - 用户 Agent 使用按用户/工作区隔离的容器和数据卷；快照、临时目录和预热池不能跨
   用户复用。
 - 工具输出执行字段裁剪、脱敏和大小限制；不返回密码、密钥、完整环境变量和原始日志。
-- 记录会话、模型、工具、操作和错误审计；删除会话/工作区时清理关联数据。
+- 工具调用与权限回复写入 `ai_audit_log`，并结合结构化日志追踪错误；审计查询 API/UI
+  和保留策略待后续补充；删除会话/工作区时清理关联运行数据。
 
 ### 6.4 非功能要求
 
@@ -462,7 +562,7 @@ Provider 复用，但不要求把 Portainer、Gitea、NPM 的全部 API 在 AppH
 ### 7.4 兼容与回归策略
 
 - `/api/ai/*` 和 SSE 事件保持版本兼容，新增能力通过可选字段或 capabilities 声明。
-- 工具注册表、会话归属、操作状态机建立契约测试；每个能力域至少有一组评测用例。
+- 工具注册表、会话归属、权限请求/回复建立契约测试；每个能力域至少有一组评测用例。
 - OpenCode 升级先验证工具权限、MCP、技能加载、会话恢复和流式事件。
 - 新 Agent 或新领域上线不改变询问 AI 的接口和默认行为，避免大面积回归。
 
@@ -470,12 +570,28 @@ Provider 复用，但不要求把 Portainer、Gitea、NPM 的全部 API 在 AppH
 
 ### 8.1 阶段一：平台 AI（当前）
 
-1. 建立完整能力矩阵和工具注册/执行层，接入本地 stdio MCP 读工具。
-2. 锁定平台 OpenCode：只允许平台 MCP 工具，禁用原生危险工具。
-3. 增加 `ai_pending_actions`、审计、确认/取消 API 和前端确认卡片。
-4. 按风险接入写操作：先启停/重启等中低风险操作，再接入安装/重部署异步任务；
-   高风险操作默认关闭或强确认。
-5. 补齐领域 Skill、权限、过期、幂等、冲突、只读模式和回归测试。
+已完成：
+
+1. 本地 stdio MCP Server + AppHub 内部调用链路；14 个只读工具（`platform.overview`、
+   `platform.services`、`platform.logs`、`apps.list`、`apps.get`、`apps.diagnose`、`app_access.get`、
+   `appstore.search`、`databases.list`、`backups.list`、`scheduled_tasks.list`、`files.volumes`、
+   `settings.summary`、`upgrade.status`）通过 `PlatformDataProvider` 直接调用领域服务，不再使用
+   CLI 子进程；`app_inventory` / `app_diagnostics` 与产品 CLI 共享。
+2. 平台 OpenCode 默认 deny，仅允许平台 Skill 与 `websoft9_*` MCP 工具，并锁定危险工具。
+3. 11 个写工具（应用启停/重启、安装/取消安装/重部署/卸载，以及域名/Root URL/端口/证书管理）
+   接入 OpenCode 原生权限审批；支持会话模式 `ask` / `auto`、权限查询/回复 API、SSE
+   `permission.required` / `permission.resolved` 和 Console 权限卡片；`auto` 仅放行 R1/R2 工具，
+   `apps.uninstall`（R3）始终人工审批。
+4. Console 会话、流式输出、停止、历史、重命名、删除、页面上下文、自然语言结果格式化及
+   中英文文案；聊天合成上下文已收缩为仅保留页面上下文。
+5. 工具调用与权限审批写入 `ai_audit_log`（schema v9），不记录原始参数和敏感内容。
+
+下一步：
+
+1. 补齐剩余只读能力（`files.tree` / `files.read`、更多应用商店和设置字段等）。
+2. 补齐异步安装/重部署的进度查询与更多管理写工具；其他 R3 高风险操作继续默认关闭，
+   并补齐管理员权限和强确认。
+3. 按能力矩阵扩展 Portainer / Gitea / NPM 组件 Provider 与回归测试。
 
 ### 8.2 阶段二：AI 助手最小可用
 
@@ -492,18 +608,21 @@ Provider 复用，但不要求把 Portainer、Gitea、NPM 的全部 API 在 AppH
 
 ### 8.4 验收标准
 
-- 每个平台能力域有明确的读工具或排除说明；所有工具参数、权限和风险元数据完整。
-- 写操作必须用户确认，模型不能自行执行或声称成功；操作具备幂等、过期和冲突处理。
-- 两个用户不能读取、停止或删除对方会话和操作。
-- 读工具只返回当前用户有权查看的脱敏数据。
-- OpenCode 不可用不影响平台其他功能；多轮、流式、停止和历史恢复正常。
+- 当前 AI 读写路径不启动 CLI 子进程；MCP 工具参数、读写声明和风险元数据完整且契约稳定。
+- 默认 `ask` 模式下写操作必须经用户批准，模型不能自行批准或声称成功；`auto` 仅在用户
+  显式选择后生效。权限回复（允许一次 / 本对话内始终允许 / 拒绝）与 SSE 事件一致。
+- 两个用户不能读取、审批、停止或删除对方会话及权限请求。
+- 读工具只返回当前用户有权查看的脱敏数据，不泄露环境变量、密钥、原始日志或内部 IP。
+- OpenCode 不可用不影响平台其他功能；多轮、流式、停止、历史恢复和中英文文案正常。
 - 新工具/新 Agent 接入不改变询问 AI 现有页面和接口，回归测试通过。
 
 ## 9. 风险与待确认事项
 
 | 风险/事项 | 影响 | 处理建议 |
 | --- | --- | --- |
-| 全平台写操作风险不一致 | 卸载、恢复、删除、升级等操作破坏性高 | 按风险分级，默认关闭高风险自动执行，强确认或管理员开启 |
+| 全平台写操作风险不一致 | 卸载、恢复、删除、升级等操作破坏性高 | 当前卸载默认保留数据且始终人工审批；其他 R3 继续默认关闭并按风险分级 |
+| `auto` 权限模式潜在误操作 | 用户开启自动批准后模型可直接执行写工具 | 仅低/中风险工具可自动批准；后续 R3 不进入自动模式，UI 明确提示 |
+| 审计查询入口尚未开放 | 审计已写入 `ai_audit_log`，但缺少查询 API/UI 和保留策略 | 后续增加审计查询接口、保留周期和导出能力 |
 | OpenCode 与 MCP 版本变化 | 工具权限、事件或配置格式变化 | 固定版本、契约测试、升级前验证 |
 | 原生 Agent UI 设置无法锁定 | 用户修改供应商/技能导致配置漂移 | 系统配置只读 + `policies`；不支持的 Agent 走独立模式 |
 | 多 Agent 统一 UI 成本高 | 各 Agent API 和交互差异大 | 先保留原生 UI/终端，不先自研统一聊天 |
@@ -512,10 +631,12 @@ Provider 复用，但不要求把 Portainer、Gitea、NPM 的全部 API 在 AppH
 
 ## 10. 后续决策点
 
-- 高风险写操作的具体开放范围（卸载、恢复、删除、升级、用户管理）。
+- 高风险写操作的具体开放范围（卸载、恢复、删除、升级、用户管理）及强确认方式。
+- 工作区容器和 AI 助手多 Agent 的入口形态（统一 UI 或原生 UI/终端）。
 - 模型网关作为独立服务的引入时间。
-- AI 助手是否引入统一多 Agent 对话，还是长期保留原生 UI/终端。
 - 多用户角色和资源权限模型的细化（普通用户、管理员、只读角色）。
+- `ai_audit_log` 的数据保留周期、查询权限和导出方式。
+- 异步写任务（安装、重部署、备份恢复）的任务状态和取消接口。
 
 ## 11. 参考文档
 

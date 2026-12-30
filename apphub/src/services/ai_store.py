@@ -44,6 +44,23 @@ CREATE TABLE IF NOT EXISTS ai_model_agent_preferences (
     enabled INTEGER NOT NULL,
     PRIMARY KEY (agent_id, model_key)
 );
+
+CREATE TABLE IF NOT EXISTS ai_audit_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_id TEXT NOT NULL,
+    session_id TEXT,
+    opencode_session_id TEXT,
+    event_type TEXT NOT NULL,
+    tool_name TEXT,
+    risk_level TEXT,
+    decision TEXT,
+    status TEXT NOT NULL,
+    summary TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_ai_audit_log_owner_created
+    ON ai_audit_log(owner_id, created_at DESC);
 """
 
 
@@ -76,7 +93,7 @@ class AiStore(SqliteStore):
         path = Path(database_file) if database_file else resolve_data_root() / "config" / "apphub" / "ai-assistant.sqlite"
         super().__init__(
             path,
-            schema_version=5,
+            schema_version=9,
             schema=_AI_SCHEMA,
             migrations={
                 2: "ALTER TABLE ai_sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;",
@@ -94,6 +111,26 @@ class AiStore(SqliteStore):
                     "PRIMARY KEY (agent_id, model_key));"
                     "INSERT OR IGNORE INTO ai_model_agent_preferences (agent_id, model_key, enabled) "
                     "SELECT 'websoft9', model_key, enabled FROM ai_model_preferences;"
+                ),
+                8: (
+                    "DROP TABLE IF EXISTS ai_pending_actions;"
+                    "DROP TABLE IF EXISTS ai_action_audit;"
+                ),
+                9: (
+                    "CREATE TABLE IF NOT EXISTS ai_audit_log ("
+                    "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                    "owner_id TEXT NOT NULL,"
+                    "session_id TEXT,"
+                    "opencode_session_id TEXT,"
+                    "event_type TEXT NOT NULL,"
+                    "tool_name TEXT,"
+                    "risk_level TEXT,"
+                    "decision TEXT,"
+                    "status TEXT NOT NULL,"
+                    "summary TEXT,"
+                    "created_at TEXT NOT NULL);"
+                    "CREATE INDEX IF NOT EXISTS idx_ai_audit_log_owner_created "
+                    "ON ai_audit_log(owner_id, created_at DESC);"
                 ),
             },
         )
@@ -198,6 +235,13 @@ class AiStore(SqliteStore):
         row = self.query_one(sql, params)
         return dict(row) if row is not None else None
 
+    def get_session_by_opencode_id(self, opencode_session_id: str) -> Optional[dict[str, Any]]:
+        row = self.query_one(
+            "SELECT * FROM ai_sessions WHERE opencode_session_id = ?",
+            (str(opencode_session_id or "").strip(),),
+        )
+        return dict(row) if row is not None else None
+
     def list_sessions(
         self,
         owner_id: str,
@@ -271,12 +315,52 @@ class AiStore(SqliteStore):
         )
 
     def delete_session(self, session_id: str, owner_id: str) -> bool:
-        rowcount = self.execute(
+        return self.execute(
             "DELETE FROM ai_sessions WHERE id = ? AND owner_id = ?",
             (session_id, owner_id),
-        )
-        return rowcount > 0
+        ) > 0
 
+    def record_audit(
+        self,
+        *,
+        owner_id: str,
+        event_type: str,
+        status: str,
+        session_id: Optional[str] = None,
+        opencode_session_id: Optional[str] = None,
+        tool_name: Optional[str] = None,
+        risk_level: Optional[str] = None,
+        decision: Optional[str] = None,
+        summary: Optional[str] = None,
+    ) -> None:
+        self.execute(
+            """
+            INSERT INTO ai_audit_log
+                (owner_id, session_id, opencode_session_id, event_type, tool_name, risk_level,
+                 decision, status, summary, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                str(owner_id or ""),
+                session_id,
+                opencode_session_id,
+                str(event_type or "unknown"),
+                tool_name,
+                risk_level,
+                decision,
+                str(status or "unknown"),
+                summary,
+                _utc_now(),
+            ),
+        )
+
+    def list_audit_entries(self, owner_id: str, *, limit: int = 50) -> list[dict[str, Any]]:
+        safe_limit = max(1, min(int(limit or 50), 200))
+        rows = self.query_all(
+            "SELECT * FROM ai_audit_log WHERE owner_id = ? ORDER BY id DESC LIMIT ?",
+            (owner_id, safe_limit),
+        )
+        return [dict(row) for row in rows]
 
 __all__ = [
     "AI_SCOPE_APPSTORE",

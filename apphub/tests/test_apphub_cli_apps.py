@@ -126,6 +126,51 @@ def test_install_routes_backend_logs_to_stderr_preserving_legacy_json(monkeypatc
     assert "Installing wordpress" in stderr
 
 
+def test_app_list_serializes_container_runtime_status():
+    from src.cli.app_commands import _serialize_app_item
+
+    app = types.SimpleNamespace(
+        app_id="demo-app",
+        endpointId=1,
+        is_compose_app=False,
+        app_official=True,
+        app_name="wordpress",
+        app_dist="community",
+        app_version="7.1",
+        proxy_enabled=True,
+        status=1,
+        tracking_id=None,
+        phase=None,
+        cancel_requested=False,
+        error=None,
+        containers=[
+            {
+                "State": "exited",
+                "Ports": [
+                    {"IP": "0.0.0.0", "PrivatePort": 3306, "PublicPort": 9002, "Type": "tcp"},
+                    {"IP": "::", "PrivatePort": 3306, "PublicPort": 9002, "Type": "tcp"},
+                ],
+            },
+            {"State": "exited"},
+        ],
+    )
+    item = _serialize_app_item(app)
+    assert item["status"] == {"code": 1, "name": "active"}
+    assert item["runtime_status"] == "inactive"
+    assert item["published_ports"] == [
+        {"private_port": 3306, "public_port": 9002, "protocol": "tcp"}
+    ]
+
+    app.containers = [{"State": "running"}, {"State": "exited"}]
+    assert _serialize_app_item(app)["runtime_status"] == "active"
+
+    app.status = 3
+    app.containers = [{"State": "created"}]
+    item = _serialize_app_item(app)
+    assert item["status"] == {"code": 3, "name": "installing"}
+    assert item["runtime_status"] == "installing"
+
+
 def test_install_rejects_empty_settings_key():
     from src.cli.app_commands import app_group
 

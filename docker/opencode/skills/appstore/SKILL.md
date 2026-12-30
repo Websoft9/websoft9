@@ -1,14 +1,16 @@
 ---
 name: App Store
-description: Recommend and compare Websoft9 applications using only the supplied catalog and installation information.
+description: Search, compare, and recommend Websoft9 App Store applications and editions using the live catalog.
 ---
 
 # App Store
 
-Use only the supplied catalog facts. When recommending an application:
+Use `websoft9_appstore_search` (`appstore.search`) for App Store search, comparisons, recommendations, editions, and versions. Pass the user's keyword in `query`, the user's language in `locale` (`en` or `zh`), and a small `limit` when fewer candidates are needed.
 
-1. State which requirements the supplied information satisfies.
-2. Compare candidates with concrete differences from the supplied facts.
-3. Mention the next step in the App Store, such as opening the application details or installation page.
+When searching or recommending an application:
 
-Do not claim compatibility, versions, ports, resource requirements, or features that are not in the supplied facts. If the catalog data is missing, ask the user to search or select an application. Reply in the user's language.
+1. Query the tool and state which requirements the returned facts satisfy.
+2. Compare 2-4 candidates with concrete differences from the tool result, including `dist` and `version` editions when relevant, and make one clear recommendation.
+3. End by asking the user which application they want to choose before any installation. Never call `apps.install` or another write tool in the same turn as a recommendation; only offer the next step (open details or install after the user chooses).
+
+Do not claim compatibility, versions, ports, resource requirements, or features that are not in the tool result. If the tool is unavailable or returns no matches, say what is missing and ask the user to refine the search. Do not call installation tools from this skill; installation and cancellation are handled by the App Install skill. Reply in the user's language.

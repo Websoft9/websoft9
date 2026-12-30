@@ -435,6 +435,68 @@ class OpenCodeClient:
             json={"model": model},
         )
 
+    def update_session_config(
+        self,
+        session_id: str,
+        *,
+        permissions: Optional[list[dict[str, str]]] = None,
+        metadata: Optional[dict[str, Any]] = None,
+    ) -> None:
+        body: dict[str, Any] = {}
+        if permissions is not None:
+            body["permissions"] = permissions
+        if metadata is not None:
+            body["metadata"] = metadata
+        if not body:
+            return
+        self._request(
+            "PATCH",
+            f"/api/session/{quote(session_id, safe='')}",
+            timeout=10,
+            json=body,
+        )
+
+    def list_session_permissions(self, session_id: str) -> list[dict[str, Any]]:
+        payload = self._json(
+            "GET",
+            f"/api/session/{quote(session_id, safe='')}/permission",
+            timeout=10,
+        )
+        data = payload.get("data")
+        return [item for item in data if isinstance(item, dict)] if isinstance(data, list) else []
+
+    def get_session_permission(self, session_id: str, request_id: str) -> Optional[dict[str, Any]]:
+        try:
+            payload = self._json(
+                "GET",
+                f"/api/session/{quote(session_id, safe='')}/permission/{quote(request_id, safe='')}",
+                timeout=10,
+            )
+        except OpenCodeError as exc:
+            if exc.status_code == 404:
+                return None
+            raise
+        data = payload.get("data")
+        return data if isinstance(data, dict) else None
+
+    def reply_session_permission(
+        self,
+        session_id: str,
+        request_id: str,
+        decision: str,
+        *,
+        message: Optional[str] = None,
+    ) -> None:
+        body: dict[str, Any] = {"decision": decision}
+        if message:
+            body["message"] = message
+        self._request(
+            "POST",
+            f"/api/session/{quote(session_id, safe='')}/permission/{quote(request_id, safe='')}/reply",
+            timeout=15,
+            json=body,
+        )
+
     def revert_stage(self, session_id: str, message_id: str) -> None:
         self._request(
             "POST",

@@ -8,12 +8,17 @@ import {
     abortAiChat,
     deleteAiSession,
     fetchAiMessages,
+    fetchAiSessionPermissions,
     fetchAiSessions,
     regenerateAiChat,
+    replyAiPermission,
     streamAiChat,
     updateAiSession,
     type AiMessage,
     type AiModelRef,
+    type AiPermissionDecision,
+    type AiPermissionMode,
+    type AiPermissionRequest,
     type AiSession,
     type AiUploadAttachment,
 } from './ai-api'
@@ -46,6 +51,8 @@ function mergeAttachmentPreviews(history: AiMessage[], previous: AiMessage[]): A
 
 type ChatEntry = {
     messages: AiMessage[]
+    permissions: AiPermissionRequest[]
+    permissionMode: AiPermissionMode
     isStreaming: boolean
 }
 
@@ -55,8 +62,31 @@ type StreamHandle = {
 }
 
 const EMPTY_MESSAGES: AiMessage[] = []
-const EMPTY_ENTRY: ChatEntry = { messages: EMPTY_MESSAGES, isStreaming: false }
+const EMPTY_PERMISSIONS: AiPermissionRequest[] = []
+const EMPTY_ENTRY: ChatEntry = {
+    messages: EMPTY_MESSAGES,
+    permissions: EMPTY_PERMISSIONS,
+    permissionMode: 'ask',
+    isStreaming: false,
+}
 const DRAFT_PREFIX = 'draft:'
+
+function upsertPermission(
+    permissions: AiPermissionRequest[],
+    permission: AiPermissionRequest,
+): AiPermissionRequest[] {
+    const index = permissions.findIndex((item) => item.id === permission.id)
+    if (index < 0) {
+        return [...permissions, permission]
+    }
+    const next = [...permissions]
+    next[index] = permission
+    return next
+}
+
+function removePermission(permissions: AiPermissionRequest[], requestId: string): AiPermissionRequest[] {
+    return permissions.filter((item) => item.id !== requestId)
+}
 
 function isDraftKey(key: string) {
     return key.startsWith(DRAFT_PREFIX)
@@ -120,8 +150,23 @@ type UseAiChatParams = {
     initialSessionId?: string
 }
 
-function sessionStorageKey(agentId: string) {
-    return agentId === ASK_AI_AGENT_ID ? 'websoft9:ai-session:global' : `websoft9:ai-session:${agentId}`
+const AI_SESSION_STORAGE_PREFIX = 'websoft9:ai-session'
+
+export function clearAiSessionStorage() {
+    try {
+        const keys: string[] = []
+        for (let index = 0; index < window.localStorage.length; index += 1) {
+            const key = window.localStorage.key(index)
+            if (key?.startsWith(AI_SESSION_STORAGE_PREFIX)) {
+                keys.push(key)
+            }
+        }
+        for (const key of keys) {
+            window.localStorage.removeItem(key)
+        }
+    } catch {
+        // Storage may be unavailable in restricted browser contexts.
+    }
 }
 
 export function useAiChat({ agentId = ASK_AI_AGENT_ID, pageContext, initialSessionId }: UseAiChatParams) {
@@ -147,18 +192,6 @@ export function useAiChat({ agentId = ASK_AI_AGENT_ID, pageContext, initialSessi
         activeKeyRef.current = key
         setActiveKeyState(key)
     }, [])
-
-    const persistSession = useCallback((value: string | null) => {
-        try {
-            if (value) {
-                window.localStorage.setItem(sessionStorageKey(agentId), value)
-            } else {
-                window.localStorage.removeItem(sessionStorageKey(agentId))
-            }
-        } catch {
-            // Storage may be unavailable in restricted browser contexts.
-        }
-    }, [agentId])
 
     const mutateEntry = useCallback((key: string, updater: (entry: ChatEntry) => ChatEntry) => {
         const current = entriesRef.current[key] ?? EMPTY_ENTRY
@@ -199,17 +232,21 @@ export function useAiChat({ agentId = ASK_AI_AGENT_ID, pageContext, initialSessi
             const oldEntry = entriesRef.current[oldKey] ?? EMPTY_ENTRY
             const nextEntries = { ...entriesRef.current }
             delete nextEntries[oldKey]
-            nextEntries[newSessionId] = { messages: oldEntry.messages, isStreaming: true }
+            nextEntries[newSessionId] = {
+                messages: oldEntry.messages,
+                permissions: oldEntry.permissions,
+                permissionMode: oldEntry.permissionMode,
+                isStreaming: true,
+            }
             entriesRef.current = nextEntries
             setEntries(nextEntries)
             streamsRef.current.delete(oldKey)
             streamsRef.current.set(newSessionId, stream)
             if (activeKeyRef.current === oldKey) {
                 activateKey(newSessionId)
-                persistSession(newSessionId)
             }
         },
-        [activateKey, persistSession],
+        [activateKey],
     )
 
     const stop = useCallback(() => {
@@ -223,7 +260,8 @@ export function useAiChat({ agentId = ASK_AI_AGENT_ID, pageContext, initialSessi
             void abortAiChat(key).catch(() => undefined)
         }
         stream.controller.abort()
-    }, [])
+        mutateEntry(key, (entry) => ({ ...entry, permissions: EMPTY_PERMISSIONS }))
+    }, [mutateEntry])
 
     const sendMessage = useCallback(
         async (text: string, attachments: AiUploadAttachment[] = [], model?: AiModelRef | null) => {
@@ -235,6 +273,7 @@ export function useAiChat({ agentId = ASK_AI_AGENT_ID, pageContext, initialSessi
             if (entriesRef.current[initialKey]?.isStreaming) {
                 return
             }
+            const permissionMode = entriesRef.current[initialKey]?.permissionMode ?? 'ask'
             const optimisticAttachments = attachments.length
                 ? attachments.map((attachment) => ({
                     name: attachment.name,
@@ -277,6 +316,7 @@ export function useAiChat({ agentId = ASK_AI_AGENT_ID, pageContext, initialSessi
                     {
                         session_id: isDraftKey(streamKey) ? undefined : streamKey,
                         agent_id: agentId,
+                        permission_mode: permissionMode,
                         message: trimmed,
                         locale: resolveAppCatalogLocale(i18n.resolvedLanguage ?? i18n.language),
                         provider_id: model?.provider_id,
@@ -302,6 +342,26 @@ export function useAiChat({ agentId = ASK_AI_AGENT_ID, pageContext, initialSessi
                             }))
                             return
                         }
+                        if (event === 'permission.required') {
+                            const permission = data.permission as AiPermissionRequest | undefined
+                            if (permission && typeof permission.id === 'string') {
+                                mutateEntry(streamKey, (entry) => ({
+                                    ...entry,
+                                    permissions: upsertPermission(entry.permissions, permission),
+                                }))
+                            }
+                            return
+                        }
+                        if (event === 'permission.resolved') {
+                            const requestId = typeof data.request_id === 'string' ? data.request_id : ''
+                            if (requestId) {
+                                mutateEntry(streamKey, (entry) => ({
+                                    ...entry,
+                                    permissions: removePermission(entry.permissions, requestId),
+                                }))
+                            }
+                            return
+                        }
                         if (event === 'error') {
                             const code = typeof data.code === 'string' ? data.code : 'AI_ERROR'
                             mutateEntry(streamKey, (entry) => ({
@@ -320,11 +380,20 @@ export function useAiChat({ agentId = ASK_AI_AGENT_ID, pageContext, initialSessi
                 }
                 if (!isDraftKey(streamKey) && !stream.stopped) {
                     try {
-                        const history = await fetchAiMessages(streamKey)
+                        const [history, permissionState] = await Promise.all([
+                            fetchAiMessages(streamKey),
+                            fetchAiSessionPermissions(streamKey).catch(() => null),
+                        ])
                         if (isCurrent() && history.some((message) => message.role === 'assistant')) {
                             mutateEntry(streamKey, (entry) => ({
                                 ...entry,
                                 messages: mergeAttachmentPreviews(history, entry.messages),
+                                ...(permissionState
+                                    ? {
+                                        permissions: permissionState.permissions,
+                                        permissionMode: permissionState.permission_mode,
+                                    }
+                                    : {}),
                             }))
                         }
                     } catch {
@@ -400,6 +469,26 @@ export function useAiChat({ agentId = ASK_AI_AGENT_ID, pageContext, initialSessi
                         }))
                         return
                     }
+                    if (event === 'permission.required') {
+                        const permission = data.permission as AiPermissionRequest | undefined
+                        if (permission && typeof permission.id === 'string') {
+                            mutateEntry(targetKey, (entry) => ({
+                                ...entry,
+                                permissions: upsertPermission(entry.permissions, permission),
+                            }))
+                        }
+                        return
+                    }
+                    if (event === 'permission.resolved') {
+                        const requestId = typeof data.request_id === 'string' ? data.request_id : ''
+                        if (requestId) {
+                            mutateEntry(targetKey, (entry) => ({
+                                ...entry,
+                                permissions: removePermission(entry.permissions, requestId),
+                            }))
+                        }
+                        return
+                    }
                     if (event === 'error') {
                         const code = typeof data.code === 'string' ? data.code : 'AI_ERROR'
                         mutateEntry(targetKey, (entry) => ({
@@ -415,11 +504,20 @@ export function useAiChat({ agentId = ASK_AI_AGENT_ID, pageContext, initialSessi
             }
             if (!stream.stopped) {
                 try {
-                    const history = await fetchAiMessages(targetKey)
+                    const [history, permissionState] = await Promise.all([
+                        fetchAiMessages(targetKey),
+                        fetchAiSessionPermissions(targetKey).catch(() => null),
+                    ])
                     if (isCurrent() && history.some((message) => message.role === 'assistant')) {
                         mutateEntry(targetKey, (entry) => ({
                             ...entry,
                             messages: mergeAttachmentPreviews(history, entry.messages),
+                            ...(permissionState
+                                ? {
+                                    permissions: permissionState.permissions,
+                                    permissionMode: permissionState.permission_mode,
+                                }
+                                : {}),
                         }))
                     }
                 } catch {
@@ -451,17 +549,15 @@ export function useAiChat({ agentId = ASK_AI_AGENT_ID, pageContext, initialSessi
     const newChat = useCallback(() => {
         loadRequestRef.current += 1
         activateKey(makeDraftKey())
-        persistSession(null)
         setErrorCode(null)
         setLoadingSession(false)
-    }, [activateKey, makeDraftKey, persistSession])
+    }, [activateKey, makeDraftKey])
 
     const loadSession = useCallback(
         async (targetSessionId: string) => {
             loadRequestRef.current += 1
             const requestId = loadRequestRef.current
             activateKey(targetSessionId)
-            persistSession(targetSessionId)
             setErrorCode(null)
             setLoadingSession(false)
             if (streamsRef.current.has(targetSessionId)) {
@@ -472,9 +568,14 @@ export function useAiChat({ agentId = ASK_AI_AGENT_ID, pageContext, initialSessi
             }
             setLoadingSession(true)
             try {
-                const history = await fetchAiMessages(targetSessionId)
+                const [history, permissionState] = await Promise.all([
+                    fetchAiMessages(targetSessionId),
+                    fetchAiSessionPermissions(targetSessionId).catch(() => null),
+                ])
                 mutateEntry(targetSessionId, () => ({
                     messages: history,
+                    permissions: permissionState?.permissions ?? EMPTY_PERMISSIONS,
+                    permissionMode: permissionState?.permission_mode ?? 'ask',
                     isStreaming: streamsRef.current.has(targetSessionId),
                 }))
             } catch (error) {
@@ -487,38 +588,30 @@ export function useAiChat({ agentId = ASK_AI_AGENT_ID, pageContext, initialSessi
                 }
             }
         },
-        [activateKey, mutateEntry, persistSession],
+        [activateKey, mutateEntry],
     )
 
     useEffect(() => {
-        let stored: string | null = initialSession || null
-        if (!stored) {
-            try {
-                stored = window.localStorage.getItem(sessionStorageKey(agentId))
-            } catch {
-                stored = null
-            }
-        }
-        if (!stored) {
+        if (!initialSession) {
             return
         }
-        if (initialSession) {
-            persistSession(initialSession)
-        }
         const requestId = ++loadRequestRef.current
-        activateKey(stored)
+        activateKey(initialSession)
         setLoadingSession(true)
-        fetchAiMessages(stored)
-            .then((history) => {
-                mutateEntry(stored, () => ({ messages: history, isStreaming: streamsRef.current.has(stored) }))
+        Promise.all([
+            fetchAiMessages(initialSession),
+            fetchAiSessionPermissions(initialSession).catch(() => null),
+        ])
+            .then(([history, permissionState]) => {
+                mutateEntry(initialSession, () => ({
+                    messages: history,
+                    permissions: permissionState?.permissions ?? EMPTY_PERMISSIONS,
+                    permissionMode: permissionState?.permission_mode ?? 'ask',
+                    isStreaming: streamsRef.current.has(initialSession),
+                }))
             })
             .catch(() => {
-                try {
-                    window.localStorage.removeItem(sessionStorageKey(agentId))
-                } catch {
-                    // Ignore storage failures.
-                }
-                if (activeKeyRef.current === stored) {
+                if (activeKeyRef.current === initialSession) {
                     activateKey(makeDraftKey())
                 }
             })
@@ -527,7 +620,7 @@ export function useAiChat({ agentId = ASK_AI_AGENT_ID, pageContext, initialSessi
                     setLoadingSession(false)
                 }
             })
-    }, [activateKey, agentId, initialSession, makeDraftKey, mutateEntry, persistSession])
+    }, [activateKey, initialSession, makeDraftKey, mutateEntry])
 
     useEffect(
         () => () => {
@@ -588,12 +681,11 @@ export function useAiChat({ agentId = ASK_AI_AGENT_ID, pageContext, initialSessi
             if (deleted.has(activeKeyRef.current)) {
                 loadRequestRef.current += 1
                 activateKey(makeDraftKey())
-                persistSession(null)
                 setErrorCode(null)
                 setLoadingSession(false)
             }
         },
-        [activateKey, makeDraftKey, persistSession],
+        [activateKey, makeDraftKey],
     )
 
     const deleteSession = useCallback(
@@ -624,11 +716,45 @@ export function useAiChat({ agentId = ASK_AI_AGENT_ID, pageContext, initialSessi
         [clearDeletedSessions],
     )
 
+    const changePermissionMode = useCallback(
+        async (mode: AiPermissionMode) => {
+            const key = activeKeyRef.current
+            if (isDraftKey(key)) {
+                mutateEntry(key, (entry) => ({ ...entry, permissionMode: mode }))
+                return mode
+            }
+            const updated = await updateAiSession(key, { permission_mode: mode })
+            mutateEntry(key, (entry) => ({
+                ...entry,
+                permissionMode: updated.permission_mode ?? mode,
+            }))
+            return updated.permission_mode ?? mode
+        },
+        [mutateEntry],
+    )
+
+    const replyPermission = useCallback(
+        async (requestId: string, decision: AiPermissionDecision) => {
+            const key = activeKeyRef.current
+            if (isDraftKey(key)) {
+                return
+            }
+            await replyAiPermission(key, requestId, decision)
+            mutateEntry(key, (entry) => ({
+                ...entry,
+                permissions: removePermission(entry.permissions, requestId),
+            }))
+        },
+        [mutateEntry],
+    )
+
     const activeEntry = entries[activeKey] ?? EMPTY_ENTRY
     const sessionId = isDraftKey(activeKey) ? null : activeKey
 
     return {
         messages: activeEntry.messages,
+        permissions: activeEntry.permissions,
+        permissionMode: activeEntry.permissionMode,
         sessionId,
         isStreaming: activeEntry.isStreaming,
         loadingSession,
@@ -644,5 +770,7 @@ export function useAiChat({ agentId = ASK_AI_AGENT_ID, pageContext, initialSessi
         deleteSession,
         deleteSessions,
         regenerate,
+        changePermissionMode,
+        replyPermission,
     }
 }

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Header, Query
 from fastapi.responses import StreamingResponse
 
 from src.core.exception import CustomException
@@ -13,17 +13,22 @@ from src.schemas.ai import (
     AiIntegrationKeyConnectRequest,
     AiIntegrationMethodConnectRequest,
     AiIntegrationOAuthCompleteRequest,
+    AiMcpToolCallRequest,
     AiModelVisibilityUpdate,
+    AiPermissionReplyRequest,
     AiRegenerateRequest,
     AiSessionCreateRequest,
     AiSessionUpdateRequest,
     AiSkillVisibilityUpdate,
 )
 from src.services.ai_assistant import AiAssistantService
+from src.services.ai_mcp import AI_MCP_TOKEN_HEADER, AiMcpService, verify_ai_mcp_token
 from src.services.product_auth import ProductAuthService, get_product_session_token
 
 router = APIRouter(prefix="/ai")
+internal_router = APIRouter(prefix="/ai/internal")
 _service: Optional[AiAssistantService] = None
+_mcp_service: Optional[AiMcpService] = None
 
 
 def get_ai_service() -> AiAssistantService:
@@ -31,6 +36,37 @@ def get_ai_service() -> AiAssistantService:
     if _service is None:
         _service = AiAssistantService()
     return _service
+
+
+def get_ai_mcp_service() -> AiMcpService:
+    global _mcp_service
+    if _mcp_service is None:
+        _mcp_service = AiMcpService()
+    return _mcp_service
+
+
+def require_ai_mcp_token(
+    candidate: Optional[str] = Header(default=None, alias=AI_MCP_TOKEN_HEADER),
+) -> None:
+    if not verify_ai_mcp_token(candidate):
+        raise CustomException(
+            status_code=401,
+            message="AI MCP Unauthorized",
+            details="AI_MCP_UNAUTHORIZED",
+            code="AI_MCP_UNAUTHORIZED",
+        )
+
+
+@internal_router.post("/mcp/call")
+def call_ai_mcp_tool(
+    payload: AiMcpToolCallRequest,
+    _authorized: None = Depends(require_ai_mcp_token),
+):
+    return get_ai_mcp_service().call_tool(
+        opencode_session_id=payload.session_id,
+        tool_name=payload.tool_name,
+        arguments=payload.arguments,
+    )
 
 
 def get_ai_owner_id(session_token: Optional[str] = Depends(get_product_session_token)) -> str:
@@ -288,6 +324,7 @@ def create_ai_session(
         endpoint_id=payload.endpoint_id,
         title=payload.title,
         agent_id=payload.agent_id,
+        permission_mode=payload.permission_mode,
     )
 
 
@@ -325,6 +362,11 @@ def update_ai_session(
         session_id,
         title=payload.title if "title" in payload.model_fields_set else None,
         pinned=payload.pinned if "pinned" in payload.model_fields_set else None,
+        permission_mode=(
+            payload.permission_mode
+            if "permission_mode" in payload.model_fields_set
+            else None
+        ),
     )
 
 
@@ -334,6 +376,30 @@ def get_ai_session_messages(
     owner_id: str = Depends(get_ai_owner_id),
 ):
     return {"messages": get_ai_service().get_messages(owner_id, session_id)}
+
+
+@router.get("/sessions/{session_id}/permissions")
+def get_ai_session_permissions(
+    session_id: str,
+    owner_id: str = Depends(get_ai_owner_id),
+):
+    return get_ai_service().get_session_permissions(owner_id, session_id)
+
+
+@router.post("/sessions/{session_id}/permissions/{request_id}/reply")
+def reply_ai_permission(
+    session_id: str,
+    request_id: str,
+    payload: AiPermissionReplyRequest,
+    owner_id: str = Depends(get_ai_owner_id),
+):
+    return get_ai_service().reply_permission(
+        owner_id,
+        session_id,
+        request_id,
+        payload.decision,
+        message=payload.message,
+    )
 
 
 @router.post("/chat")

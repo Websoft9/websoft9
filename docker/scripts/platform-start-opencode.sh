@@ -32,6 +32,15 @@ if [[ ! -f "$config_file" ]]; then
   install -m 0600 -o opencode -g opencode /websoft9/opencode/opencode.json "$config_file"
 fi
 
+mcp_token_file="${WEBSOFT9_AI_MCP_TOKEN_FILE:-$data_root/config/apphub/ai-mcp-token}"
+mkdir -p "$(dirname "$mcp_token_file")"
+if [[ ! -s "$mcp_token_file" ]]; then
+  umask 027
+  openssl rand -hex 32 >"$mcp_token_file"
+fi
+chown root:opencode "$mcp_token_file" 2>/dev/null || true
+chmod 0640 "$mcp_token_file"
+
 if [[ ! -s "$opencode_password_file" ]]; then
   umask 077
   openssl rand -hex 32 >"$opencode_password_file"
