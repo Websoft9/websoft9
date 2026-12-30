@@ -35,6 +35,9 @@ class FakeClient:
                 "enabled": True,
                 "variants": ["low", "high"],
                 "default_variant": "high",
+                "limit": {"context": 200000, "output": 32000},
+                "capabilities": {"tools": True, "input": ["text", "image"], "output": ["text"], "temperature": True},
+                "released_at": 1797206400000,
             },
             {
                 "provider_id": "vendor",
@@ -43,6 +46,9 @@ class FakeClient:
                 "enabled": True,
                 "variants": [],
                 "default_variant": None,
+                "limit": {"context": 128000, "output": 16000},
+                "capabilities": {"tools": False, "input": ["text"], "output": ["text"], "temperature": False},
+                "released_at": 1786579200000,
             },
         ]
         self.default_model = {"providerID": "opencode", "id": "free-model"}
@@ -444,12 +450,97 @@ def test_models_payload_includes_opencode_default_model(tmp_path):
     assert payload["models"][0]["provider_name"] == "OpenCode"
     assert payload["models"][0]["variants"] == ["low", "high"]
     assert payload["models"][0]["default_variant"] == "high"
+    assert payload["models"][0]["limit"] == {"context": 200000, "output": 32000}
+    assert payload["models"][0]["capabilities"]["input"] == ["text", "image"]
+    assert payload["models"][0]["released_at"] == 1797206400000
     assert payload["models"][1]["variants"] == []
     assert payload["models"][1]["default_variant"] is None
+    assert payload["models"][1]["limit"] == {"context": 128000, "output": 16000}
+    assert payload["models"][1]["capabilities"]["input"] == ["text"]
     assert payload["default_model"] == {"provider_id": "opencode", "id": "free-model"}
 
     client.default_model = None
     assert service.list_models()["default_model"] is None
+
+
+class PartialCatalogFakeClient(FakeClient):
+    def __init__(self):
+        super().__init__()
+        self.catalog_reads = 0
+
+    def reload_config(self):
+        self.reload_count += 1
+        self.catalog_reads = 0
+
+    def list_models(self):
+        self.catalog_reads += 1
+        models = super().list_models()
+        return models[:1] if self.catalog_reads <= 2 else models
+
+
+def test_refresh_models_reloads_opencode_config(tmp_path, monkeypatch):
+    monkeypatch.setattr("src.services.ai_assistant.time.sleep", lambda _delay: None)
+    client = FakeClient()
+    service = make_service(tmp_path, client)
+
+    payload = service.refresh_models()
+
+    assert client.reload_count >= 1
+    assert [model["id"] for model in payload["models"]] == [
+        "free-model",
+        "paid-model",
+        "mock-model",
+    ]
+
+
+def test_refresh_models_waits_for_full_catalog_after_reload(tmp_path, monkeypatch):
+    monkeypatch.setattr("src.services.ai_assistant.time.sleep", lambda _delay: None)
+    client = PartialCatalogFakeClient()
+    service = make_service(tmp_path, client)
+
+    payload = service.refresh_models()
+
+    assert client.catalog_reads >= 3
+    assert [model["id"] for model in payload["models"]] == ["free-model", "paid-model"]
+
+
+def test_opencode_client_models_include_limit_fields(monkeypatch):
+    from src.services.opencode_client import OpenCodeClient
+
+    client = OpenCodeClient(base_url="http://opencode.invalid", password_file="/nonexistent")
+    monkeypatch.setattr(
+        client,
+        "_json",
+        lambda *args, **kwargs: {
+            "data": [
+                {
+                    "id": "demo",
+                    "providerID": "opencode",
+                    "name": "Demo",
+                    "cost": [{"input": 0, "output": 0}],
+                    "limit": {"context": 1048576, "output": 32000},
+                    "capabilities": {
+                        "tools": True,
+                        "input": ["text", "image"],
+                        "output": ["text"],
+                        "temperature": True,
+                    },
+                    "time": {"released": 1797206400000},
+                }
+            ]
+        },
+    )
+
+    models = client.list_models()
+    assert models[0]["free"] is True
+    assert models[0]["released_at"] == 1797206400000
+    assert models[0]["limit"] == {"context": 1048576, "output": 32000}
+    assert models[0]["capabilities"] == {
+        "tools": True,
+        "input": ["text", "image"],
+        "output": ["text"],
+        "temperature": True,
+    }
 
 
 class BootCatalogFakeClient(FakeClient):
@@ -505,7 +596,7 @@ def test_agents_and_skills_expose_current_opencode_capability(tmp_path):
             "provider_name": "Websoft9",
             "installed": True,
             "active": True,
-            "builtin": False,
+            "builtin": True,
         }
     ]
 
@@ -544,7 +635,7 @@ def test_agents_wait_for_runtime_agent_after_catalog_boot(tmp_path, monkeypatch)
     assert client.reload_count >= 1
 
 
-def test_sessions_models_and_skills_are_isolated_by_agent(tmp_path):
+def test_sessions_are_isolated_while_models_and_skills_are_shared(tmp_path):
     client = FakeClient()
     config_manager = FakeConfigManager(client)
     service = make_service(tmp_path, client, config_manager=config_manager)
@@ -573,7 +664,7 @@ def test_sessions_models_and_skills_are_isolated_by_agent(tmp_path):
     ask_models = {item["id"]: item["enabled"] for item in service.list_models("websoft9")["models"]}
     agent_models = {item["id"]: item["enabled"] for item in service.list_models("opencode")["models"]}
     assert ask_models["free-model"] is False
-    assert agent_models["free-model"] is True
+    assert agent_models["free-model"] is False
 
     opencode_skills = service.update_skill_visibility(
         agent_id="opencode",
@@ -582,8 +673,11 @@ def test_sessions_models_and_skills_are_isolated_by_agent(tmp_path):
     )
     assert {item["id"]: item["enabled"] for item in opencode_skills}["appstore"] is False
     ask_skills = service.list_skills("websoft9")
-    assert {item["id"]: item["enabled"] for item in ask_skills}["appstore"] is True
-    assert config_manager.skill_updates == [("opencode", "appstore", False)]
+    assert {item["id"]: item["enabled"] for item in ask_skills}["appstore"] is False
+    assert config_manager.skill_updates == [
+        ("websoft9", "appstore", False),
+        ("opencode", "appstore", False),
+    ]
 
 
 def test_model_visibility_updates_single_model_and_provider(tmp_path):

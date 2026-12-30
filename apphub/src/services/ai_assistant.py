@@ -373,9 +373,42 @@ class AiAssistantService:
             raise _ai_error("AI_INVALID_REQUEST", 400, "Invalid Agent")
         return agent_id
 
-    def list_models(self, agent_id: Optional[str] = None) -> dict[str, Any]:
+    def refresh_models(self, agent_id: Optional[str] = None) -> dict[str, Any]:
         self._ensure_available()
-        normalized_agent = str(agent_id or ASK_AGENT_ID).strip() or ASK_AGENT_ID
+        try:
+            self.client.reload_config()
+        except (OpenCodeUnavailable, OpenCodeError) as exc:
+            self._raise_opencode(exc)
+        # OpenCode reloads providers asynchronously after /location/reload; wait until
+        # the catalog stops changing so the response does not contain a partial list.
+        deadline = time.monotonic() + 5.0
+        previous_signature: Optional[tuple[tuple[str, str], ...]] = None
+        stable_rounds = 0
+        while time.monotonic() < deadline:
+            try:
+                models = self.client.list_models()
+            except (OpenCodeUnavailable, OpenCodeError):
+                models = []
+            signature = tuple(
+                sorted(
+                    (str(item.get("provider_id") or ""), str(item.get("id") or ""))
+                    for item in models
+                    if isinstance(item, dict)
+                )
+            )
+            if models and signature == previous_signature:
+                stable_rounds += 1
+                if stable_rounds >= 2:
+                    break
+            else:
+                stable_rounds = 0
+            previous_signature = signature
+            time.sleep(0.2)
+        return self.list_models(agent_id)
+
+    def list_models(self, agent_id: Optional[str] = None) -> dict[str, Any]:
+        del agent_id
+        self._ensure_available()
         try:
             models = self._wait_for_catalog(self.client.list_models)
             default_model = self.client.get_default_model()
@@ -390,7 +423,7 @@ class AiAssistantService:
                     provider_names[provider_id] = provider_name
         except (OpenCodeUnavailable, OpenCodeError):
             provider_names = {}
-        visibility = self.store.get_model_visibility(normalized_agent)
+        visibility = self.store.get_model_visibility(ASK_AGENT_ID)
         normalized_models: list[dict[str, Any]] = []
         for item in models:
             provider_id = str(item.get("provider_id") or "")
@@ -426,7 +459,7 @@ class AiAssistantService:
                 "provider_name": "Websoft9",
                 "installed": True,
                 "active": True,
-                "builtin": False,
+                "builtin": True,
             }
         ]
 
@@ -451,12 +484,10 @@ class AiAssistantService:
         return allowed, denied
 
     def list_skills(self, agent_id: Optional[str] = None) -> list[dict[str, Any]]:
+        del agent_id
         self._ensure_available()
-        normalized_agent = str(agent_id or ASK_AGENT_ID).strip() or ASK_AGENT_ID
-        if normalized_agent not in ALLOWED_AGENT_IDS:
-            raise _ai_error("AI_INVALID_REQUEST", 400, "Invalid Agent")
-        agents = self._load_agents(normalized_agent)
-        target = self._find_agent(agents, normalized_agent)
+        agents = self._load_agents(ASK_AGENT_ID)
+        target = self._find_agent(agents, ASK_AGENT_ID)
         if target is None:
             raise _ai_error("AI_INVALID_REQUEST", 400, "Invalid Agent")
         try:
@@ -491,20 +522,21 @@ class AiAssistantService:
         skill_id: str,
         enabled: bool,
     ) -> list[dict[str, Any]]:
+        del agent_id
         self._ensure_available()
-        normalized_agent = self._validate_agent_id(agent_id)
         normalized_skill = str(skill_id or "").strip()
         if not normalized_skill:
             raise _ai_error("AI_INVALID_REQUEST", 400, "Invalid Skill")
-        existing = {item["id"] for item in self.list_skills(normalized_agent)}
+        existing = {item["id"] for item in self.list_skills()}
         if normalized_skill not in existing:
             raise _ai_error("AI_INVALID_REQUEST", 400, "Invalid Skill")
         try:
-            self.config_manager.set_agent_skill_enabled(
-                normalized_agent,
-                normalized_skill,
-                bool(enabled),
-            )
+            for target_agent in (ASK_AGENT_ID, OPENCODE_AGENT_ID):
+                self.config_manager.set_agent_skill_enabled(
+                    target_agent,
+                    normalized_skill,
+                    bool(enabled),
+                )
             self.client.reload_config()
         except OpenCodeConfigError as exc:
             raise _ai_error("AI_UNAVAILABLE", 503, "AI Assistant Unavailable") from exc
@@ -513,7 +545,7 @@ class AiAssistantService:
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline:
             try:
-                current = self.list_skills(normalized_agent)
+                current = self.list_skills()
             except CustomException:
                 time.sleep(0.15)
                 continue
@@ -521,7 +553,7 @@ class AiAssistantService:
             if matched is not None and bool(matched.get("enabled")) == bool(enabled):
                 return current
             time.sleep(0.15)
-        return self.list_skills(normalized_agent)
+        return self.list_skills()
 
     def update_model_visibility(
         self,
@@ -531,8 +563,8 @@ class AiAssistantService:
         enabled: bool,
         agent_id: Optional[str] = None,
     ) -> dict[str, Any]:
+        del agent_id
         self._ensure_available()
-        normalized_agent = str(agent_id or ASK_AGENT_ID).strip() or ASK_AGENT_ID
         normalized_provider = str(provider_id or "").strip()
         normalized_model = str(model_id or "").strip() or None
         if not normalized_provider:
@@ -550,15 +582,15 @@ class AiAssistantService:
         if not matching:
             raise _ai_error("AI_MODEL_INVALID", 400, "AI Model Not Available")
         if normalized_model is not None:
-            self.store.set_model_enabled(normalized_agent, normalized_provider, normalized_model, enabled)
+            self.store.set_model_enabled(ASK_AGENT_ID, normalized_provider, normalized_model, enabled)
         else:
             self.store.set_models_enabled(
-                normalized_agent,
+                ASK_AGENT_ID,
                 normalized_provider,
                 [str(item.get("id")) for item in matching if item.get("id")],
                 enabled,
             )
-        return self.list_models(normalized_agent)
+        return self.list_models()
 
     @staticmethod
     def _public_oauth_attempt(data: dict[str, Any]) -> dict[str, Any]:

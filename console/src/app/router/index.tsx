@@ -31,8 +31,8 @@ function lazyPage<TModule extends Record<string, unknown>>(
 const AppStorePage = lazyPage(() => import('../../features/app-store/app-store-page'), 'AppStorePage')
 const MyAppDetailPage = lazyPage(() => import('../../features/my-apps/my-app-detail-page'), 'MyAppDetailPage')
 const MyAppsPage = lazyPage(() => import('../../features/my-apps/my-apps-page'), 'MyAppsPage')
-const AiDeployPage = lazyPage(() => import('../../features/ai/ai-deploy-page'), 'AiDeployPage')
 const AiAgentsPage = lazyPage(() => import('../../features/ai/ai-agents-page'), 'AiAgentsPage')
+const AiAgentDetailPage = lazyPage(() => import('../../features/ai/ai-agent-detail-page'), 'AiAgentDetailPage')
 const AiSkillsPage = lazyPage(() => import('../../features/ai/ai-skills-page'), 'AiSkillsPage')
 const AiModelsPage = lazyPage(() => import('../../features/ai/ai-models-page'), 'AiModelsPage')
 const IntegrationsPage = lazyPage(() => import('../../features/integrations/integrations-page'), 'IntegrationsPage')
@@ -86,8 +86,8 @@ function preloadInitialRoute(pathname: string) {
         preloaders.push(MyAppsPage.preload, MyAppDetailPage.preload)
     } else if (pathname === '/ai' || pathname === '/ai/agents') {
         preloaders.push(AiAgentsPage.preload)
-    } else if (pathname === '/ai/deploy') {
-        preloaders.push(AiDeployPage.preload)
+    } else if (/^\/ai\/agents\/[^/]+$/.test(pathname)) {
+        preloaders.push(AiAgentDetailPage.preload)
     } else if (pathname === '/ai/skills') {
         preloaders.push(AiSkillsPage.preload)
     } else if (pathname === '/ai/models') {
@@ -180,8 +180,8 @@ export function createAppRouter() {
                 path: item.segment,
                 children: [
                     { index: true, element: guard(<Navigate replace to="agents" />) },
-                    { path: 'deploy', element: guard(<AiDeployPage />) },
                     { path: 'agents', element: guard(<AiAgentsPage />) },
+                    { path: 'agents/:agentId', element: guard(<AiAgentDetailPage />) },
                     { path: 'skills', element: guard(<AiSkillsPage />) },
                     { path: 'models', element: guard(<AiModelsPage />) },
                 ],

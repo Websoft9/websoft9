@@ -12,10 +12,11 @@ import {
     Stack,
     Switch,
     TextField,
+    Tooltip,
     Typography,
 } from '@mui/material'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ChevronDown, ChevronRight, EllipsisVertical, Plus, RefreshCw, Search, Settings, X } from 'lucide-react'
 
@@ -24,6 +25,7 @@ import { getSurfaceFieldSx } from '../../shared/design-system/form-field-sx'
 import { SurfaceDialog, SurfaceFeedbackToast } from '../../shared/design-system/standard-surfaces'
 import { getSurfacePalette } from '../../shared/design-system/surface-theme'
 import { getContentScopeContainer, useContentScopeRect } from '../../shared/hooks/useContentScopeRect'
+import './ai-list-page.css'
 import {
     AiApiError,
     ASK_AI_AGENT_ID,
@@ -42,6 +44,7 @@ import {
     fetchAiIntegrationOAuthAttempt,
     fetchAiIntegrations,
     fetchAiModels,
+    refreshAiModels,
     updateAiCustomProvider,
     updateAiModelVisibility,
     type AiAttemptStatus,
@@ -208,26 +211,31 @@ function methodLabel(method: AiIntegrationMethod, t: (key: string) => string) {
 
 type AiSettingsSectionProps = {
     hideHeading?: boolean
+    hideToolbar?: boolean
     mode?: 'all' | 'providers' | 'models'
     agentId?: string
     providerFilter?: string | null
     onManageProviders?: () => void
     onViewModels?: (providerId: string) => void
-    onClearProviderFilter?: () => void
 }
 
 export function AiSettingsSection({
     hideHeading = false,
+    hideToolbar = false,
     mode = 'all',
     agentId = ASK_AI_AGENT_ID,
     providerFilter = null,
     onManageProviders,
     onViewModels,
-    onClearProviderFilter,
 }: AiSettingsSectionProps = {}) {
-    const { t } = useTranslation('shell')
+    const { t, i18n } = useTranslation('shell')
     const { colorMode } = useAppColorMode()
     const palette = getSurfacePalette(colorMode === 'dark')
+    const locale = i18n.resolvedLanguage === 'zh-CN' ? 'zh-CN' : 'en-US'
+    const releaseDateFormatter = useMemo(
+        () => new Intl.DateTimeFormat(locale, { dateStyle: 'medium' }),
+        [locale],
+    )
     const queryClient = useQueryClient()
     const fieldSx = getSurfaceFieldSx(palette, { borderRadius: 0 })
     const noticeSx = {
@@ -344,9 +352,13 @@ export function AiSettingsSection({
     const dialogSelectMenuProps = { sx: { zIndex: 1900 } } as const
 
     const [feedback, setFeedback] = useState<{ severity: 'success' | 'error'; message: string } | null>(null)
+    const [refreshingModels, setRefreshingModels] = useState(false)
     const [providerMenu, setProviderMenu] = useState<{ anchor: HTMLElement; providerId: string } | null>(null)
     const [dialogOpen, setDialogOpen] = useState(false)
     const [search, setSearch] = useState('')
+    const [modelSearch, setModelSearch] = useState('')
+    const [modelProviderFilter, setModelProviderFilter] = useState('all')
+    const [modelStatusFilter, setModelStatusFilter] = useState<'all' | 'enabled' | 'disabled'>('all')
     const [selectedIntegrationId, setSelectedIntegrationId] = useState<string | null>(null)
     const [methodIndex, setMethodIndex] = useState(0)
     const [methodValues, setMethodValues] = useState<FormValues>({})
@@ -1010,6 +1022,37 @@ export function AiSettingsSection({
         [agentId, modelsQueryKey, queryClient, t],
     )
 
+    const handleRefreshModels = useCallback(async () => {
+        if (refreshingModels) {
+            return
+        }
+        setRefreshingModels(true)
+        setFeedback(null)
+        try {
+            const payload = await refreshAiModels(agentId)
+            queryClient.setQueryData(modelsQueryKey, payload)
+            await Promise.all([
+                queryClient.invalidateQueries({ queryKey: ['ai-integrations'] }),
+                queryClient.invalidateQueries({ queryKey: ['ai-custom-providers'] }),
+            ])
+            setFeedback({
+                severity: 'success',
+                message: t('aiAssistant.pages.models.refreshed'),
+            })
+        } catch (error) {
+            setFeedback({
+                severity: 'error',
+                message: t(
+                    error instanceof AiApiError
+                        ? aiErrorMessageKey(error.code)
+                        : 'aiAssistant.errors.generic',
+                ),
+            })
+        } finally {
+            setRefreshingModels(false)
+        }
+    }, [agentId, modelsQueryKey, queryClient, refreshingModels, t])
+
     const handleDeleteProvider = useCallback(async () => {
         if (!deleteProviderTarget) {
             return
@@ -1148,6 +1191,351 @@ export function AiSettingsSection({
     }
 
     const renderModelGroups = () => {
+        if (mode === 'models') {
+            const allModels = visibleModelGroups.flatMap((group) => group.models)
+            const providerOptions = visibleModelGroups.filter((group) => group.models.length > 0)
+            const keyword = modelSearch.trim().toLowerCase()
+            const filteredModels = allModels.filter((model) => {
+                if (modelProviderFilter !== 'all' && model.provider_id !== modelProviderFilter) {
+                    return false
+                }
+                if (modelStatusFilter === 'enabled' && !model.enabled) {
+                    return false
+                }
+                if (modelStatusFilter === 'disabled' && model.enabled) {
+                    return false
+                }
+                if (!keyword) {
+                    return true
+                }
+                return [model.name, model.id, model.provider_name ?? '', model.provider_id].some((value) =>
+                    value.toLowerCase().includes(keyword),
+                )
+            })
+            const groupedModels: Array<{
+                providerId: string
+                providerLabel: string
+                models: AiModel[]
+            }> = []
+            const groupedModelIndex = new Map<string, number>()
+            for (const model of filteredModels) {
+                const index = groupedModelIndex.get(model.provider_id)
+                if (index !== undefined) {
+                    groupedModels[index].models.push(model)
+                    continue
+                }
+                groupedModelIndex.set(model.provider_id, groupedModels.length)
+                groupedModels.push({
+                    providerId: model.provider_id,
+                    providerLabel: model.provider_name || model.provider_id,
+                    models: [model],
+                })
+            }
+            const defaultModel = modelsQuery.data?.default_model
+            const loading =
+                modelsQuery.isLoading ||
+                integrationsQuery.isLoading ||
+                ((modelsQuery.isFetching || integrationsQuery.isFetching) &&
+                    modelGroups.length === 0)
+            const tagSx = (color: string, backgroundColor: string) => ({
+                backgroundColor,
+                border: `1px solid ${palette.border}`,
+                color,
+                fontSize: 11,
+                fontWeight: 600,
+                lineHeight: 1.4,
+                px: 0.75,
+                py: 0.15,
+                whiteSpace: 'nowrap' as const,
+            })
+            return (
+                <Box className="ai-list-panel">
+                    <Box className="ai-list-toolbar">
+                        <TextField
+                            onChange={(event) => setModelSearch(event.target.value)}
+                            placeholder={t('aiAssistant.pages.models.searchPlaceholder')}
+                            size="small"
+                            sx={{ ...fieldSx, width: { xs: '100%', md: 440 } }}
+                            slotProps={{
+                                input: {
+                                    startAdornment: (
+                                        <Search
+                                            size={15}
+                                            style={{ color: palette.subtleText, marginRight: 8 }}
+                                        />
+                                    ),
+                                },
+                            }}
+                            value={modelSearch}
+                        />
+                        <TextField
+                            onChange={(event) => setModelProviderFilter(event.target.value)}
+                            select
+                            size="small"
+                            sx={{ ...fieldSx, width: { xs: '100%', md: 220 } }}
+                            slotProps={{
+                                select: {
+                                    MenuProps: {
+                                        slotProps: {
+                                            paper: {
+                                                sx: {
+                                                    borderRadius: 0,
+                                                    mt: 0.5,
+                                                    '& .MuiMenuItem-root': { fontSize: 14, fontWeight: 500 },
+                                                },
+                                            },
+                                        },
+                                    },
+                                },
+                            }}
+                            value={modelProviderFilter}
+                        >
+                            <MenuItem value="all">{t('aiAssistant.pages.models.filterAllProviders')}</MenuItem>
+                            {providerOptions.map((group) => (
+                                <MenuItem key={group.providerId} value={group.providerId}>
+                                    {group.name}
+                                </MenuItem>
+                            ))}
+                        </TextField>
+                        <TextField
+                            onChange={(event) =>
+                                setModelStatusFilter(event.target.value as 'all' | 'enabled' | 'disabled')
+                            }
+                            select
+                            size="small"
+                            sx={{ ...fieldSx, width: { xs: '100%', sm: 150 } }}
+                            slotProps={{
+                                select: {
+                                    MenuProps: {
+                                        slotProps: {
+                                            paper: {
+                                                sx: {
+                                                    borderRadius: 0,
+                                                    mt: 0.5,
+                                                    '& .MuiMenuItem-root': { fontSize: 14, fontWeight: 500 },
+                                                },
+                                            },
+                                        },
+                                    },
+                                },
+                            }}
+                            value={modelStatusFilter}
+                        >
+                            <MenuItem value="all">{t('aiAssistant.pages.models.filterAll')}</MenuItem>
+                            <MenuItem value="enabled">{t('aiAssistant.pages.models.filterEnabled')}</MenuItem>
+                            <MenuItem value="disabled">{t('aiAssistant.pages.models.filterDisabled')}</MenuItem>
+                        </TextField>
+                        <Tooltip title={t('aiAssistant.settings.refreshProviders')}>
+                            <span>
+                                <IconButton
+                                    aria-label={t('aiAssistant.settings.refreshProviders')}
+                                    disabled={refreshingModels || modelsQuery.isFetching || integrationsQuery.isFetching}
+                                    onClick={() => void handleRefreshModels()}
+                                    size="small"
+                                >
+                                    {refreshingModels || modelsQuery.isFetching || integrationsQuery.isFetching ? (
+                                        <CircularProgress color="inherit" size={15} />
+                                    ) : (
+                                        <RefreshCw size={16} />
+                                    )}
+                                </IconButton>
+                            </span>
+                        </Tooltip>
+                    </Box>
+                    <Box className="ai-list-table-frame">
+                        <Box className="ai-list-table ai-models-table" component="table">
+                            <thead>
+                                <tr>
+                                    <th style={{ width: '15%' }}>{t('aiAssistant.pages.models.columns.provider')}</th>
+                                    <th style={{ width: '26%' }}>{t('aiAssistant.pages.models.columns.name')}</th>
+                                    <th style={{ width: '23%' }}>{t('aiAssistant.pages.models.columns.modelId')}</th>
+                                    <th style={{ width: '15%' }}>{t('aiAssistant.pages.models.columns.released')}</th>
+                                    <th style={{ width: '10%' }}>{t('aiAssistant.pages.models.columns.status')}</th>
+                                    <th className="ai-list-actions-column" style={{ width: '11%' }}>
+                                        {t('aiAssistant.pages.models.columns.actions')}
+                                    </th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {loading ? (
+                                    <tr>
+                                        <td colSpan={6}>
+                                            <Box className="ai-list-empty">
+                                                <Box className="ai-list-loading">
+                                                    <CircularProgress size={18} />
+                                                    <Typography component="span">
+                                                        {t('aiAssistant.pages.models.loading')}
+                                                    </Typography>
+                                                </Box>
+                                            </Box>
+                                        </td>
+                                    </tr>
+                                ) : filteredModels.length === 0 ? (
+                                    <tr>
+                                        <td colSpan={6}>
+                                            <Box className="ai-list-empty">
+                                                {allModels.length === 0 ? (
+                                                    <Box>
+                                                        <Typography className="ai-list-empty-title">
+                                                            {t('aiAssistant.settings.noModels')}
+                                                        </Typography>
+                                                        <Typography className="ai-list-empty-detail">
+                                                            {t('aiAssistant.settings.noModelsHint')}
+                                                        </Typography>
+                                                    </Box>
+                                                ) : (
+                                                    <Typography className="ai-list-empty-title">
+                                                        {t('aiAssistant.pages.models.noResults')}
+                                                    </Typography>
+                                                )}
+                                            </Box>
+                                        </td>
+                                    </tr>
+                                ) : (
+                                    groupedModels.map((group, groupIndex) => (
+                                        <Fragment key={group.providerId}>
+                                            {group.models.map((model, index) => {
+                                                const modelKey = `${model.provider_id}/${model.id}`
+                                                const pending = pendingModelKeys.includes(modelKey)
+                                                const isDefault =
+                                                    defaultModel?.provider_id === model.provider_id &&
+                                                    defaultModel.id === model.id
+                                                return (
+                                                    <tr key={modelKey}>
+                                                        {index === 0 ? (
+                                                            <td
+                                                                className="ai-list-provider-cell"
+                                                                rowSpan={group.models.length}
+                                                                style={
+                                                                    groupIndex === groupedModels.length - 1
+                                                                        ? { borderBottom: 0 }
+                                                                        : undefined
+                                                                }
+                                                                title={group.providerLabel}
+                                                            >
+                                                                <Typography
+                                                                    component="span"
+                                                                    sx={{
+                                                                        color: palette.text,
+                                                                        display: 'block',
+                                                                        fontSize: 14,
+                                                                        fontWeight: 600,
+                                                                    }}
+                                                                >
+                                                                    {group.providerLabel}
+                                                                </Typography>
+                                                            </td>
+                                                        ) : null}
+                                                        <td className="ai-list-cell-wrap">
+                                                            <Stack
+                                                                direction="row"
+                                                                spacing={0.75}
+                                                                sx={{
+                                                                    alignItems: 'center',
+                                                                    flexWrap: 'wrap',
+                                                                    gap: 0.75,
+                                                                }}
+                                                                title={model.name}
+                                                            >
+                                                                <Typography
+                                                                    component="span"
+                                                                    sx={{
+                                                                        color: palette.text,
+                                                                        fontSize: 14,
+                                                                        fontWeight: 600,
+                                                                    }}
+                                                                >
+                                                                    {model.name}
+                                                                </Typography>
+                                                                {model.free ? (
+                                                                    <Box
+                                                                        component="span"
+                                                                        sx={tagSx(palette.accent, palette.accentSoft)}
+                                                                    >
+                                                                        {t('aiAssistant.settings.free')}
+                                                                    </Box>
+                                                                ) : null}
+                                                                {isDefault ? (
+                                                                    <Box
+                                                                        component="span"
+                                                                        sx={tagSx(palette.warning, palette.warningSoft)}
+                                                                    >
+                                                                        {t('aiAssistant.pages.models.defaultModel')}
+                                                                    </Box>
+                                                                ) : null}
+                                                            </Stack>
+                                                        </td>
+                                                        <td className="ai-list-mono" title={model.id}>
+                                                            {model.id}
+                                                        </td>
+                                                        <td
+                                                            title={
+                                                                model.released_at
+                                                                    ? releaseDateFormatter.format(
+                                                                        new Date(model.released_at),
+                                                                    )
+                                                                    : undefined
+                                                            }
+                                                        >
+                                                            {model.released_at
+                                                                ? releaseDateFormatter.format(
+                                                                    new Date(model.released_at),
+                                                                )
+                                                                : '—'}
+                                                        </td>
+                                                        <td>
+                                                            <Box
+                                                                component="span"
+                                                                sx={tagSx(
+                                                                    model.enabled ? palette.accent : palette.subtleText,
+                                                                    model.enabled ? palette.accentSoft : palette.panelMuted,
+                                                                )}
+                                                            >
+                                                                {model.enabled
+                                                                    ? t('aiAssistant.pages.models.filterEnabled')
+                                                                    : t('aiAssistant.pages.models.filterDisabled')}
+                                                            </Box>
+                                                        </td>
+                                                        <td className="ai-list-actions-column">
+                                                            <Switch
+                                                                checked={model.enabled}
+                                                                disabled={pending}
+                                                                onChange={(event) =>
+                                                                    void handleModelVisibility(model, event.target.checked)
+                                                                }
+                                                                size="small"
+                                                                slotProps={{
+                                                                    input: {
+                                                                        'aria-label': t(
+                                                                            'aiAssistant.pages.models.toggleModel',
+                                                                            { name: model.name },
+                                                                        ),
+                                                                    },
+                                                                }}
+                                                                sx={{
+                                                                    flexShrink: 0,
+                                                                    '& .MuiSwitch-switchBase.Mui-checked': {
+                                                                        color: palette.accent,
+                                                                    },
+                                                                    '& .MuiSwitch-switchBase.Mui-checked + .MuiSwitch-track': {
+                                                                        backgroundColor: palette.accent,
+                                                                        opacity: 1,
+                                                                    },
+                                                                }}
+                                                            />
+                                                        </td>
+                                                    </tr>
+                                                )
+                                            })}
+                                        </Fragment>
+                                    ))
+                                )}
+                            </tbody>
+                        </Box>
+                    </Box>
+                </Box>
+            )
+        }
         if (
             modelsQuery.isLoading ||
             integrationsQuery.isLoading ||
@@ -1184,31 +1572,51 @@ export function AiSettingsSection({
                 </Box>
             )
         }
+        const renderModelItem = (model: AiModel, index: number) => {
+            const modelKey = `${model.provider_id}/${model.id}`
+            const pending = pendingModelKeys.includes(modelKey)
+            return (
+                <Box
+                    key={modelKey}
+                    sx={{
+                        alignItems: 'center',
+                        borderTop: index === 0 ? 'none' : `1px solid ${palette.border}`,
+                        display: 'flex',
+                        gap: 1,
+                        justifyContent: 'space-between',
+                        minHeight: 46,
+                        opacity: model.enabled ? 1 : 0.72,
+                        px: 1.75,
+                        py: 0.75,
+                    }}
+                >
+                    <Typography noWrap sx={{ color: palette.text, fontSize: 13.5, minWidth: 0 }}>
+                        {model.name}
+                    </Typography>
+                    <Switch
+                        checked={model.enabled}
+                        disabled={pending}
+                        slotProps={{ input: { 'aria-label': model.name } }}
+                        onChange={(event) =>
+                            void handleModelVisibility(model, event.target.checked)
+                        }
+                        size="small"
+                        sx={{
+                            flexShrink: 0,
+                            '& .MuiSwitch-switchBase.Mui-checked': {
+                                color: palette.accent,
+                            },
+                            '& .MuiSwitch-switchBase.Mui-checked + .MuiSwitch-track': {
+                                backgroundColor: palette.accent,
+                                opacity: 1,
+                            },
+                        }}
+                    />
+                </Box>
+            )
+        }
         return (
             <Stack spacing={2}>
-                {mode === 'models' && providerFilter ? (
-                    <Stack
-                        direction="row"
-                        spacing={1}
-                        sx={{ alignItems: 'center', flexWrap: 'wrap', gap: 1 }}
-                    >
-                        <Typography sx={{ color: palette.subtleText, fontSize: 12.5 }}>
-                            {t('aiAssistant.settings.providerFilterLabel', {
-                                name: providerName(providerFilter),
-                            })}
-                        </Typography>
-                        {onClearProviderFilter ? (
-                            <Button
-                                onClick={onClearProviderFilter}
-                                size="small"
-                                sx={{ ...secondaryButtonSx, minHeight: 26, px: 1 }}
-                                variant="outlined"
-                            >
-                                {t('aiAssistant.settings.clearProviderFilter')}
-                            </Button>
-                        ) : null}
-                    </Stack>
-                ) : null}
                 {visibleModelGroups.length === 0 ? (
                     <Typography sx={{ color: palette.subtleText, fontSize: 13 }}>
                         {t('aiAssistant.settings.noProviderModels')}
@@ -1263,7 +1671,7 @@ export function AiSettingsSection({
                                         {group.name}
                                     </Typography>
                                 </Box>
-                                {mode !== 'models' && providerCanDelete(group.providerId) ? (
+                                {providerCanDelete(group.providerId) ? (
                                     <IconButton
                                         aria-label={t('aiAssistant.settings.providerActions')}
                                         onClick={(event) =>
@@ -1289,50 +1697,7 @@ export function AiSettingsSection({
                                             {t('aiAssistant.settings.noProviderModels')}
                                         </Typography>
                                     ) : (
-                                        group.models.map((model, index) => {
-                                            const modelKey = `${model.provider_id}/${model.id}`
-                                            const pending = pendingModelKeys.includes(modelKey)
-                                            return (
-                                                <Box
-                                                    key={modelKey}
-                                                    sx={{
-                                                        alignItems: 'center',
-                                                        borderTop:
-                                                            index === 0 ? 'none' : `1px solid ${palette.border}`,
-                                                        display: 'flex',
-                                                        gap: 1,
-                                                        justifyContent: 'space-between',
-                                                        minHeight: 44,
-                                                        opacity: model.enabled ? 1 : 0.72,
-                                                        px: 1.75,
-                                                        py: 0.75,
-                                                    }}
-                                                >
-                                                    <Typography noWrap sx={{ color: palette.text, fontSize: 13.5, minWidth: 0 }}>
-                                                        {model.name}
-                                                    </Typography>
-                                                    <Switch
-                                                        checked={model.enabled}
-                                                        disabled={pending}
-                                                        slotProps={{ input: { 'aria-label': model.name } }}
-                                                        onChange={(event) =>
-                                                            void handleModelVisibility(model, event.target.checked)
-                                                        }
-                                                        size="small"
-                                                        sx={{
-                                                            flexShrink: 0,
-                                                            '& .MuiSwitch-switchBase.Mui-checked': {
-                                                                color: palette.accent,
-                                                            },
-                                                            '& .MuiSwitch-switchBase.Mui-checked + .MuiSwitch-track': {
-                                                                backgroundColor: palette.accent,
-                                                                opacity: 1,
-                                                            },
-                                                        }}
-                                                    />
-                                                </Box>
-                                            )
-                                        })
+                                        group.models.map((model, index) => renderModelItem(model, index))
                                     )}
                                 </Box>
                             ) : null}
@@ -1947,75 +2312,74 @@ export function AiSettingsSection({
     }
 
     return (
-        <Stack spacing={2.25} sx={{ py: 1 }}>
-            <Stack direction="row" spacing={2} sx={{ alignItems: 'flex-start', justifyContent: 'space-between' }}>
-                {!hideHeading ? (
-                    <Box sx={{ minWidth: 0 }}>
-                        <Typography sx={{ color: palette.text, fontSize: 14, fontWeight: 600 }}>
-                            {mode === 'providers'
-                                ? t('aiAssistant.settings.providersTitle')
-                                : t('aiAssistant.settings.modelsTitle')}
-                        </Typography>
-                        <Typography sx={{ color: palette.subtleText, fontSize: 13, lineHeight: 1.6, mt: 0.5 }}>
-                            {mode === 'providers'
-                                ? t('aiAssistant.settings.providersHelper')
-                                : t('aiAssistant.settings.modelsHelper')}
-                        </Typography>
-                    </Box>
-                ) : <Box sx={{ flex: 1 }} />}
-                <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', flexShrink: 0 }}>
-                    <IconButton
-                        aria-label={t('aiAssistant.settings.refreshProviders')}
-                        disabled={integrationsQuery.isFetching || modelsQuery.isFetching}
-                        onClick={() => {
-                            void integrationsQuery.refetch()
-                            void modelsQuery.refetch()
-                        }}
-                        size="small"
-                        sx={{
-                            border: `1px solid ${palette.border}`,
-                            borderRadius: 0,
-                            color: palette.subtleText,
-                            height: 32,
-                            width: 32,
-                            '&:hover': { backgroundColor: palette.panelSoft, color: palette.text },
-                        }}
-                    >
-                        {integrationsQuery.isFetching || modelsQuery.isFetching ? (
-                            <CircularProgress size={15} sx={{ color: palette.subtleText }} />
-                        ) : (
-                            <RefreshCw size={15} />
-                        )}
-                    </IconButton>
-                    {mode === 'models' && onManageProviders ? (
-                        <Button
-                            onClick={onManageProviders}
+        <Stack spacing={hideToolbar ? 0 : 2.25} sx={{ pt: hideToolbar ? 0 : 1, pb: 1 }}>
+            {!hideToolbar ? (
+                <Stack direction="row" spacing={2} sx={{ alignItems: 'flex-start', justifyContent: 'space-between' }}>
+                    {!hideHeading ? (
+                        <Box sx={{ minWidth: 0 }}>
+                            <Typography sx={{ color: palette.text, fontSize: 14, fontWeight: 600 }}>
+                                {mode === 'providers'
+                                    ? t('aiAssistant.settings.providersTitle')
+                                    : t('aiAssistant.settings.modelsTitle')}
+                            </Typography>
+                            <Typography sx={{ color: palette.subtleText, fontSize: 13, lineHeight: 1.6, mt: 0.5 }}>
+                                {mode === 'providers'
+                                    ? t('aiAssistant.settings.providersHelper')
+                                    : t('aiAssistant.settings.modelsHelper')}
+                            </Typography>
+                        </Box>
+                    ) : <Box sx={{ flex: 1 }} />}
+                    <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', flexShrink: 0 }}>
+                        <IconButton
+                            aria-label={t('aiAssistant.settings.refreshProviders')}
+                            disabled={refreshingModels || integrationsQuery.isFetching || modelsQuery.isFetching}
+                            onClick={() => void handleRefreshModels()}
                             size="small"
-                            startIcon={<Settings size={15} />}
-                            sx={{ ...secondaryButtonSx, whiteSpace: 'nowrap' }}
-                            variant="outlined"
-                        >
-                            {t('aiAssistant.settings.manageProviders')}
-                        </Button>
-                    ) : null}
-                    {mode !== 'models' ? (
-                        <Button
-                            onClick={() => {
-                                resetDialogState()
-                                setDialogOpen(true)
+                            sx={{
+                                border: `1px solid ${palette.border}`,
+                                borderRadius: 0,
+                                color: palette.subtleText,
+                                height: 32,
+                                width: 32,
+                                '&:hover': { backgroundColor: palette.panelSoft, color: palette.text },
                             }}
-                            size="small"
-                            startIcon={<Plus size={15} />}
-                            sx={{ ...primaryButtonSx, whiteSpace: 'nowrap' }}
-                            variant="contained"
                         >
-                            {mode === 'providers'
-                                ? t('aiAssistant.settings.addProvider')
-                                : t('aiAssistant.settings.addModel')}
-                        </Button>
-                    ) : null}
+                            {refreshingModels || integrationsQuery.isFetching || modelsQuery.isFetching ? (
+                                <CircularProgress size={15} sx={{ color: palette.subtleText }} />
+                            ) : (
+                                <RefreshCw size={15} />
+                            )}
+                        </IconButton>
+                        {mode === 'models' && onManageProviders ? (
+                            <Button
+                                onClick={onManageProviders}
+                                size="small"
+                                startIcon={<Settings size={15} />}
+                                sx={{ ...secondaryButtonSx, whiteSpace: 'nowrap' }}
+                                variant="outlined"
+                            >
+                                {t('aiAssistant.settings.manageProviders')}
+                            </Button>
+                        ) : null}
+                        {mode !== 'models' ? (
+                            <Button
+                                onClick={() => {
+                                    resetDialogState()
+                                    setDialogOpen(true)
+                                }}
+                                size="small"
+                                startIcon={<Plus size={15} />}
+                                sx={{ ...primaryButtonSx, whiteSpace: 'nowrap' }}
+                                variant="contained"
+                            >
+                                {mode === 'providers'
+                                    ? t('aiAssistant.settings.addProvider')
+                                    : t('aiAssistant.settings.addModel')}
+                            </Button>
+                        ) : null}
+                    </Stack>
                 </Stack>
-            </Stack>
+            ) : null}
 
             {integrationsQuery.isError || modelsQuery.isError ? (
                 <Alert severity="warning" variant="outlined" sx={noticeSx}>

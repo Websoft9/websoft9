@@ -14,6 +14,17 @@ export type AiModel = {
     free?: boolean
     variants?: string[]
     default_variant?: string | null
+    limit?: {
+        context?: number | null
+        output?: number | null
+    }
+    capabilities?: {
+        tools?: boolean
+        input?: string[]
+        output?: string[]
+        temperature?: boolean
+    }
+    released_at?: number | null
 }
 
 export type AiModelRef = {
@@ -357,7 +368,7 @@ export async function fetchAiSkills(agentId: string = ASK_AI_AGENT_ID) {
 }
 
 export async function updateAiSkillVisibility(payload: {
-    agent_id: string
+    agent_id?: string
     skill_id: string
     enabled: boolean
 }) {
@@ -372,6 +383,17 @@ export function fetchAiModels(agentId: string = ASK_AI_AGENT_ID) {
     const search = new URLSearchParams({ agent_id: agentId })
     return requestCatalogWithRetry(
         () => requestJson<AiModelsResponse>(`/api/ai/models?${search.toString()}`),
+        (data) => data.models.length > 0,
+    )
+}
+
+export function refreshAiModels(agentId: string = ASK_AI_AGENT_ID) {
+    const search = new URLSearchParams({ agent_id: agentId })
+    return requestCatalogWithRetry(
+        () =>
+            requestJson<AiModelsResponse>(`/api/ai/models/refresh?${search.toString()}`, {
+                method: 'POST',
+            }),
         (data) => data.models.length > 0,
     )
 }

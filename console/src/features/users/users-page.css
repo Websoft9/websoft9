@@ -147,13 +147,24 @@
 }
 
 .app-shell-root--dark .users-toolbar-icon-button,
-.app-shell-root--dark .users-toolbar-icon-button.MuiIconButton-root,
-.app-shell-root--dark .users-row-action-button,
-.app-shell-root--dark .users-row-action-button.MuiIconButton-root {
+.app-shell-root--dark .users-toolbar-icon-button.MuiIconButton-root {
     border-color: rgba(71, 85, 105, 0.8) !important;
     background: #0f172a !important;
     color: #f8fafc !important;
     box-shadow: none !important;
+}
+
+.app-shell-root--dark .users-row-action-button,
+.app-shell-root--dark .users-row-action-button.MuiIconButton-root {
+    border: 0 !important;
+    background: transparent !important;
+    color: #cbd5e1 !important;
+    box-shadow: none !important;
+}
+
+.app-shell-root--dark .users-row-action-button-danger,
+.app-shell-root--dark .users-row-action-button-danger.MuiIconButton-root {
+    color: #fca5a5 !important;
 }
 
 .users-toolbar-icon-button:hover,
@@ -165,12 +176,22 @@
 }
 
 .app-shell-root--dark .users-toolbar-icon-button:hover,
-.app-shell-root--dark .users-toolbar-icon-button.MuiIconButton-root:hover,
-.app-shell-root--dark .users-row-action-button:hover,
-.app-shell-root--dark .users-row-action-button.MuiIconButton-root:hover {
+.app-shell-root--dark .users-toolbar-icon-button.MuiIconButton-root:hover {
     background: #162033 !important;
     border-color: rgba(148, 163, 184, 0.28) !important;
     color: #ffffff !important;
+}
+
+.app-shell-root--dark .users-row-action-button:hover,
+.app-shell-root--dark .users-row-action-button.MuiIconButton-root:hover {
+    background: #1e293b !important;
+    color: #ffffff !important;
+}
+
+.app-shell-root--dark .users-row-action-button-danger:hover,
+.app-shell-root--dark .users-row-action-button-danger.MuiIconButton-root:hover {
+    background: rgba(248, 113, 113, 0.16) !important;
+    color: #fecaca !important;
 }
 
 .users-toolbar-icon-button.Mui-disabled,
@@ -312,65 +333,36 @@
 .users-row-actions {
     display: inline-flex;
     flex-wrap: wrap;
-    gap: 8px;
+    gap: 2px;
     justify-content: flex-end;
 }
 
 .users-row-action-button,
 .users-row-action-button.MuiIconButton-root {
-    width: 32px;
-    height: 32px;
-    border: 1px solid rgba(203, 213, 225, 0.9) !important;
+    width: 28px;
+    height: 28px;
+    border: 0 !important;
     border-radius: 2px !important;
-    background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%) !important;
+    background: transparent !important;
     color: #475569 !important;
-    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05) !important;
+    box-shadow: none !important;
 }
 
 .users-row-action-button:hover,
 .users-row-action-button.MuiIconButton-root:hover {
-    background: linear-gradient(180deg, #f8fafc 0%, #e2e8f0 100%);
-    border-color: rgba(148, 163, 184, 0.95);
-    color: #334155;
+    background: #f1f5f9 !important;
+    color: #334155 !important;
 }
 
 .users-row-action-button-danger,
 .users-row-action-button-danger.MuiIconButton-root {
     color: #b91c1c !important;
-    border-color: rgba(248, 113, 113, 0.3) !important;
 }
 
 .users-row-action-button-danger:hover,
 .users-row-action-button-danger.MuiIconButton-root:hover {
-    background: linear-gradient(180deg, #fff5f5 0%, #fee2e2 100%);
-    border-color: rgba(248, 113, 113, 0.45) !important;
+    background: #fef2f2 !important;
     color: #991b1b !important;
-}
-
-.users-row-action-button-warning,
-.users-row-action-button-warning.MuiIconButton-root {
-    color: #b45309 !important;
-    border-color: rgba(251, 191, 36, 0.38) !important;
-}
-
-.users-row-action-button-warning:hover,
-.users-row-action-button-warning.MuiIconButton-root:hover {
-    background: linear-gradient(180deg, #fff7ed 0%, #ffedd5 100%);
-    border-color: rgba(245, 158, 11, 0.45) !important;
-    color: #92400e !important;
-}
-
-.users-row-action-button-success,
-.users-row-action-button-success.MuiIconButton-root {
-    color: #15803d !important;
-    border-color: rgba(74, 222, 128, 0.35) !important;
-}
-
-.users-row-action-button-success:hover,
-.users-row-action-button-success.MuiIconButton-root:hover {
-    background: linear-gradient(180deg, #f0fdf4 0%, #dcfce7 100%);
-    border-color: rgba(34, 197, 94, 0.45) !important;
-    color: #166534 !important;
 }
 
 .users-row-note {

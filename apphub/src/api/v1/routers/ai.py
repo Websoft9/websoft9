@@ -94,6 +94,11 @@ def list_ai_models(agent_id: Optional[str] = Query(default=None)):
     return get_ai_service().list_models(agent_id=agent_id)
 
 
+@router.post("/models/refresh")
+def refresh_ai_models(agent_id: Optional[str] = Query(default=None)):
+    return get_ai_service().refresh_models(agent_id=agent_id)
+
+
 @router.get("/agents")
 def list_ai_agents(_owner_id: str = Depends(get_ai_owner_id)):
     return {"agents": get_ai_service().list_agents()}

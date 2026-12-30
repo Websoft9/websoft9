@@ -14,6 +14,18 @@ DEFAULT_OPENCODE_URL = "http://127.0.0.1:4197"
 OPENCODE_EVENT_TIMEOUT = (5, 3600)
 
 
+def _positive_limit(value: Any) -> Optional[int]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        return None
+    return int(value)
+
+
+def _string_list(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [str(item).strip() for item in value if isinstance(item, str) and str(item).strip()]
+
+
 def _is_free_model(item: dict[str, Any]) -> bool:
     cost = item.get("cost")
     if not isinstance(cost, list) or not cost:
@@ -138,6 +150,13 @@ class OpenCodeClient:
                 if isinstance(experimental, dict)
                 else ""
             )
+            raw_limit = item.get("limit")
+            limit = raw_limit if isinstance(raw_limit, dict) else {}
+            raw_capabilities = item.get("capabilities")
+            capabilities = raw_capabilities if isinstance(raw_capabilities, dict) else {}
+            raw_time = item.get("time")
+            time_info = raw_time if isinstance(raw_time, dict) else {}
+            released_at = _positive_limit(time_info.get("released"))
             result.append(
                 {
                     "provider_id": provider_id,
@@ -147,6 +166,17 @@ class OpenCodeClient:
                     "free": _is_free_model(item),
                     "variants": variants,
                     "default_variant": default_variant or None,
+                    "limit": {
+                        "context": _positive_limit(limit.get("context")),
+                        "output": _positive_limit(limit.get("output")),
+                    },
+                    "capabilities": {
+                        "tools": bool(capabilities.get("tools")),
+                        "input": _string_list(capabilities.get("input")),
+                        "output": _string_list(capabilities.get("output")),
+                        "temperature": bool(capabilities.get("temperature")),
+                    },
+                    "released_at": released_at,
                 }
             )
         result.sort(key=lambda item: (item["provider_id"], item["id"]))

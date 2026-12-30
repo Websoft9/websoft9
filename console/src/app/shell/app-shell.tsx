@@ -61,8 +61,7 @@ type PlatformBrandState = {
 const navigationSections = [
     {
         key: 'system',
-        // AI 助手菜单暂缓上线，后续阶段恢复 'ai' 入口
-        segments: ['dashboard', 'applications', 'databases', 'cronjob', 'containers', 'gateway', 'repository'],
+        segments: ['dashboard', 'applications', 'ai', 'databases', 'cronjob', 'containers', 'gateway', 'repository'],
     },
     {
         key: 'tools',
@@ -286,7 +285,7 @@ export function AppShell() {
     const resolvedLocale = i18n.resolvedLanguage ?? 'en'
     const activeIntegrationRoute = /^\/(containers|gateway|repository)$/.test(location.pathname)
     const terminalRoute = location.pathname === '/terminal'
-    const aiAgentsRoute = location.pathname === '/ai/agents'
+    const aiAgentDetailRoute = /^\/ai\/agents\/[^/]+$/.test(location.pathname)
     const isAiContext = /^\/ai(\/|$)/.test(location.pathname)
     const useWhiteWorkspaceSurface =
         location.pathname.startsWith('/ai') ||
@@ -529,17 +528,10 @@ export function AppShell() {
     const aiSubNavigation = useMemo<ApplicationSubNavigationItem[]>(
         () => [
             {
-                key: 'ai-deploy',
-                label: t('nav.aiDeploy.label'),
-                to: '/ai/deploy',
-                active: location.pathname === '/ai/deploy',
-                icon: 'ai-deploy',
-            },
-            {
                 key: 'ai-agents',
                 label: t('nav.aiAgents.label'),
                 to: '/ai/agents',
-                active: location.pathname === '/ai/agents',
+                active: /^\/ai\/agents(\/|$)/.test(location.pathname),
                 icon: 'ai-agents',
             },
             {
@@ -1160,11 +1152,11 @@ export function AppShell() {
                             className={`app-shell-main ${location.pathname === '/dashboard' ? 'app-shell-main--dashboard' : ''} ${activeIntegrationRoute ? 'app-shell-main--integration' : ''} ${useWhiteWorkspaceSurface ? 'app-shell-main--white-surface' : ''}`}
                             id="app-shell-main"
                             sx={{
-                                px: activeIntegrationRoute || aiAgentsRoute ? 0 : { xs: 2, md: 3 },
-                                py: activeIntegrationRoute || aiAgentsRoute ? 0 : terminalRoute ? { xs: 1, md: 1.25 } : location.pathname === '/dashboard' ? { xs: 2, md: 2.25 } : { xs: 2.5, md: 3 },
+                                px: activeIntegrationRoute || aiAgentDetailRoute ? 0 : { xs: 2, md: 3 },
+                                py: activeIntegrationRoute || aiAgentDetailRoute ? 0 : terminalRoute ? { xs: 1, md: 1.25 } : location.pathname === '/dashboard' ? { xs: 2, md: 2.25 } : { xs: 2.5, md: 3 },
                                 minHeight: activeIntegrationRoute ? 'calc(100dvh - var(--shell-topbar-height) - var(--shell-footer-height, 40px))' : undefined,
-                                overflowX: terminalRoute || aiAgentsRoute ? 'hidden' : undefined,
-                                overflowY: activeIntegrationRoute || terminalRoute || aiAgentsRoute ? 'hidden' : 'auto',
+                                overflowX: terminalRoute || aiAgentDetailRoute ? 'hidden' : undefined,
+                                overflowY: activeIntegrationRoute || terminalRoute || aiAgentDetailRoute ? 'hidden' : 'auto',
                             }}
                         >
                             <Box className={`app-shell-main-body ${activeIntegrationRoute ? 'app-shell-main-body--integration' : ''}`}>
