@@ -43,6 +43,7 @@ import {
 import { checkUpgrade, rememberCompletedUpgrade } from '../../shared/upgrade-status'
 import type { UpgradeLog, UpgradeStatus } from '../../shared/upgrade-status'
 import { MirrorAccelerators } from './mirror-accelerators'
+import { AiSettingsSection } from '../ai/ai-settings-section'
 import './settings-page.css'
 
 // Lines requested from the upgrade log endpoint; reaching this count means the tail was cut off.
@@ -122,7 +123,7 @@ type SmtpConfigPayload = {
     from_name: string
 }
 
-type SettingsModuleId = 'app-domain' | 'app-mirror' | 'app-ports' | 'platform-brand' | 'platform-domain' | 'platform-smtp' | 'platform-system'
+type SettingsModuleId = 'app-domain' | 'app-mirror' | 'app-ports' | 'platform-brand' | 'platform-domain' | 'platform-smtp' | 'ai-assistant' | 'platform-system'
 
 type SettingsModuleGroup = 'applications' | 'platform'
 
@@ -261,6 +262,7 @@ const PORT_RANGE_START_DRAFT_SUFFIX = ':start'
 const PORT_RANGE_END_DRAFT_SUFFIX = ':end'
 const PORTS_SECTION_HASH = '#application-ports'
 const MIRRORS_SECTION_HASH = '#app-mirror'
+const AI_SECTION_HASH = '#ai-assistant'
 const SMTP_ENABLED_DRAFT_KEY = 'smtp.enabled'
 const SMTP_HOST_DRAFT_KEY = 'smtp.host'
 const SMTP_PORT_DRAFT_KEY = 'smtp.port'
@@ -360,6 +362,12 @@ const SETTINGS_MODULES: SettingsModule[] = [
         group: 'platform',
         titleKey: 'settingsPage.modules.platformSmtp.title',
         descriptionKey: 'settingsPage.modules.platformSmtp.description',
+    },
+    {
+        id: 'ai-assistant',
+        group: 'platform',
+        titleKey: 'settingsPage.modules.aiAssistant.title',
+        descriptionKey: 'settingsPage.modules.aiAssistant.description',
     },
     {
         id: 'platform-system',
@@ -636,6 +644,8 @@ export function SettingsPage() {
             setActiveModule('app-ports')
         } else if (location.hash === MIRRORS_SECTION_HASH) {
             setActiveModule('app-mirror')
+        } else if (location.hash === AI_SECTION_HASH) {
+            setActiveModule('ai-assistant')
         }
     }, [location.hash])
 
@@ -2835,8 +2845,8 @@ export function SettingsPage() {
     }
 
     function moduleHasChanges(moduleId: SettingsModuleId) {
-        // The accelerator editor keeps its own draft state and its own footer.
-        if (moduleId === 'app-mirror') {
+        // The accelerator and AI editors keep their own draft state and footer.
+        if (moduleId === 'app-mirror' || moduleId === 'ai-assistant') {
             return false
         }
 
@@ -2844,7 +2854,7 @@ export function SettingsPage() {
         return draftKeys.some((draftKey) => hasDraftValue(draftKey))
     }
 
-    const showModuleFooter = activeModule !== 'platform-system' && activeModule !== 'app-mirror'
+    const showModuleFooter = activeModule !== 'platform-system' && activeModule !== 'app-mirror' && activeModule !== 'ai-assistant'
     const saveDisabled = savingModule === activeModule || !moduleHasChanges(activeModule)
     const resetDisabled = savingModule === activeModule || !moduleHasChanges(activeModule)
 
@@ -2944,20 +2954,28 @@ export function SettingsPage() {
                                 </Box>
 
                                 <Box className={`settings-module-card${activeModule === 'app-mirror' ? ' settings-module-card--mirror' : ''}`}>
-                                    <Box className="settings-form-table">{renderActiveModuleRows()}</Box>
-
-                                    {showModuleFooter ? (
-                                        <Box className="settings-panel-footer">
-                                            <Stack direction="row" spacing={1}>
-                                                <Button className="settings-action-button settings-action-button--primary" disabled={saveDisabled} onClick={() => void handleSaveActiveModule()} size="small" variant="contained">
-                                                    {savingModule === activeModule ? t('settingsPage.actions.saving') : t('settingsPage.actions.save')}
-                                                </Button>
-                                                <Button className="settings-action-button" disabled={resetDisabled} onClick={resetActiveModuleDrafts} size="small" variant="outlined">
-                                                    {t('settingsPage.actions.reset')}
-                                                </Button>
-                                            </Stack>
+                                    {activeModule === 'ai-assistant' ? (
+                                        <Box sx={{ px: 2, py: 1 }}>
+                                            <AiSettingsSection />
                                         </Box>
-                                    ) : null}
+                                    ) : (
+                                        <>
+                                            <Box className="settings-form-table">{renderActiveModuleRows()}</Box>
+
+                                            {showModuleFooter ? (
+                                                <Box className="settings-panel-footer">
+                                                    <Stack direction="row" spacing={1}>
+                                                        <Button className="settings-action-button settings-action-button--primary" disabled={saveDisabled} onClick={() => void handleSaveActiveModule()} size="small" variant="contained">
+                                                            {savingModule === activeModule ? t('settingsPage.actions.saving') : t('settingsPage.actions.save')}
+                                                        </Button>
+                                                        <Button className="settings-action-button" disabled={resetDisabled} onClick={resetActiveModuleDrafts} size="small" variant="outlined">
+                                                            {t('settingsPage.actions.reset')}
+                                                        </Button>
+                                                    </Stack>
+                                                </Box>
+                                            ) : null}
+                                        </>
+                                    )}
                                 </Box>
                             </Box>
                         </Box>

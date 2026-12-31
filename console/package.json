@@ -32,7 +32,9 @@
         "react": "^19.2.5",
         "react-dom": "^19.2.5",
         "react-i18next": "^16.2.4",
+        "react-markdown": "^10.1.0",
         "react-router-dom": "^7.0.0",
+        "remark-gfm": "^4.0.1",
         "zustand": "5.0.12"
     },
     "devDependencies": {

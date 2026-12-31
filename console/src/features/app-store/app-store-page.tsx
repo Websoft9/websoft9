@@ -34,6 +34,7 @@ import { useTranslation } from 'react-i18next'
 
 import { getSurfaceFieldSx } from '../../shared/design-system/form-field-sx'
 import { PageDescriptionHeader } from '../../shared/design-system/page-description-header'
+import { useRegisterAiPageContext } from '../ai/ai-page-context'
 import { PageHeaderActionButton, PageHeaderActionGroup } from '../../shared/design-system/page-header-actions'
 import { PrewarmStatusChip, type PrewarmStatusState } from '../../shared/design-system/prewarm-status-chip'
 import { PrewarmResumeDialog } from '../../shared/design-system/prewarm-resume-dialog'
@@ -1010,6 +1011,11 @@ export function AppStorePage({ lockedInstallSource, hideInstallSourceSelector = 
     const [selectedMainCatalogKey, setSelectedMainCatalogKey] = useState('all')
     const [selectedSubCatalogKey, setSelectedSubCatalogKey] = useState('all')
     const [selectedApp, setSelectedApp] = useState<AppStoreApp | null>(null)
+    useRegisterAiPageContext({
+        page: 'appstore',
+        ...(searchValue.trim() ? { query: searchValue.trim() } : {}),
+        ...(selectedApp?.key ? { app_key: selectedApp.key } : {}),
+    })
     const [isInstallMode, setIsInstallMode] = useState(false)
     const [installStep, setInstallStep] = useState(0)
     const [showOtherServices, setShowOtherServices] = useState(false)

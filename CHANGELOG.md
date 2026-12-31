@@ -5,6 +5,17 @@ All notable changes to Websoft9 are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.4.8] - 2026-12-31
+
+### Added
+- **AI Assistant** — OpenCode-powered chat with history, streaming, attachments, model selection, and approval for write operations.
+- **Platform Skills** — Built-in skills for platform overview, App Store, installation, My Apps, and App Access.
+- **Agent Entry** — Built-in OpenCode agent card that opens the chat workspace.
+
+### Changed
+- **Models & Skills** — Shared platform management with model search, provider/status filters, provider grouping, release dates, refresh, and skill search.
+- **Chat Experience** — Refined conversation layout, typography, Markdown rendering, composer, and in-chat model search.
+
 ## [2.4.7] - 2026-12-23
 
 ### Added

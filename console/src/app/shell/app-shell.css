@@ -464,6 +464,32 @@
     color: var(--shell-strong-text);
 }
 
+.app-shell-topbar-pill--icon,
+.app-shell-topbar-pill--icon.MuiButton-root {
+    width: 34px;
+    min-width: 34px;
+    padding: 0;
+    justify-content: center;
+}
+
+.app-shell-topbar-pill--icon .MuiButton-startIcon {
+    margin-right: 0;
+}
+
+.app-shell-topbar-pill--ai,
+.app-shell-topbar-pill--ai.MuiButton-root {
+    width: auto;
+    padding: 0 10px;
+}
+
+.app-shell-topbar-pill--ai .MuiButton-startIcon .MuiSvgIcon-root {
+    font-size: 18px;
+}
+
+.app-shell-topbar-pill--ai.app-shell-topbar-pill--active {
+    color: var(--shell-subtle-text);
+}
+
 .app-shell-topbar-pill .MuiButton-startIcon {
     margin-left: 0;
     margin-right: 6px;
@@ -481,16 +507,16 @@
 
 .app-shell-user-trigger--topbar,
 .app-shell-user-trigger--topbar.MuiButton-root {
-    width: auto;
+    width: 34px;
     height: 34px;
-    min-width: 0;
-    padding: 2px 8px 2px 2px;
+    min-width: 34px;
+    padding: 2px;
     border-radius: 0;
     border: 0;
     background: transparent;
     color: var(--shell-strong-text);
     text-transform: none;
-    justify-content: flex-start;
+    justify-content: center;
 }
 
 .app-shell-user-trigger--topbar:hover {
@@ -584,7 +610,7 @@
 
 .app-shell-user-trigger--topbar .MuiButton-startIcon {
     margin-left: 0;
-    margin-right: 6px;
+    margin-right: 0;
 }
 
 .app-shell-user-trigger--topbar .MuiButton-endIcon {

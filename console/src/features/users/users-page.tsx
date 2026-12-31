@@ -117,7 +117,7 @@ function RefreshIcon() {
 
 function EditIcon() {
     return (
-        <SvgIcon viewBox="0 0 24 24">
+        <SvgIcon sx={{ fontSize: 18 }} viewBox="0 0 24 24">
             <path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25Zm2.92 2.33H5v-.92l9.06-9.06.92.92-9.06 9.06ZM20.71 7.04a1 1 0 0 0 0-1.42l-2.34-2.33a1 1 0 0 0-1.41 0l-1.13 1.12 3.75 3.75 1.13-1.12Z" />
         </SvgIcon>
     )
@@ -125,7 +125,7 @@ function EditIcon() {
 
 function DisableUserIcon() {
     return (
-        <SvgIcon viewBox="0 0 24 24">
+        <SvgIcon sx={{ fontSize: 18 }} viewBox="0 0 24 24">
             <path d="M12 2a10 10 0 1 0 10 10A10.01 10.01 0 0 0 12 2Zm0 2a7.94 7.94 0 0 1 5.66 2.34L6.34 17.66A8 8 0 0 1 12 4Zm0 16a7.94 7.94 0 0 1-5.66-2.34L17.66 6.34A8 8 0 0 1 12 20Z" />
         </SvgIcon>
     )
@@ -133,7 +133,7 @@ function DisableUserIcon() {
 
 function EnableUserIcon() {
     return (
-        <SvgIcon viewBox="0 0 24 24">
+        <SvgIcon sx={{ fontSize: 18 }} viewBox="0 0 24 24">
             <path d="m9.55 18.2-5.2-5.2 1.41-1.41 3.79 3.79 8.69-8.68 1.41 1.41-10.1 10.09Z" />
         </SvgIcon>
     )
@@ -141,7 +141,7 @@ function EnableUserIcon() {
 
 function DeleteIcon() {
     return (
-        <SvgIcon viewBox="0 0 24 24">
+        <SvgIcon sx={{ fontSize: 18 }} viewBox="0 0 24 24">
             <path d="M9 3h6l1 2h5v2H3V5h5l1-2Zm1 6h2v8h-2V9Zm4 0h2v8h-2V9ZM6 9h2v8H6V9Zm1 12a2 2 0 0 1-2-2V8h14v11a2 2 0 0 1-2 2H7Z" />
         </SvgIcon>
     )
@@ -1021,7 +1021,7 @@ export function UsersPage() {
                                                                                 <span>
                                                                                     <IconButton
                                                                                         aria-label={user.disabled ? t('usersPage.actions.enable') : t('usersPage.actions.disable')}
-                                                                                        className={`users-row-action-button ${user.disabled ? 'users-row-action-button-success' : 'users-row-action-button-warning'}`}
+                                                                                        className="users-row-action-button"
                                                                                         disabled={isSubmitting}
                                                                                         onClick={() => void handleToggleUserEnabled(user)}
                                                                                         size="small"

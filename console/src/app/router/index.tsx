@@ -1,4 +1,4 @@
-import { lazy, type ComponentType, type LazyExoticComponent } from 'react'
+import { lazy, type ComponentType, type LazyExoticComponent, type ReactElement } from 'react'
 import { Navigate, createBrowserRouter, type RouteObject } from 'react-router-dom'
 
 import { AppRouteBoundary, AppRouteErrorBoundary } from './app-route-boundary'
@@ -31,6 +31,10 @@ function lazyPage<TModule extends Record<string, unknown>>(
 const AppStorePage = lazyPage(() => import('../../features/app-store/app-store-page'), 'AppStorePage')
 const MyAppDetailPage = lazyPage(() => import('../../features/my-apps/my-app-detail-page'), 'MyAppDetailPage')
 const MyAppsPage = lazyPage(() => import('../../features/my-apps/my-apps-page'), 'MyAppsPage')
+const AiAgentsPage = lazyPage(() => import('../../features/ai/ai-agents-page'), 'AiAgentsPage')
+const AiAgentDetailPage = lazyPage(() => import('../../features/ai/ai-agent-detail-page'), 'AiAgentDetailPage')
+const AiSkillsPage = lazyPage(() => import('../../features/ai/ai-skills-page'), 'AiSkillsPage')
+const AiModelsPage = lazyPage(() => import('../../features/ai/ai-models-page'), 'AiModelsPage')
 const IntegrationsPage = lazyPage(() => import('../../features/integrations/integrations-page'), 'IntegrationsPage')
 const SettingsPage = lazyPage(() => import('../../features/settings/settings-page'), 'SettingsPage')
 const FilesPage = lazyPage(() => import('../../features/files/files-page'), 'FilesPage')
@@ -80,6 +84,14 @@ function preloadInitialRoute(pathname: string) {
         preloaders.push(MyAppsPage.preload)
     } else if (/^\/myapps\//.test(pathname)) {
         preloaders.push(MyAppsPage.preload, MyAppDetailPage.preload)
+    } else if (pathname === '/ai' || pathname === '/ai/agents') {
+        preloaders.push(AiAgentsPage.preload)
+    } else if (/^\/ai\/agents\/[^/]+$/.test(pathname)) {
+        preloaders.push(AiAgentDetailPage.preload)
+    } else if (pathname === '/ai/skills') {
+        preloaders.push(AiSkillsPage.preload)
+    } else if (pathname === '/ai/models') {
+        preloaders.push(AiModelsPage.preload)
     } else if (pathname === '/settings') {
         preloaders.push(SettingsPage.preload)
     } else if (pathname === '/users') {
@@ -156,6 +168,22 @@ export function createAppRouter() {
                         path: ':appId',
                         element: <MyAppDetailPage />,
                     },
+                ],
+            }
+        }
+
+        if (item.segment === 'ai') {
+            const guard = (element: ReactElement) => (
+                <ProductAuthRouteGuard routeSegment={item.segment}>{element}</ProductAuthRouteGuard>
+            )
+            return {
+                path: item.segment,
+                children: [
+                    { index: true, element: guard(<Navigate replace to="agents" />) },
+                    { path: 'agents', element: guard(<AiAgentsPage />) },
+                    { path: 'agents/:agentId', element: guard(<AiAgentDetailPage />) },
+                    { path: 'skills', element: guard(<AiSkillsPage />) },
+                    { path: 'models', element: guard(<AiModelsPage />) },
                 ],
             }
         }

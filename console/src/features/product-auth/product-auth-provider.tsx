@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 
 import { i18n, normalizeSupportedLocale } from '../../shared/i18n/i18n'
+import { clearAiSessionStorage } from '../ai/use-ai-chat'
 import { resetSessionStorageSnapshots } from '../terminal/app-file-sessions'
 
 const PRODUCT_AUTH_STATUS_STORAGE_KEY = 'websoft9:product-auth-status'
@@ -197,6 +198,7 @@ export function ProductAuthProvider({ children }: { children: ReactNode }) {
 
             // Clear local auth state
             setStatus(null)
+            clearAiSessionStorage()
             if (typeof window !== 'undefined') {
                 try {
                     window.sessionStorage.removeItem(PRODUCT_AUTH_STATUS_STORAGE_KEY)
@@ -250,6 +252,7 @@ export function ProductAuthProvider({ children }: { children: ReactNode }) {
             })
             // A fresh sign-in never inherits connections from the previous session.
             resetSessionStorageSnapshots()
+            clearAiSessionStorage()
             applyStatus(nextStatus)
             setErrorMessage(null)
             return nextStatus
@@ -270,6 +273,7 @@ export function ProductAuthProvider({ children }: { children: ReactNode }) {
             // The browser must drop its snapshots even when the API call fails.
         } finally {
             resetSessionStorageSnapshots()
+            clearAiSessionStorage()
             try {
                 await refresh()
             } catch {

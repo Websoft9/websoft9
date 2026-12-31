@@ -1,0 +1,190 @@
+.ai-list-panel {
+    border: 1px solid #e2e8f0;
+    border-radius: 2px;
+    background: #ffffff;
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.05);
+}
+
+.ai-list-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 16px;
+}
+
+.ai-list-toolbar .MuiIconButton-root {
+    width: 36px;
+    height: 36px;
+    border: 1px solid rgba(203, 213, 225, 0.9);
+    border-radius: 2px;
+    background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+    color: #475569;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
+}
+
+.ai-list-toolbar .MuiIconButton-root:hover {
+    background: #f1f5f9;
+    color: #334155;
+}
+
+.ai-list-toolbar .MuiIconButton-root.Mui-disabled {
+    background: #f8fafc;
+    color: #94a3b8;
+}
+
+.ai-list-table-frame {
+    overflow-x: auto;
+    border-top: 1px solid #e2e8f0;
+    border-radius: 0 0 2px 2px;
+}
+
+.ai-list-table {
+    width: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+    table-layout: fixed;
+}
+
+.ai-models-table {
+    min-width: 1040px;
+}
+
+.ai-skills-table {
+    min-width: 1080px;
+}
+
+.ai-list-table th {
+    padding: 13px 12px;
+    border-bottom: 1px solid #e2e8f0;
+    background: #f8fafc;
+    color: #64748b;
+    font-size: 13px;
+    font-weight: 700;
+    text-align: left;
+    white-space: nowrap;
+}
+
+.ai-list-table td {
+    padding: 13px 12px;
+    border-bottom: 1px solid rgba(203, 213, 225, 0.9);
+    color: #334155;
+    font-size: 14px;
+    vertical-align: middle;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ai-list-table tbody tr:last-child td {
+    border-bottom: 0;
+}
+
+.ai-list-table tbody tr:hover {
+    background: #f8fafc;
+}
+
+.ai-list-table .ai-list-actions-column {
+    text-align: right !important;
+}
+
+.ai-list-table td.ai-list-cell-wrap {
+    white-space: normal;
+}
+
+.ai-list-table td.ai-list-provider-cell {
+    vertical-align: middle;
+    white-space: normal;
+}
+
+.ai-list-mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 12.5px;
+    color: #64748b;
+}
+
+.ai-list-empty {
+    display: flex;
+    min-height: 170px;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    text-align: center;
+}
+
+.ai-list-empty-title {
+    color: #0f172a;
+    font-size: 16px;
+    font-weight: 700;
+}
+
+.ai-list-empty-detail {
+    margin-top: 4px;
+    color: #64748b;
+    font-size: 13px;
+}
+
+.ai-list-loading {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    color: #64748b;
+    font-size: 14px;
+}
+
+.app-shell-root--dark .ai-list-panel {
+    border-color: rgba(71, 85, 105, 0.65);
+    background: #111827;
+    box-shadow: none;
+}
+
+.app-shell-root--dark .ai-list-toolbar .MuiIconButton-root {
+    border-color: rgba(71, 85, 105, 0.82);
+    background: #0f172a;
+    color: #e5edf5;
+    box-shadow: none;
+}
+
+.app-shell-root--dark .ai-list-toolbar .MuiIconButton-root:hover {
+    background: #162033;
+    color: #ffffff;
+}
+
+.app-shell-root--dark .ai-list-toolbar .MuiIconButton-root.Mui-disabled {
+    background: #111827;
+    color: #64748b;
+}
+
+.app-shell-root--dark .ai-list-table-frame {
+    border-top-color: rgba(71, 85, 105, 0.65);
+}
+
+.app-shell-root--dark .ai-list-table th {
+    border-bottom-color: rgba(71, 85, 105, 0.82);
+    background: #162033;
+    color: #94a3b8;
+}
+
+.app-shell-root--dark .ai-list-table td {
+    border-bottom-color: rgba(71, 85, 105, 0.65);
+    color: #e5edf5;
+}
+
+.app-shell-root--dark .ai-list-table tbody tr:hover {
+    background: #162033;
+}
+
+.app-shell-root--dark .ai-list-mono {
+    color: #9fb0c3;
+}
+
+.app-shell-root--dark .ai-list-empty-title {
+    color: #e5edf5;
+}
+
+.app-shell-root--dark .ai-list-empty-detail,
+.app-shell-root--dark .ai-list-loading {
+    color: #9fb0c3;
+}

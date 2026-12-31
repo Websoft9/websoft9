@@ -1020,6 +1020,12 @@ class ProductAuthService:
             "updated_at": now,
         }
 
+    def resolve_operator(self, session_token: Optional[str]) -> Optional[dict[str, Any]]:
+        """Return the authenticated operator for a session token, or None when unavailable."""
+        if not self.is_enabled():
+            return None
+        return self._resolve_session(session_token or "")
+
     def _require_authenticated_operator(self, session_token: Optional[str]) -> dict[str, Any]:
         self._assert_enabled()
         current_user = self._resolve_session(session_token or "")

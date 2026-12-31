@@ -89,6 +89,25 @@ RUN apt-get update && \
 ARG WEBSOFT9_PRODUCT_VERSION=
 ARG WEBSOFT9_PRODUCT_CHANNEL=
 ARG WEBSOFT9_APPSTORE_CHANNEL=release
+ARG WEBSOFT9_OPENCODE_VERSION=2.6.7
+ARG WEBSOFT9_OPENCODE_NPM_REGISTRY=https://registry.npmjs.org
+
+RUN set -eux; \
+    arch="$(dpkg --print-architecture)"; \
+    case "$arch" in \
+      amd64) target="linux-x64-baseline"; checksum="c25f16a0ccd911d9f84ebb672b6dfb6504479d0458e3238c27840624c17af2a8";; \
+      arm64) target="linux-arm64"; checksum="844e642c5e194f58e0fa30d975edf222ba16549f449a51b726377f034640d5c7";; \
+      *) echo "Unsupported architecture for OpenCode: $arch" >&2; exit 1;; \
+    esac; \
+    package="@opencode/cli-${target}"; \
+    url="${WEBSOFT9_OPENCODE_NPM_REGISTRY%/}/${package}/-/${package##*/}-${WEBSOFT9_OPENCODE_VERSION}.tgz"; \
+    curl -fsSL --retry 5 --retry-delay 2 --max-time 300 "$url" -o /tmp/opencode.tgz; \
+    echo "${checksum}  /tmp/opencode.tgz" > /tmp/opencode.sha256; \
+    sha256sum -c /tmp/opencode.sha256; \
+    tar -xzf /tmp/opencode.tgz -C /tmp; \
+    install -m 0755 /tmp/package/bin/opencode /usr/local/bin/opencode; \
+    rm -rf /tmp/package /tmp/opencode.tgz /tmp/opencode.sha256; \
+    /usr/local/bin/opencode --version
 
 COPY --from=npm-runtime /app /app
 COPY --from=npm-runtime /etc/letsencrypt.ini /etc/letsencrypt.ini
@@ -107,6 +126,10 @@ RUN getent group npm >/dev/null || groupadd --system npm && \
 RUN getent group git >/dev/null || groupadd --gid 1000 git && \
     id -u git >/dev/null 2>&1 || useradd --uid 1000 --gid 1000 --home-dir /opt/websoft9/data/gitea --shell /bin/bash git
 
+RUN getent group opencode >/dev/null || groupadd --gid 1001 opencode && \
+    id -u opencode >/dev/null 2>&1 || useradd --uid 1001 --gid 1001 --home-dir /var/lib/opencode --shell /usr/sbin/nologin --no-create-home opencode && \
+    mkdir -p /var/lib/opencode && chown opencode:opencode /var/lib/opencode
+
 COPY --from=python-deps-builder /opt/websoft9-pydeps /opt/websoft9-pydeps
 COPY --from=gitea-runtime /usr/local/bin/gitea /usr/local/bin/gitea
 COPY --from=gitea-runtime /app/gitea/gitea /app/gitea/gitea
@@ -118,6 +141,8 @@ COPY --from=portainer-init-builder /build/init_portainer /usr/local/bin/init_por
 
 COPY version.json /websoft9/version.json
 COPY apphub /websoft9/apphub
+COPY docker/opencode/opencode.json /websoft9/opencode/opencode.json
+COPY docker/opencode/skills /websoft9/opencode/skills
 COPY docker/scripts/platform-stamp-image-version.py /websoft9/platform-stamp-image-version.py
 RUN python3 /websoft9/platform-stamp-image-version.py
 COPY --from=console-builder /build/console/dist /etc/websoft9/console
@@ -150,6 +175,7 @@ COPY docker/scripts/platform-start-gitea.sh /websoft9/script/platform-start-gite
 COPY docker/scripts/platform-start-npm-backend.sh /websoft9/script/platform-start-npm-backend.sh
 COPY docker/scripts/platform-start-npm-nginx.sh /websoft9/script/platform-start-npm-nginx.sh
 COPY docker/scripts/platform-start-portainer.sh /websoft9/script/platform-start-portainer.sh
+COPY docker/scripts/platform-start-opencode.sh /websoft9/script/platform-start-opencode.sh
 COPY docker/scripts/platform-sync-config.sh /websoft9/script/platform-sync-config.sh
 COPY docker/scripts/platform-ensure-product-metadata.py /websoft9/script/platform-ensure-product-metadata.py
 COPY docker/scripts/platform-sync-runtime-assets.py /websoft9/script/platform-sync-runtime-assets.py
@@ -185,6 +211,7 @@ RUN chmod +x /app/init_nginx.sh \
     /websoft9/script/platform-start-npm-backend.sh \
     /websoft9/script/platform-start-npm-nginx.sh \
     /websoft9/script/platform-start-portainer.sh \
+    /websoft9/script/platform-start-opencode.sh \
     /websoft9/script/platform-ensure-product-metadata.py \
     /websoft9/script/platform-sync-config.sh \
     /websoft9/script/platform-sync-runtime-assets.py && \
@@ -212,6 +239,7 @@ RUN chmod +x /app/init_nginx.sh \
     /opt/websoft9/data/custom_ssl \
     /opt/websoft9/data/gitea/conf \
     /opt/websoft9/data/portainer \
+    /opt/websoft9/data/opencode \
     /websoft9/media \
     /websoft9/library/apps \
     /websoft9/library/metadata/catalog \
