@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import hmac
 import os
 import pwd
@@ -34,10 +35,8 @@ def _chown_to_opencode_group(path: Path) -> None:
         account = pwd.getpwnam("opencode")
     except KeyError:
         return
-    try:
+    with contextlib.suppress(OSError):
         os.chown(path, 0, account.pw_gid)
-    except OSError:
-        pass
 
 
 def ensure_ai_mcp_token() -> str:
@@ -105,7 +104,7 @@ class AiMcpService:
         summary: Optional[str] = None,
         decision: Optional[str] = None,
     ) -> None:
-        try:
+        with contextlib.suppress(Exception):
             self.store.record_audit(
                 owner_id=str(session.get("owner_id") or ""),
                 session_id=str(session.get("id") or "") or None,
@@ -117,8 +116,6 @@ class AiMcpService:
                 status=status,
                 summary=summary,
             )
-        except Exception:
-            pass
 
     def call_tool(
         self,

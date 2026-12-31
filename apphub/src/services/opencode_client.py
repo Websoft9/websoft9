@@ -71,9 +71,7 @@ class OpenCodeClient:
     ):
         self.base_url = (base_url or os.getenv("WEBSOFT9_OPENCODE_URL") or DEFAULT_OPENCODE_URL).rstrip("/")
         default_password_file = resolve_data_root() / "opencode" / "password"
-        self.password_file = Path(
-            password_file or os.getenv("WEBSOFT9_OPENCODE_PASSWORD_FILE") or default_password_file
-        )
+        self.password_file = Path(password_file or os.getenv("WEBSOFT9_OPENCODE_PASSWORD_FILE") or default_password_file)
         self._session = session
 
     def _auth_password(self) -> str:
@@ -145,11 +143,7 @@ class OpenCodeClient:
                     if variant_id and variant_id not in variants:
                         variants.append(variant_id)
             experimental = item.get("experimental")
-            default_variant = (
-                str(experimental.get("defaultVariant") or "").strip()
-                if isinstance(experimental, dict)
-                else ""
-            )
+            default_variant = str(experimental.get("defaultVariant") or "").strip() if isinstance(experimental, dict) else ""
             raw_limit = item.get("limit")
             limit = raw_limit if isinstance(raw_limit, dict) else {}
             raw_capabilities = item.get("capabilities")

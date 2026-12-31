@@ -28,10 +28,7 @@ def tool_permission_action(tool_name: str) -> str:
 
 
 def _tool_catalog() -> dict[str, dict[str, Any]]:
-    return {
-        tool_permission_action(str(tool.get("name") or "")): tool
-        for tool in list_ai_tool_metadata()
-    }
+    return {tool_permission_action(str(tool.get("name") or "")): tool for tool in list_ai_tool_metadata()}
 
 
 def build_session_permission_rules(mode: Any) -> list[dict[str, str]]:
@@ -94,11 +91,7 @@ def append_session_allow_rule(rules: Any, action: str) -> list[dict[str, str]]:
     current = normalize_permission_rules(rules)
     if not normalized_action:
         return current
-    current = [
-        rule
-        for rule in current
-        if not (rule["action"] == normalized_action and rule["resource"] == "*")
-    ]
+    current = [rule for rule in current if not (rule["action"] == normalized_action and rule["resource"] == "*")]
     current.append({"action": normalized_action, "resource": "*", "effect": "allow"})
     return current
 
@@ -112,12 +105,18 @@ def public_permission_request(request: dict[str, Any], *, session_id: str) -> di
     input_data = raw_input if isinstance(raw_input, dict) else {}
     resources = request.get("resources")
     source = request.get("source")
+    if tool:
+        tool_name = str(tool.get("name") or action)
+        risk_level = str(tool.get("risk_level") or "") or None
+    else:
+        tool_name = action
+        risk_level = None
     return {
         "id": str(request.get("id") or ""),
         "session_id": session_id,
         "action": action,
-        "tool_name": str(tool.get("name") or action) if tool else action,
-        "risk_level": str(tool.get("risk_level") or "") or None,
+        "tool_name": tool_name,
+        "risk_level": risk_level,
         "resources": [str(item) for item in resources] if isinstance(resources, list) else [],
         "input": input_data,
         "source": source if isinstance(source, dict) else None,

@@ -570,10 +570,7 @@ def _format_backups(result: dict[str, Any]) -> Optional[str]:
             continue
         timestamp = _text(item.get("time"))
         snapshot_id = _text(item.get("snapshot_id"))
-        if timestamp and snapshot_id:
-            label = f"{timestamp} ({snapshot_id})"
-        else:
-            label = timestamp or snapshot_id or "Snapshot"
+        label = f"{timestamp} ({snapshot_id})" if timestamp and snapshot_id else timestamp or snapshot_id or "Snapshot"
         details: list[str] = []
         size = _format_bytes(item.get("total_bytes_processed"))
         if size:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import pwd
@@ -18,9 +19,7 @@ CUSTOM_PROVIDER_PROTOCOLS = {
     "openai-responses": "@opencode/ai/providers/openai-compatible-responses",
     "anthropic-compatible": "@opencode/ai/providers/anthropic-compatible",
 }
-CUSTOM_PROVIDER_PACKAGE_TO_PROTOCOL = {
-    package: protocol for protocol, package in CUSTOM_PROVIDER_PROTOCOLS.items()
-}
+CUSTOM_PROVIDER_PACKAGE_TO_PROTOCOL = {package: protocol for protocol, package in CUSTOM_PROVIDER_PROTOCOLS.items()}
 
 
 def _positive_int(value: Any, default: int) -> int:
@@ -40,10 +39,8 @@ def _chown_opencode(path: Path) -> None:
         account = pwd.getpwnam("opencode")
     except KeyError:
         return
-    try:
+    with contextlib.suppress(OSError):
         os.chown(path, account.pw_uid, account.pw_gid)
-    except OSError:
-        pass
 
 
 class OpenCodeConfigManager:
@@ -67,9 +64,7 @@ class OpenCodeConfigManager:
             or os.getenv("WEBSOFT9_OPENCODE_CONFIG_PATH")
             or opencode_data_dir / "config" / "opencode" / "opencode.json"
         )
-        self.template_path = Path(
-            template_path or os.getenv("WEBSOFT9_OPENCODE_CONFIG_TEMPLATE") or DEFAULT_OPENCODE_TEMPLATE
-        )
+        self.template_path = Path(template_path or os.getenv("WEBSOFT9_OPENCODE_CONFIG_TEMPLATE") or DEFAULT_OPENCODE_TEMPLATE)
 
     def _read_json(self, path: Path) -> dict[str, Any]:
         try:
@@ -111,21 +106,26 @@ class OpenCodeConfigManager:
         protocol = CUSTOM_PROVIDER_PACKAGE_TO_PROTOCOL.get(package)
         if protocol is None:
             return None
-        settings = provider.get("settings") if isinstance(provider.get("settings"), dict) else {}
-        raw_models = provider.get("models") if isinstance(provider.get("models"), dict) else {}
+        raw_settings = provider.get("settings")
+        settings: dict[str, Any] = raw_settings if isinstance(raw_settings, dict) else {}
+        raw_models_value = provider.get("models")
+        raw_models: dict[str, Any] = raw_models_value if isinstance(raw_models_value, dict) else {}
         models: list[dict[str, Any]] = []
         for raw_id, raw_config in raw_models.items():
             model_id = str(raw_id or "").strip()
             if not model_id:
                 continue
-            model_config = raw_config if isinstance(raw_config, dict) else {}
-            limit = model_config.get("limit") if isinstance(model_config.get("limit"), dict) else {}
-            models.append({
-                "id": model_id,
-                "name": str(model_config.get("name") or model_id),
-                "context": _positive_int(limit.get("context"), DEFAULT_MODEL_LIMIT["context"]),
-                "output": _positive_int(limit.get("output"), DEFAULT_MODEL_LIMIT["output"]),
-            })
+            model_config: dict[str, Any] = raw_config if isinstance(raw_config, dict) else {}
+            raw_limit = model_config.get("limit")
+            limit: dict[str, Any] = raw_limit if isinstance(raw_limit, dict) else {}
+            models.append(
+                {
+                    "id": model_id,
+                    "name": str(model_config.get("name") or model_id),
+                    "context": _positive_int(limit.get("context"), DEFAULT_MODEL_LIMIT["context"]),
+                    "output": _positive_int(limit.get("output"), DEFAULT_MODEL_LIMIT["output"]),
+                }
+            )
         return {
             "id": provider_id,
             "name": str(provider.get("name") or provider_id),
@@ -172,14 +172,12 @@ class OpenCodeConfigManager:
         config = self.read_config()
         before = json.dumps(config, sort_keys=True, ensure_ascii=False)
 
-        template_mcp = template.get("mcp")
-        template_servers = (
-            template_mcp.get("servers")
-            if isinstance(template_mcp, dict) and isinstance(template_mcp.get("servers"), dict)
-            else {}
-        )
+        raw_template_mcp = template.get("mcp")
+        template_mcp: dict[str, Any] = raw_template_mcp if isinstance(raw_template_mcp, dict) else {}
+        raw_template_servers = template_mcp.get("servers")
+        template_servers: dict[str, Any] = raw_template_servers if isinstance(raw_template_servers, dict) else {}
         has_platform_mcp = "websoft9" in template_servers
-        if isinstance(template_mcp, dict):
+        if isinstance(raw_template_mcp, dict):
             config["mcp"] = template_mcp
         template_permissions = template.get("permissions")
         if isinstance(template_permissions, list) and template_permissions:
@@ -188,7 +186,8 @@ class OpenCodeConfigManager:
             if key in template and not config.get(key):
                 config[key] = template[key]
 
-        template_agents = template.get("agents") if isinstance(template.get("agents"), dict) else {}
+        raw_template_agents = template.get("agents")
+        template_agents: dict[str, Any] = raw_template_agents if isinstance(raw_template_agents, dict) else {}
         agents = config.get("agents")
         if not isinstance(agents, dict):
             agents = {}
@@ -208,41 +207,39 @@ class OpenCodeConfigManager:
             if not has_platform_mcp:
                 continue
             raw_permissions = current.get("permissions")
-            permissions = [
-                dict(item)
-                for item in raw_permissions
-                if isinstance(item, dict)
-            ] if isinstance(raw_permissions, list) else []
-            permissions = [
-                item
-                for item in permissions
-                if not str(item.get("action") or "").startswith("websoft9_")
-            ]
+            permissions = (
+                [dict(item) for item in raw_permissions if isinstance(item, dict)] if isinstance(raw_permissions, list) else []
+            )
+            permissions = [item for item in permissions if not str(item.get("action") or "").startswith("websoft9_")]
             template_permissions = template_agent.get("permissions")
             existing_skill_resources = {
                 str(item.get("resource") or "")
                 for item in permissions
-                if item.get("action") == "skill"
-                and item.get("resource") not in (None, "", "*")
+                if item.get("action") == "skill" and item.get("resource") not in (None, "", "*")
             }
-            template_skill_rules = [
-                dict(item)
-                for item in template_permissions
-                if isinstance(item, dict)
-                and item.get("action") == "skill"
-                and item.get("resource") not in (None, "", "*")
-            ] if isinstance(template_permissions, list) else []
+            template_skill_rules = (
+                [
+                    dict(item)
+                    for item in template_permissions
+                    if isinstance(item, dict) and item.get("action") == "skill" and item.get("resource") not in (None, "", "*")
+                ]
+                if isinstance(template_permissions, list)
+                else []
+            )
             for rule in template_skill_rules:
                 resource = str(rule.get("resource") or "")
                 if resource and resource not in existing_skill_resources:
                     permissions.append(rule)
                     existing_skill_resources.add(resource)
-            template_platform_rules = [
-                dict(item)
-                for item in template_permissions
-                if isinstance(item, dict)
-                and str(item.get("action") or "").startswith("websoft9_")
-            ] if isinstance(template_permissions, list) else []
+            template_platform_rules = (
+                [
+                    dict(item)
+                    for item in template_permissions
+                    if isinstance(item, dict) and str(item.get("action") or "").startswith("websoft9_")
+                ]
+                if isinstance(template_permissions, list)
+                else []
+            )
             if not template_platform_rules:
                 template_platform_rules = [
                     {
@@ -299,15 +296,11 @@ class OpenCodeConfigManager:
         if not isinstance(agent, dict):
             raise OpenCodeConfigError("Agent is not configured")
         raw_permissions = agent.get("permissions")
+        permissions = (
+            [dict(item) for item in raw_permissions if isinstance(item, dict)] if isinstance(raw_permissions, list) else []
+        )
         permissions = [
-            dict(item)
-            for item in raw_permissions
-            if isinstance(item, dict)
-        ] if isinstance(raw_permissions, list) else []
-        permissions = [
-            item
-            for item in permissions
-            if not (item.get("action") == "skill" and item.get("resource") == normalized_skill)
+            item for item in permissions if not (item.get("action") == "skill" and item.get("resource") == normalized_skill)
         ]
         permissions.append(
             {
@@ -326,7 +319,7 @@ class OpenCodeConfigManager:
         name: str,
         protocol: str,
         base_url: str,
-        models: list[dict[str, Any]],
+        models: list[Any],
     ) -> dict[str, Any]:
         package = CUSTOM_PROVIDER_PROTOCOLS.get(protocol)
         if package is None:

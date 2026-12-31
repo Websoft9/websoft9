@@ -114,9 +114,10 @@ export function AiMarkdown({ text, palette }: AiMarkdownProps) {
         >
             <ReactMarkdown
                 components={{
-                    a: ({ node: _node, ...props }) => (
-                        <a {...props} rel="noopener noreferrer" target="_blank" />
-                    ),
+                    a: ({ node: _node, ...props }) => {
+                        void _node
+                        return <a {...props} rel="noopener noreferrer" target="_blank" />
+                    },
                 }}
                 remarkPlugins={[remarkGfm]}
             >

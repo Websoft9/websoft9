@@ -12,10 +12,7 @@ def test_apps_lifecycle_result_text_is_user_friendly():
             "app_status": {"code": 1, "name": "active"},
         },
     )
-    assert start_text == (
-        "Application wordpress (wordpress-1) has been started successfully. "
-        "It is running normally."
-    )
+    assert start_text == ("Application wordpress (wordpress-1) has been started successfully. It is running normally.")
     assert "status" not in start_text
     assert "endpoint" not in start_text
 
@@ -29,10 +26,7 @@ def test_apps_lifecycle_result_text_is_user_friendly():
             "app_status": {"code": 0, "name": "inactive"},
         },
     )
-    assert stop_text == (
-        "Application wordpress (wordpress-1) has been stopped successfully. "
-        "It is currently stopped."
-    )
+    assert stop_text == ("Application wordpress (wordpress-1) has been stopped successfully. It is currently stopped.")
 
     restart_text = format_ai_tool_result_text(
         "apps.restart",
@@ -44,10 +38,7 @@ def test_apps_lifecycle_result_text_is_user_friendly():
             "app_status": {"code": 1, "name": "active"},
         },
     )
-    assert restart_text == (
-        "Application wordpress (wordpress-1) has been restarted successfully. "
-        "It is running normally."
-    )
+    assert restart_text == ("Application wordpress (wordpress-1) has been restarted successfully. It is running normally.")
 
 
 def test_apps_list_result_text_hides_internal_fields_and_empty_optional_data():
@@ -85,9 +76,7 @@ def test_apps_list_result_text_reports_published_ports_as_external_access():
                     "version": "8.4",
                     "status": {"name": "active"},
                     "proxy_enabled": False,
-                    "published_ports": [
-                        {"private_port": 3306, "public_port": 9002, "protocol": "tcp"}
-                    ],
+                    "published_ports": [{"private_port": 3306, "public_port": 9002, "protocol": "tcp"}],
                 },
                 {
                     "app_id": "legacywp_3giwy",
@@ -95,22 +84,14 @@ def test_apps_list_result_text_reports_published_ports_as_external_access():
                     "version": "latest",
                     "status": {"name": "active"},
                     "proxy_enabled": False,
-                    "published_ports": [
-                        {"private_port": 80, "public_port": 9011, "protocol": "tcp"}
-                    ],
+                    "published_ports": [{"private_port": 80, "public_port": 9011, "protocol": "tcp"}],
                 },
             ],
             "warnings": [],
         },
     )
-    assert (
-        "MySQL 8.4 (mysql-54dfz): running; direct port access: 9002 (to 3306/tcp)"
-        in text
-    )
-    assert (
-        "WordPress latest (legacywp_3giwy): running; direct port access: 9011 (to 80/tcp)"
-        in text
-    )
+    assert "MySQL 8.4 (mysql-54dfz): running; direct port access: 9002 (to 3306/tcp)" in text
+    assert "WordPress latest (legacywp_3giwy): running; direct port access: 9011 (to 80/tcp)" in text
     assert "internal only" not in text
 
 
@@ -148,10 +129,7 @@ def test_appstore_search_result_text_hides_internal_fields_and_lists_editions():
         },
     )
     assert "App Store templates for 'wordpress' (2 of 2):" in text
-    assert (
-        "WordPress (wordpress): Blog platform; versions: community (6.8, 7.1); "
-        "web application; memory: 512M"
-    ) in text
+    assert ("WordPress (wordpress): Blog platform; versions: community (6.8, 7.1); web application; memory: 512M") in text
     assert "WordPress Local (wordpress-local): Local package; memory: 1G; local catalog" in text
     for internal in ("is_web_app", "vm_memory", "default_scheme", "warnings", "origin"):
         assert internal not in text
@@ -324,8 +302,7 @@ def test_databases_and_backups_result_text_hide_internal_fields_and_credentials(
     )
     assert "Database components for application wordpress-1:" in databases_text
     assert (
-        "- mysql: internal mode; address mysql:3306; databases: wordpress; "
-        "password authentication; admin tools: phpMyAdmin"
+        "- mysql: internal mode; address mysql:3306; databases: wordpress; password authentication; admin tools: phpMyAdmin"
     ) in databases_text
     for internal in ("accounts", "unknown_fields", "db-secret", "app_key", "phpmyadmin"):
         assert internal not in databases_text
@@ -357,9 +334,7 @@ def test_databases_and_backups_result_text_hide_internal_fields_and_credentials(
         },
     )
     assert "Backups for application wordpress-1 (1 of 2):" in backups_text
-    assert (
-        "- 2026-12-30T00:00:00Z (new67890): 1.0 KB; 2 files; 1 new files; tags: wordpress-1"
-    ) in backups_text
+    assert ("- 2026-12-30T00:00:00Z (new67890): 1.0 KB; 2 files; 1 new files; tags: wordpress-1") in backups_text
     for internal in ("scope", "limit", "files_new", "total_bytes_processed", "snapshot_id"):
         assert internal not in backups_text
 
@@ -478,10 +453,7 @@ def test_scheduled_tasks_result_text_is_plain_and_hides_internal_fields():
         },
     )
     assert "Scheduled tasks:" in text
-    assert (
-        "- Nightly backup: 0 2 * * *; last run success at 2026-12-29T02:00:00Z; "
-        "next run 2026-12-31T02:00:00Z"
-    ) in text
+    assert ("- Nightly backup: 0 2 * * *; last run success at 2026-12-29T02:00:00Z; next run 2026-12-31T02:00:00Z") in text
     assert "Platform tasks:" in text
     assert "- Log Cleanup: daily; last run success" in text
     for internal in ("scope", "task_id", "origin", "command", "task-secret", "warnings"):
@@ -524,9 +496,7 @@ def test_volumes_settings_and_upgrade_result_text_hide_internal_fields():
             "groups": [
                 {
                     "id": "network",
-                    "items": [
-                        {"group": "platform_gateway", "key": "bound_domain", "value": "https://wp.example.test"}
-                    ],
+                    "items": [{"group": "platform_gateway", "key": "bound_domain", "value": "https://wp.example.test"}],
                 }
             ],
             "warnings": [],

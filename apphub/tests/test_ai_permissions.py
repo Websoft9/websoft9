@@ -26,9 +26,7 @@ def test_permission_rules_follow_conversation_mode():
     assert build_session_permission_rules("auto") == [
         {"action": action, "resource": "*", "effect": "allow"} for action in write_actions
     ]
-    assert "websoft9_apps_uninstall" not in {
-        rule["action"] for rule in build_session_permission_rules("auto")
-    }
+    assert "websoft9_apps_uninstall" not in {rule["action"] for rule in build_session_permission_rules("auto")}
 
 
 def test_permission_mode_metadata_and_session_scoped_allow_rule():

@@ -11,8 +11,14 @@ from src.cli.cli_output import (
 from src.services.app_diagnostics import collect_app_diagnosis
 from src.services.app_inventory import (
     resolve_app_status as _resolve_app_status,
+)
+from src.services.app_inventory import (
     serialize_app_detail as _serialize_app_detail,
+)
+from src.services.app_inventory import (
     serialize_app_item as _serialize_app_item,
+)
+from src.services.app_inventory import (
     summarize_container as _summarize_container,
 )
 

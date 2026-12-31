@@ -176,7 +176,7 @@ class AiMcpStdioServer:
             },
         )
 
-    def handle_message(self, message: dict[str, Any]) -> Optional[dict[str, Any]]:
+    def handle_message(self, message: Any) -> Optional[dict[str, Any]]:
         if not isinstance(message, dict):
             return self._jsonrpc_error(None, -32600, "Invalid Request")
         message_id = message.get("id")

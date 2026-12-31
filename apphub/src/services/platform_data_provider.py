@@ -155,14 +155,14 @@ class PlatformDataProvider:
             response = CoreServicesService().collect_service_logs(str(service_key or ""), query)
             return response.model_dump()
 
-        query = RuntimeLogsQuery(
+        runtime_query = RuntimeLogsQuery(
             level=level,
             keyword=keyword,
             time_range=time_range or None,
             limit=limit,
         )
         try:
-            entries = RuntimeLogsService().collect_runtime_logs(query)
+            entries = RuntimeLogsService().collect_runtime_logs(runtime_query)
         except CustomException as exc:
             if getattr(exc, "status_code", None) in {404, 503}:
                 return {

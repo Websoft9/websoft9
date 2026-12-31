@@ -154,13 +154,14 @@ def test_ai_tool_registry_exposes_read_only_tools_and_validates_arguments():
     assert logs["entries"] == []
     assert builder.calls[-1] == ("platform.logs", "service", "gitea", "error", "push", "24h", 20)
     assert registry.execute("apps.list", {})["total"] == 1
-    assert registry.execute("apps.get", {"app_id": "wordpress-1"}) == {
-        "app": {"app_id": "wordpress-1", "endpoint_id": 1}
-    }
-    assert registry.execute(
-        "apps.diagnose",
-        {"app_id": "wordpress-1", "endpoint_id": 2, "locale": "zh"},
-    )["findings"] == []
+    assert registry.execute("apps.get", {"app_id": "wordpress-1"}) == {"app": {"app_id": "wordpress-1", "endpoint_id": 1}}
+    assert (
+        registry.execute(
+            "apps.diagnose",
+            {"app_id": "wordpress-1", "endpoint_id": 2, "locale": "zh"},
+        )["findings"]
+        == []
+    )
     assert builder.calls[-1] == ("diagnose", "wordpress-1", 2, "zh")
 
     appstore = registry.execute(
@@ -812,9 +813,7 @@ def test_opencode_template_requires_explicit_approval_for_all_write_tools():
         pytest.skip("OpenCode platform template is not available")
     template = json.loads(template_path.read_text(encoding="utf-8"))
     write_actions = {
-        tool_permission_action(str(tool["name"]))
-        for tool in list_ai_tool_metadata()
-        if not tool.get("read_only")
+        tool_permission_action(str(tool["name"])) for tool in list_ai_tool_metadata() if not tool.get("read_only")
     }
     assert write_actions
     expected_skills = {"websoft9", "appstore", "app-install", "myapps", "app-access"}
@@ -825,9 +824,7 @@ def test_opencode_template_requires_explicit_approval_for_all_write_tools():
         ask_actions = {rule["action"] for rule in rules if rule.get("effect") == "ask"}
         assert write_actions <= ask_actions
         allowed_skills = {
-            rule["resource"]
-            for rule in rules
-            if rule.get("action") == "skill" and rule.get("effect") == "allow"
+            rule["resource"] for rule in rules if rule.get("action") == "skill" and rule.get("effect") == "allow"
         }
         assert expected_skills <= allowed_skills
 
@@ -920,9 +917,7 @@ def test_opencode_platform_config_syncs_mcp_prompt_and_permissions(tmp_path):
 
     assert manager.ensure_platform_config() is False
     reloaded = json.loads(config_path.read_text(encoding="utf-8"))
-    assert [
-        p for p in reloaded["agents"]["websoft9"]["permissions"] if p["action"].startswith("websoft9_")
-    ] == [
+    assert [p for p in reloaded["agents"]["websoft9"]["permissions"] if p["action"].startswith("websoft9_")] == [
         {"action": "websoft9_*", "resource": "*", "effect": "allow"},
         {"action": "websoft9_apps_start", "resource": "*", "effect": "ask"},
         {"action": "websoft9_apps_stop", "resource": "*", "effect": "ask"},

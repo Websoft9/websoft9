@@ -98,10 +98,7 @@ class AiStore(SqliteStore):
             migrations={
                 2: "ALTER TABLE ai_sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;",
                 3: "DROP TABLE IF EXISTS ai_settings;",
-                4: (
-                    "CREATE TABLE IF NOT EXISTS ai_model_preferences ("
-                    "model_key TEXT PRIMARY KEY, enabled INTEGER NOT NULL);"
-                ),
+                4: ("CREATE TABLE IF NOT EXISTS ai_model_preferences (model_key TEXT PRIMARY KEY, enabled INTEGER NOT NULL);"),
                 5: (
                     "ALTER TABLE ai_sessions ADD COLUMN agent_id TEXT NOT NULL DEFAULT 'websoft9';"
                     "CREATE INDEX IF NOT EXISTS idx_ai_sessions_owner_agent_updated "
@@ -112,10 +109,7 @@ class AiStore(SqliteStore):
                     "INSERT OR IGNORE INTO ai_model_agent_preferences (agent_id, model_key, enabled) "
                     "SELECT 'websoft9', model_key, enabled FROM ai_model_preferences;"
                 ),
-                8: (
-                    "DROP TABLE IF EXISTS ai_pending_actions;"
-                    "DROP TABLE IF EXISTS ai_action_audit;"
-                ),
+                8: ("DROP TABLE IF EXISTS ai_pending_actions;DROP TABLE IF EXISTS ai_action_audit;"),
                 9: (
                     "CREATE TABLE IF NOT EXISTS ai_audit_log ("
                     "id INTEGER PRIMARY KEY AUTOINCREMENT,"
@@ -315,10 +309,13 @@ class AiStore(SqliteStore):
         )
 
     def delete_session(self, session_id: str, owner_id: str) -> bool:
-        return self.execute(
-            "DELETE FROM ai_sessions WHERE id = ? AND owner_id = ?",
-            (session_id, owner_id),
-        ) > 0
+        return (
+            self.execute(
+                "DELETE FROM ai_sessions WHERE id = ? AND owner_id = ?",
+                (session_id, owner_id),
+            )
+            > 0
+        )
 
     def record_audit(
         self,
@@ -361,6 +358,7 @@ class AiStore(SqliteStore):
             (owner_id, safe_limit),
         )
         return [dict(row) for row in rows]
+
 
 __all__ = [
     "AI_SCOPE_APPSTORE",

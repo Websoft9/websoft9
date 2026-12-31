@@ -102,10 +102,11 @@ RUN set -eux; \
     package="@opencode/cli-${target}"; \
     url="${WEBSOFT9_OPENCODE_NPM_REGISTRY%/}/${package}/-/${package##*/}-${WEBSOFT9_OPENCODE_VERSION}.tgz"; \
     curl -fsSL --retry 5 --retry-delay 2 --max-time 300 "$url" -o /tmp/opencode.tgz; \
-    echo "${checksum}  /tmp/opencode.tgz" | sha256sum -c -; \
+    echo "${checksum}  /tmp/opencode.tgz" > /tmp/opencode.sha256; \
+    sha256sum -c /tmp/opencode.sha256; \
     tar -xzf /tmp/opencode.tgz -C /tmp; \
     install -m 0755 /tmp/package/bin/opencode /usr/local/bin/opencode; \
-    rm -rf /tmp/package /tmp/opencode.tgz; \
+    rm -rf /tmp/package /tmp/opencode.tgz /tmp/opencode.sha256; \
     /usr/local/bin/opencode --version
 
 COPY --from=npm-runtime /app /app

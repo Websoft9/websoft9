@@ -157,9 +157,7 @@ def test_app_list_serializes_container_runtime_status():
     item = _serialize_app_item(app)
     assert item["status"] == {"code": 1, "name": "active"}
     assert item["runtime_status"] == "inactive"
-    assert item["published_ports"] == [
-        {"private_port": 3306, "public_port": 9002, "protocol": "tcp"}
-    ]
+    assert item["published_ports"] == [{"private_port": 3306, "public_port": 9002, "protocol": "tcp"}]
 
     app.containers = [{"State": "running"}, {"State": "exited"}]
     assert _serialize_app_item(app)["runtime_status"] == "active"

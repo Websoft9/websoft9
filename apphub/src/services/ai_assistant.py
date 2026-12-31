@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import time
@@ -340,14 +341,10 @@ class AiAssistantService:
                 ensured = True
                 ensure = getattr(self.config_manager, "ensure_agent_from_template", None)
                 if callable(ensure):
-                    try:
+                    with contextlib.suppress(OpenCodeConfigError, OpenCodeUnavailable, OpenCodeError):
                         ensure(required_id)
-                    except (OpenCodeConfigError, OpenCodeUnavailable, OpenCodeError):
-                        pass
-                try:
+                with contextlib.suppress(OpenCodeUnavailable, OpenCodeError):
                     self.client.reload_config()
-                except (OpenCodeUnavailable, OpenCodeError):
-                    pass
             if time.monotonic() >= deadline:
                 if not agents and last_error is not None:
                     self._raise_opencode(last_error)
@@ -357,11 +354,7 @@ class AiAssistantService:
     @staticmethod
     def _find_agent(agents: list[dict[str, Any]], agent_id: str) -> Optional[dict[str, Any]]:
         return next(
-            (
-                item
-                for item in agents
-                if isinstance(item, dict) and str(item.get("id") or "") == agent_id
-            ),
+            (item for item in agents if isinstance(item, dict) and str(item.get("id") or "") == agent_id),
             None,
         )
 
@@ -436,11 +429,7 @@ class AiAssistantService:
                     "enabled": bool(item.get("enabled", True)) and visibility.get(key, True),
                 }
             )
-        normalized_default = (
-            {"provider_id": default_model["providerID"], "id": default_model["id"]}
-            if default_model
-            else None
-        )
+        normalized_default = {"provider_id": default_model["providerID"], "id": default_model["id"]} if default_model else None
         return {"models": normalized_models, "default_model": normalized_default}
 
     def list_agents(self) -> list[dict[str, Any]]:
@@ -595,9 +584,7 @@ class AiAssistantService:
     @staticmethod
     def _public_oauth_attempt(data: dict[str, Any]) -> dict[str, Any]:
         return {
-            key: data[key]
-            for key in ("attemptID", "url", "instructions", "mode", "paste", "notice", "time")
-            if key in data
+            key: data[key] for key in ("attemptID", "url", "instructions", "mode", "paste", "notice", "time") if key in data
         }
 
     @staticmethod
@@ -640,9 +627,7 @@ class AiAssistantService:
             credentials = self.client.list_credentials()
         except (OpenCodeUnavailable, OpenCodeError) as exc:
             self._raise_opencode(exc)
-        credential_map = {
-            str(item.get("id")): item for item in credentials if isinstance(item, dict) and item.get("id")
-        }
+        credential_map = {str(item.get("id")): item for item in credentials if isinstance(item, dict) and item.get("id")}
         result = [
             self._public_integration(item, credential_map)
             for item in integrations
@@ -679,9 +664,7 @@ class AiAssistantService:
     ) -> dict[str, Any]:
         self._ensure_available()
         try:
-            attempt = self.client.connect_integration_oauth(
-                integration_id, method_id=method_id, answer=answer, label=label
-            )
+            attempt = self.client.connect_integration_oauth(integration_id, method_id=method_id, answer=answer, label=label)
         except (OpenCodeUnavailable, OpenCodeError) as exc:
             self._raise_opencode(exc)
         return self._public_oauth_attempt(attempt)
@@ -694,7 +677,9 @@ class AiAssistantService:
             self._raise_opencode(exc)
         return self._public_attempt_status(attempt)
 
-    def complete_integration_oauth(self, integration_id: str, attempt_id: str, *, code: Optional[str] = None) -> dict[str, Any]:
+    def complete_integration_oauth(
+        self, integration_id: str, attempt_id: str, *, code: Optional[str] = None
+    ) -> dict[str, Any]:
         self._ensure_available()
         try:
             self.client.complete_integration_oauth(integration_id, attempt_id, code=code)
@@ -720,9 +705,7 @@ class AiAssistantService:
     ) -> dict[str, Any]:
         self._ensure_available()
         try:
-            self.client.connect_integration_external(
-                integration_id, method_id=method_id, answer=answer, label=label
-            )
+            self.client.connect_integration_external(integration_id, method_id=method_id, answer=answer, label=label)
         except (OpenCodeUnavailable, OpenCodeError) as exc:
             self._raise_opencode(exc)
         return {"ok": True}
@@ -791,11 +774,7 @@ class AiAssistantService:
                 previous_signature = None
                 time.sleep(0.15)
                 continue
-            providers = {
-                str(item.get("provider_id") or "")
-                for item in current
-                if item.get("provider_id")
-            }
+            providers = {str(item.get("provider_id") or "") for item in current if item.get("provider_id")}
             ready = expected_providers.issubset(providers)
             if require_removed_absent and removed_provider in providers:
                 ready = False
@@ -866,9 +845,7 @@ class AiAssistantService:
             except (OpenCodeUnavailable, OpenCodeError):
                 credentials = []
         api_key_configured = any(
-            isinstance(item, dict)
-            and str(item.get("integrationID") or "") == provider_id
-            and bool(item.get("id"))
+            isinstance(item, dict) and str(item.get("integrationID") or "") == provider_id and bool(item.get("id"))
             for item in credentials
         )
         return {**provider, "api_key_configured": api_key_configured}
@@ -901,7 +878,7 @@ class AiAssistantService:
         name: str,
         protocol: str,
         base_url: str,
-        models: list[dict[str, Any]],
+        models: list[Any],
         api_key: Optional[str] = None,
     ) -> dict[str, Any]:
         self._ensure_available()
@@ -954,10 +931,7 @@ class AiAssistantService:
             self.client.reload_config()
         except OpenCodeConfigError as exc:
             message = str(exc).lower()
-            if any(
-                token in message
-                for token in ("protocol", "required", "model", "duplicate", "invalid")
-            ):
+            if any(token in message for token in ("protocol", "required", "model", "duplicate", "invalid")):
                 raise _ai_error("AI_INVALID_PROVIDER", 400, "Invalid Provider Request") from exc
             raise _ai_error("AI_UNAVAILABLE", 503, "AI Assistant Unavailable") from exc
         except (OpenCodeUnavailable, OpenCodeError) as exc:
@@ -972,9 +946,7 @@ class AiAssistantService:
             except (OpenCodeUnavailable, OpenCodeError):
                 current_models = []
             present = {
-                str(item.get("id"))
-                for item in current_models
-                if item.get("provider_id") == saved_id and item.get("id")
+                str(item.get("id")) for item in current_models if item.get("provider_id") == saved_id and item.get("id")
             }
             if expected_models.issubset(present):
                 model_ready = True
@@ -992,9 +964,7 @@ class AiAssistantService:
 
         if existing is not None:
             old_model_ids = {
-                str(item.get("id"))
-                for item in existing.get("models") or []
-                if isinstance(item, dict) and item.get("id")
+                str(item.get("id")) for item in existing.get("models") or [] if isinstance(item, dict) and item.get("id")
             }
             removed_ids = sorted(old_model_ids - expected_models)
             if removed_ids:
@@ -1064,10 +1034,8 @@ class AiAssistantService:
                 permissions=build_session_permission_rules(normalized_mode),
             )
         except (OpenCodeUnavailable, OpenCodeError) as exc:
-            try:
+            with contextlib.suppress(Exception):
                 self.client.delete_session(opencode_session_id)
-            except Exception:
-                pass
             self._raise_opencode(exc)
             raise
         try:
@@ -1081,10 +1049,8 @@ class AiAssistantService:
                 title=initial_title,
             )
         except Exception:
-            try:
+            with contextlib.suppress(Exception):
                 self.client.delete_session(opencode_session_id)
-            except Exception:
-                pass
             raise
         return {**_public_session(row), "permission_mode": normalized_mode}
 
@@ -1219,7 +1185,7 @@ class AiAssistantService:
         except OpenCodeUnavailable as exc:
             self._raise_opencode(exc)
             raise
-        try:
+        with contextlib.suppress(Exception):
             self.store.record_audit(
                 owner_id=str(owner_id),
                 session_id=session_id,
@@ -1231,8 +1197,6 @@ class AiAssistantService:
                 status="succeeded",
                 summary=f"request={request_id}",
             )
-        except Exception:
-            pass
         return {"ok": True, "request_id": request_id, "decision": normalized_decision}
 
     @staticmethod
@@ -1353,9 +1317,7 @@ class AiAssistantService:
                     str(requested_permission_mode),
                 )
             else:
-                permission_mode = permission_mode_from_session(
-                    self._get_opencode_session(opencode_session_id)
-                )
+                permission_mode = permission_mode_from_session(self._get_opencode_session(opencode_session_id))
         requested_model = self._model_from_payload(payload)
         files = _normalize_attachments(payload.get("files"))
         if session_row is not None and requested_model is not None:
@@ -1416,9 +1378,7 @@ class AiAssistantService:
         session_row = self._get_owned_session(owner_id, session_id)
         opencode_session_id = str(session_row["opencode_session_id"])
         self._ensure_available()
-        requested_model = self._model_from_payload(
-            {"provider_id": provider_id, "model_id": model_id, "variant": variant}
-        )
+        requested_model = self._model_from_payload({"provider_id": provider_id, "model_id": model_id, "variant": variant})
         try:
             raw_messages = self.client.list_messages(opencode_session_id)
         except OpenCodeError as exc:
@@ -1428,11 +1388,7 @@ class AiAssistantService:
         except OpenCodeUnavailable as exc:
             raise _ai_error("AI_UNAVAILABLE", 503, "AI Assistant Unavailable") from exc
         user_message = next(
-            (
-                item
-                for item in raw_messages
-                if item.get("type") == "user" and str(item.get("text") or "").strip()
-            ),
+            (item for item in raw_messages if item.get("type") == "user" and str(item.get("text") or "").strip()),
             None,
         )
         if not user_message or not user_message.get("id"):
@@ -1479,9 +1435,7 @@ class AiAssistantService:
             "session": _public_session(session_row),
             "owner_id": owner_id,
             "opencode_session_id": opencode_session_id,
-            "permission_mode": permission_mode_from_session(
-                self._get_opencode_session(opencode_session_id)
-            ),
+            "permission_mode": permission_mode_from_session(self._get_opencode_session(opencode_session_id)),
             "context_text": context_text,
             "message": message,
             "files": files,
@@ -1586,10 +1540,8 @@ class AiAssistantService:
             yield _sse("error", {"code": "AI_ERROR"})
         finally:
             if event_response is not None:
-                try:
+                with contextlib.suppress(Exception):
                     event_response.close()
-                except Exception:
-                    pass
             if plan.get("revert_on_error") and not prompt_sent:
                 try:
                     self.client.revert_clear(opencode_session_id)

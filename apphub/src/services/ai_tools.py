@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional, cast
 
 from src.core.exception import CustomException
 
@@ -478,8 +478,7 @@ _TOOL_DEFINITIONS: tuple[AiToolDefinition, ...] = (
     AiToolDefinition(
         name="apps.cancel_install",
         description=(
-            "Request cancellation of an in-progress application installation. OpenCode permission "
-            "approval is required."
+            "Request cancellation of an in-progress application installation. OpenCode permission approval is required."
         ),
         input_schema={
             "type": "object",
@@ -746,7 +745,7 @@ class AiToolRegistry:
     def _optional_endpoint_id(arguments: dict[str, Any]) -> Optional[int]:
         if "endpoint_id" not in arguments or arguments.get("endpoint_id") is None:
             return None
-        raw = arguments.get("endpoint_id")
+        raw: Any = arguments.get("endpoint_id")
         if isinstance(raw, bool):
             raise _tool_error("AI_TOOL_INVALID_ARGUMENT", 400, "Invalid Tool Arguments")
         try:
@@ -836,17 +835,13 @@ class AiToolRegistry:
         refreshed_app = app
         try:
             refreshed_payload = self.context_builder.read_installed_app(app_id, resolved_endpoint)
-            refreshed_candidate = (
-                refreshed_payload.get("app") if isinstance(refreshed_payload, dict) else None
-            )
+            refreshed_candidate = refreshed_payload.get("app") if isinstance(refreshed_payload, dict) else None
             if isinstance(refreshed_candidate, dict):
                 refreshed_app = refreshed_candidate
         except CustomException:
             pass
         raw_status = refreshed_app.get("status")
-        app_status = raw_status if isinstance(raw_status, dict) else (
-            {"name": str(raw_status)} if raw_status else None
-        )
+        app_status = raw_status if isinstance(raw_status, dict) else ({"name": str(raw_status)} if raw_status else None)
         return {
             "app_id": app_id,
             "endpoint_id": resolved_endpoint,
@@ -974,9 +969,9 @@ class AiToolRegistry:
             raise _tool_error("AI_TOOL_INVALID_ARGUMENT", 400, "Invalid Tool Arguments")
         try:
             payload = appInstall(
-                app_name=app_name.strip(),
-                edition={"dist": dist.strip(), "version": version.strip()},
-                app_id=app_id.strip(),
+                app_name=cast(str, app_name).strip(),
+                edition={"dist": cast(str, dist).strip(), "version": cast(str, version).strip()},
+                app_id=cast(str, app_id).strip(),
                 proxy_enabled=proxy_enabled,
                 domain_names=domains,
                 settings=settings,
@@ -984,16 +979,13 @@ class AiToolRegistry:
             )
         except (ValidationError, PlatformException) as exc:
             raise _tool_error("AI_TOOL_INVALID_ARGUMENT", 400, "Invalid Tool Arguments") from exc
-        accepted = accept_store_install(payload, self._optional_endpoint_id(arguments))
+        accepted: Any = accept_store_install(payload, self._optional_endpoint_id(arguments))
         if hasattr(accepted, "model_dump"):
             response = accepted.model_dump()
         elif isinstance(accepted, dict):
             response = dict(accepted)
         else:
-            response = {
-                key: getattr(accepted, key, None)
-                for key in ("app_id", "tracking_id", "message", "details")
-            }
+            response = {key: getattr(accepted, key, None) for key in ("app_id", "tracking_id", "message", "details")}
         return {
             "app_id": str(response.get("app_id") or payload.app_id),
             "tracking_id": str(response.get("tracking_id") or ""),
@@ -1022,17 +1014,13 @@ class AiToolRegistry:
         refreshed_app = app
         try:
             refreshed_payload = self.context_builder.read_installed_app(app_id, endpoint_id)
-            refreshed_candidate = (
-                refreshed_payload.get("app") if isinstance(refreshed_payload, dict) else None
-            )
+            refreshed_candidate = refreshed_payload.get("app") if isinstance(refreshed_payload, dict) else None
             if isinstance(refreshed_candidate, dict):
                 refreshed_app = refreshed_candidate
         except CustomException:
             pass
         raw_status = refreshed_app.get("status")
-        app_status = raw_status if isinstance(raw_status, dict) else (
-            {"name": str(raw_status)} if raw_status else None
-        )
+        app_status = raw_status if isinstance(raw_status, dict) else ({"name": str(raw_status)} if raw_status else None)
         return {
             "app_id": app_id,
             "endpoint_id": endpoint_id,
@@ -1146,11 +1134,7 @@ class AiToolRegistry:
                 or protocol not in {"tcp", "udp"}
                 or (
                     mapped_port is not None
-                    and (
-                        isinstance(mapped_port, bool)
-                        or not isinstance(mapped_port, int)
-                        or not 1 <= mapped_port <= 65535
-                    )
+                    and (isinstance(mapped_port, bool) or not isinstance(mapped_port, int) or not 1 <= mapped_port <= 65535)
                 )
             ):
                 raise _tool_error("AI_TOOL_INVALID_ARGUMENT", 400, "Invalid Tool Arguments")
@@ -1164,7 +1148,8 @@ class AiToolRegistry:
             )
         result = AppAccessManager().update_group_ports(app_id, changes, endpoint_id)
         result = result if isinstance(result, dict) else {}
-        updated = result.get("updated") if isinstance(result.get("updated"), list) else []
+        raw_updated = result.get("updated")
+        updated: list[Any] = raw_updated if isinstance(raw_updated, list) else []
         safe_updated = [
             {
                 "service": str(entry.get("service") or ""),

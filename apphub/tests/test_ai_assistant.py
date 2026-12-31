@@ -108,9 +108,7 @@ class FakeClient:
                 "connections": [],
             },
         ]
-        self.credentials_list = [
-            {"id": "cred_1", "integrationID": "opencode", "label": "Main", "active": True}
-        ]
+        self.credentials_list = [{"id": "cred_1", "integrationID": "opencode", "label": "Main", "active": True}]
         self.messages: dict[str, list[dict]] = {}
         self.synthetic: list[str] = []
         self.prompts: list[str] = []
@@ -278,11 +276,7 @@ class FakeClient:
 
     def get_session_permission(self, session_id, request_id):
         return next(
-            (
-                dict(item)
-                for item in self.pending_permissions.get(session_id, [])
-                if item.get("id") == request_id
-            ),
+            (dict(item) for item in self.pending_permissions.get(session_id, []) if item.get("id") == request_id),
             None,
         )
 
@@ -327,9 +321,7 @@ class FakeClient:
                 {"id": "custom", "name": "Custom OpenAI Compatible", "methods": [{"type": "key"}], "connections": []}
             )
             if not any(item["provider_id"] == "custom" for item in self.models):
-                self.models.append(
-                    {"provider_id": "custom", "id": "mock-model", "name": "Custom", "enabled": True}
-                )
+                self.models.append({"provider_id": "custom", "id": "mock-model", "name": "Custom", "enabled": True})
 
 
 class FakeContextBuilder:
@@ -440,12 +432,8 @@ def test_models_payload_includes_opencode_default_model(tmp_path):
     service = make_service(tmp_path, client)
 
     payload = service.list_models()
-    assert [
-        {key: model[key] for key in ("provider_id", "id", "name", "enabled")}
-        for model in payload["models"]
-    ] == [
-        {key: model[key] for key in ("provider_id", "id", "name", "enabled")}
-        for model in client.models
+    assert [{key: model[key] for key in ("provider_id", "id", "name", "enabled")} for model in payload["models"]] == [
+        {key: model[key] for key in ("provider_id", "id", "name", "enabled")} for model in client.models
     ]
     assert payload["models"][0]["provider_name"] == "OpenCode"
     assert payload["models"][0]["variants"] == ["low", "high"]
@@ -568,12 +556,8 @@ def test_catalog_waits_for_opencode_lazy_boot(tmp_path, monkeypatch):
     service = make_service(tmp_path, client)
 
     payload = service.list_models()
-    assert [
-        {key: model[key] for key in ("provider_id", "id", "name", "enabled")}
-        for model in payload["models"]
-    ] == [
-        {key: model[key] for key in ("provider_id", "id", "name", "enabled")}
-        for model in client.models
+    assert [{key: model[key] for key in ("provider_id", "id", "name", "enabled")} for model in payload["models"]] == [
+        {key: model[key] for key in ("provider_id", "id", "name", "enabled")} for model in client.models
     ]
     assert client.model_boot_empty == 0
 
@@ -648,12 +632,8 @@ def test_sessions_are_isolated_while_models_and_skills_are_shared(tmp_path):
     assert client.created_agents == ["websoft9", "opencode"]
     assert ask_plan["session"]["agent_id"] == "websoft9"
     assert agent_plan["session"]["agent_id"] == "opencode"
-    assert [item["id"] for item in service.list_sessions("owner-1", agent_id="websoft9")] == [
-        ask_plan["session"]["id"]
-    ]
-    assert [item["id"] for item in service.list_sessions("owner-1", agent_id="opencode")] == [
-        agent_plan["session"]["id"]
-    ]
+    assert [item["id"] for item in service.list_sessions("owner-1", agent_id="websoft9")] == [ask_plan["session"]["id"]]
+    assert [item["id"] for item in service.list_sessions("owner-1", agent_id="opencode")] == [agent_plan["session"]["id"]]
 
     service.update_model_visibility(
         agent_id="websoft9",
@@ -715,9 +695,7 @@ class TransientReloadFakeClient(FakeClient):
 def test_delete_custom_provider_waits_for_reloaded_models(tmp_path):
     client = TransientReloadFakeClient()
     service = make_service(tmp_path, client)
-    client.integrations.append(
-        {"id": "custom", "name": "Custom", "methods": [{"type": "key"}], "connections": []}
-    )
+    client.integrations.append({"id": "custom", "name": "Custom", "methods": [{"type": "key"}], "connections": []})
     client.connect_integration_key("custom", key="secret")
 
     assert service.delete_integration("custom") == {"ok": True}
@@ -732,9 +710,7 @@ def test_delete_integration_removes_connections_and_custom_provider(tmp_path):
     config_manager = FakeConfigManager()
     service = make_service(tmp_path, client, config_manager=config_manager)
     client.connect_integration_key("opencode", key="secret")
-    client.integrations.append(
-        {"id": "custom", "name": "Custom", "methods": [{"type": "key"}], "connections": []}
-    )
+    client.integrations.append({"id": "custom", "name": "Custom", "methods": [{"type": "key"}], "connections": []})
     client.connect_integration_key("custom", key="secret")
 
     assert service.delete_integration("opencode") == {"ok": True}
@@ -763,7 +739,9 @@ def test_integration_connections_are_forwarded_to_opencode(tmp_path):
     assert opencode["connections"][0]["id"] == "cred_opencode"
     assert opencode["connections"][0]["active"] is True
 
-    attempt = service.connect_integration_oauth("opencode", method_id="device", answer={"server": "https://example.com"}, label="Account")
+    attempt = service.connect_integration_oauth(
+        "opencode", method_id="device", answer={"server": "https://example.com"}, label="Account"
+    )
     assert attempt["attemptID"] == "oauth_1"
     assert attempt["url"] == "https://example.com/oauth"
     assert service.get_integration_oauth_attempt("opencode", "oauth_1")["status"] == "pending"
@@ -970,9 +948,7 @@ def test_existing_session_switches_model_when_request_has_model(tmp_path):
             "model_id": "paid-model",
         },
     )
-    assert client.switched_models == [
-        (first["opencode_session_id"], {"providerID": "vendor", "id": "paid-model"})
-    ]
+    assert client.switched_models == [(first["opencode_session_id"], {"providerID": "vendor", "id": "paid-model"})]
 
 
 class CustomConfigAwareFakeClient(FakeClient):
@@ -984,16 +960,8 @@ class CustomConfigAwareFakeClient(FakeClient):
         self.reload_count += 1
         providers = self.config_manager.list_custom_providers()
         configured_ids = {provider["id"] for provider in providers}
-        self.integrations = [
-            item
-            for item in self.integrations
-            if not str(item.get("id") or "").startswith("custom-")
-        ]
-        self.models = [
-            item
-            for item in self.models
-            if str(item.get("provider_id") or "") not in configured_ids
-        ]
+        self.integrations = [item for item in self.integrations if not str(item.get("id") or "").startswith("custom-")]
+        self.models = [item for item in self.models if str(item.get("provider_id") or "") not in configured_ids]
         for provider in providers:
             provider_id = provider["id"]
             if not any(item.get("id") == provider_id for item in self.integrations):
@@ -1101,9 +1069,7 @@ def test_myapps_list_scope_keeps_unscoped_and_app_sessions_separate(tmp_path):
 
     unscoped = service.list_sessions("owner-1", scope="myapps")
     assert [item["id"] for item in unscoped] == [list_plan["session"]["id"]]
-    scoped = service.list_sessions(
-        "owner-1", scope="myapps", app_id="demo-app", endpoint_id=1
-    )
+    scoped = service.list_sessions("owner-1", scope="myapps", app_id="demo-app", endpoint_id=1)
     assert [item["id"] for item in scoped] == [app_plan["session"]["id"]]
 
 
@@ -1250,9 +1216,7 @@ def test_context_builder_uses_container_runtime_status_for_apps():
                         "app_name": "wordpress",
                         "version": "7.1",
                         "proxy_enabled": True,
-                        "published_ports": [
-                            {"private_port": 3306, "public_port": 9002, "protocol": "tcp"}
-                        ],
+                        "published_ports": [{"private_port": 3306, "public_port": 9002, "protocol": "tcp"}],
                     }
                 ],
                 "total": 1,
@@ -1291,9 +1255,7 @@ def test_context_builder_uses_container_runtime_status_for_apps():
     builder = AiContextBuilder(provider=Provider())
     listed = builder.build("myapps")
     assert listed["apps"][0]["status"] == {"code": 2, "name": "inactive"}
-    assert listed["apps"][0]["published_ports"] == [
-        {"protocol": "tcp", "private_port": 3306, "public_port": 9002}
-    ]
+    assert listed["apps"][0]["published_ports"] == [{"protocol": "tcp", "private_port": 3306, "public_port": 9002}]
     detail = builder.build("myapps", app_id="demo-app", endpoint_id=1)
     assert detail["app"]["status"] == {"code": 2, "name": "inactive"}
 
@@ -1817,9 +1779,7 @@ def test_context_builder_volumes_settings_and_upgrade_are_sanitized():
 
     settings = builder.read_settings_summary()
     settings_serialized = json.dumps(settings, ensure_ascii=False)
-    assert settings["groups"][0]["items"] == [
-        {"group": "platform_gateway", "key": "bound_domain", "value": "https://[ip]"}
-    ]
+    assert settings["groups"][0]["items"] == [{"group": "platform_gateway", "key": "bound_domain", "value": "https://[ip]"}]
     assert "setting-secret" not in settings_serialized
     assert "/secret/cert.pem" not in settings_serialized
     assert "metadata" not in settings_serialized
@@ -1918,7 +1878,9 @@ def test_session_permission_mode_and_reply_proxy_to_opencode(tmp_path):
     updated = service.update_session("owner-1", created["id"], permission_mode="ask")
     assert updated["permission_mode"] == "ask"
     assert client.session_metadata[opencode_session_id]["websoft9"]["permission_mode"] == "ask"
-    assert {"action": "websoft9_apps_start", "resource": "*", "effect": "ask"} in client.session_permissions[opencode_session_id]
+    assert {"action": "websoft9_apps_start", "resource": "*", "effect": "ask"} in client.session_permissions[
+        opencode_session_id
+    ]
 
     client.pending_permissions[opencode_session_id] = [
         {
@@ -1937,7 +1899,9 @@ def test_session_permission_mode_and_reply_proxy_to_opencode(tmp_path):
     response = service.reply_permission("owner-1", created["id"], "per_2", "always")
     assert response["ok"] is True
     assert client.permission_replies == [(opencode_session_id, "per_2", "once", None)]
-    assert {"action": "websoft9_apps_start", "resource": "*", "effect": "allow"} in client.session_permissions[opencode_session_id]
+    assert {"action": "websoft9_apps_start", "resource": "*", "effect": "allow"} in client.session_permissions[
+        opencode_session_id
+    ]
     assert client.session_metadata[opencode_session_id]["websoft9"]["permission_mode"] == "ask"
     assert service.get_session_permissions("owner-1", created["id"])["permissions"] == []
     audit = service.store.list_audit_entries("owner-1")

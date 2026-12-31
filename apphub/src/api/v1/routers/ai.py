@@ -367,11 +367,7 @@ def update_ai_session(
         session_id,
         title=payload.title if "title" in payload.model_fields_set else None,
         pinned=payload.pinned if "pinned" in payload.model_fields_set else None,
-        permission_mode=(
-            payload.permission_mode
-            if "permission_mode" in payload.model_fields_set
-            else None
-        ),
+        permission_mode=(payload.permission_mode if "permission_mode" in payload.model_fields_set else None),
     )
 
 

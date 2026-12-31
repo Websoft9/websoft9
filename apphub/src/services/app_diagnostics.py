@@ -181,9 +181,7 @@ def collect_app_diagnosis(
                         bounded_entries.reverse()
                         if scan_trunc:
                             truncated = True
-                        evidence.append(
-                            {"source": source_key, "status": "collected", "data": bounded_entries, "error": None}
-                        )
+                        evidence.append({"source": source_key, "status": "collected", "data": bounded_entries, "error": None})
                 except Exception as exc:
                     evidence.append(
                         {

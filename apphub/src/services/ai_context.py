@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import re
 from typing import Any, Optional
 
@@ -218,7 +219,8 @@ def _clean_app_databases(data: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _clean_app_access(data: dict[str, Any]) -> dict[str, Any]:
-    profile_raw = data.get("profile") if isinstance(data.get("profile"), dict) else {}
+    raw_profile = data.get("profile")
+    profile_raw: dict[str, Any] = raw_profile if isinstance(raw_profile, dict) else {}
     profile = {
         "enabled": bool(profile_raw.get("enabled", False)),
         "default_scheme": _clean_optional_text(profile_raw.get("default_scheme"), limit=20),
@@ -374,7 +376,8 @@ def _clean_backups(data: dict[str, Any], *, limit: int) -> tuple[list[dict[str, 
     for snapshot in data.get("items") or []:
         if not isinstance(snapshot, dict):
             continue
-        summary = snapshot.get("summary") if isinstance(snapshot.get("summary"), dict) else {}
+        raw_summary = snapshot.get("summary")
+        summary: dict[str, Any] = raw_summary if isinstance(raw_summary, dict) else {}
         entry: dict[str, Any] = {
             "snapshot_id": _clean_optional_text(snapshot.get("short_id") or snapshot.get("id"), limit=64),
             "time": _clean_optional_text(snapshot.get("time"), limit=60),
@@ -402,11 +405,7 @@ class AiContextBuilder:
             data = method(*args, **kwargs)
         except CustomException as exc:
             detail_text = str(getattr(exc, "details", "")).lower()
-            if (
-                getattr(exc, "status_code", None) == 404
-                or "not found" in detail_text
-                or "not_found" in detail_text
-            ):
+            if getattr(exc, "status_code", None) == 404 or "not found" in detail_text or "not_found" in detail_text:
                 raise _ai_context_error("AI_INVALID_APP", 404, "Application Not Found") from exc
             logger.warning("AI context provider query failed: %s", getattr(exc, "details", "unknown"))
             raise _ai_context_error("AI_UNAVAILABLE", 503, "AI Assistant Unavailable") from exc
@@ -568,9 +567,7 @@ class AiContextBuilder:
             if isinstance(container, dict) and container.get("state")
         ]
         base_status_name = (
-            safe_app["status"].get("name")
-            if isinstance(safe_app.get("status"), dict)
-            else safe_app.get("status")
+            safe_app["status"].get("name") if isinstance(safe_app.get("status"), dict) else safe_app.get("status")
         )
         if container_states and base_status_name in {"active", "inactive"}:
             if any(state in {"running", "healthy"} for state in container_states):
@@ -606,11 +603,16 @@ class AiContextBuilder:
 
     def _build_global_context(self) -> dict[str, Any]:
         data = self._read_provider("get_overview", locale="en")
-        product = data.get("product") if isinstance(data.get("product"), dict) else {}
-        apps = data.get("apps") if isinstance(data.get("apps"), dict) else {}
-        services = data.get("services") if isinstance(data.get("services"), dict) else {}
-        runtime = data.get("runtime") if isinstance(data.get("runtime"), dict) else {}
-        host_runtime = data.get("host_runtime") if isinstance(data.get("host_runtime"), dict) else {}
+        raw_product = data.get("product")
+        product: dict[str, Any] = raw_product if isinstance(raw_product, dict) else {}
+        raw_apps = data.get("apps")
+        apps: dict[str, Any] = raw_apps if isinstance(raw_apps, dict) else {}
+        raw_services = data.get("services")
+        services: dict[str, Any] = raw_services if isinstance(raw_services, dict) else {}
+        raw_runtime = data.get("runtime")
+        runtime: dict[str, Any] = raw_runtime if isinstance(raw_runtime, dict) else {}
+        raw_host_runtime = data.get("host_runtime")
+        host_runtime: dict[str, Any] = raw_host_runtime if isinstance(raw_host_runtime, dict) else {}
 
         def pick(source: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
             return {key: source.get(key) for key in keys if key in source}
@@ -637,9 +639,7 @@ class AiContextBuilder:
                 ("available", "total_count", "healthy_count", "degraded_count", "unavailable_count"),
             ),
             "runtime": pick(runtime, ("available", "health_state", "cpu_percent", "memory_percent")),
-            "host_runtime": pick(
-                host_runtime, ("available", "health_state", "cpu_percent", "memory_percent", "disk_percent")
-            ),
+            "host_runtime": pick(host_runtime, ("available", "health_state", "cpu_percent", "memory_percent", "disk_percent")),
             "alerts": alerts,
         }
 
@@ -653,10 +653,8 @@ class AiContextBuilder:
             result["app_id"] = app_id
         endpoint_id = raw.get("endpoint_id")
         if endpoint_id is not None:
-            try:
+            with contextlib.suppress(TypeError, ValueError):
                 result["endpoint_id"] = int(endpoint_id)
-            except (TypeError, ValueError):
-                pass
         query = _clean_optional_text(raw.get("query"), limit=200)
         if query:
             result["query"] = query
@@ -749,8 +747,7 @@ class AiContextBuilder:
             result["service_key"] = normalized_service_key
         if not available or data.get("unavailable_reason"):
             result["unavailable_reason"] = (
-                _clean_optional_text(data.get("unavailable_reason"), limit=240)
-                or "Logs are currently unavailable"
+                _clean_optional_text(data.get("unavailable_reason"), limit=240) or "Logs are currently unavailable"
             )
         return result
 
@@ -834,9 +831,7 @@ class AiContextBuilder:
         ]
         system_tasks = [
             cleaned
-            for cleaned in (
-                _clean_scheduled_task(item) for item in (data.get("system_tasks") or [])[:MAX_LIST_ITEMS]
-            )
+            for cleaned in (_clean_scheduled_task(item) for item in (data.get("system_tasks") or [])[:MAX_LIST_ITEMS])
             if cleaned is not None
         ]
         return {
@@ -869,26 +864,19 @@ class AiContextBuilder:
         normalized_app_id = self._validate_app_id(app_id)
         normalized_endpoint_id = self._validate_endpoint_id(endpoint_id)
         data = self._build_myapps_list_context()
-        apps = data.get("apps") if isinstance(data.get("apps"), list) else []
-        matches = [
-            item
-            for item in apps
-            if isinstance(item, dict) and str(item.get("app_id") or "") == normalized_app_id
-        ]
+        raw_apps = data.get("apps")
+        apps: list[Any] = raw_apps if isinstance(raw_apps, list) else []
+        matches = [item for item in apps if isinstance(item, dict) and str(item.get("app_id") or "") == normalized_app_id]
         if normalized_endpoint_id is not None:
-            matches = [
-                item
-                for item in matches
-                if item.get("endpoint_id") == normalized_endpoint_id
-            ]
+            matches = [item for item in matches if item.get("endpoint_id") == normalized_endpoint_id]
         if not matches:
             raise _ai_context_error("AI_INVALID_APP", 404, "Application Not Found")
         if normalized_endpoint_id is None:
-            endpoint_ids = {
-                item.get("endpoint_id")
-                for item in matches
-                if isinstance(item.get("endpoint_id"), int)
-            }
+            endpoint_ids: set[int] = set()
+            for item in matches:
+                item_endpoint_id = item.get("endpoint_id")
+                if isinstance(item_endpoint_id, int):
+                    endpoint_ids.add(item_endpoint_id)
             if len(endpoint_ids) != 1:
                 raise _ai_context_error("AI_INVALID_APP", 400, "Application Context Required")
             normalized_endpoint_id = next(iter(endpoint_ids))
