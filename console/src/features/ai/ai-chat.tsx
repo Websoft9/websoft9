@@ -274,6 +274,7 @@ export function AiChat({
     const [sidebarQuery, setSidebarQuery] = useState('')
     const [modelMenuAnchor, setModelMenuAnchor] = useState<HTMLElement | null>(null)
     const [modelMenuWidth, setModelMenuWidth] = useState(360)
+    const [modelMenuQuery, setModelMenuQuery] = useState('')
     const [permissionMenuAnchor, setPermissionMenuAnchor] = useState<HTMLElement | null>(null)
     const [permissionModeBusy, setPermissionModeBusy] = useState(false)
     const [permissionModeErrorCode, setPermissionModeErrorCode] = useState<string | null>(null)
@@ -330,6 +331,24 @@ export function AiChat({
         }
         return Array.from(grouped.values())
     }, [models, t])
+    const modelMenuGroups = useMemo(() => {
+        const keyword = modelMenuQuery.trim().toLowerCase()
+        if (!keyword) {
+            return modelGroups
+        }
+        return modelGroups
+            .map((group) => ({
+                ...group,
+                models: group.models.filter((model) => {
+                    return (
+                        model.name.toLowerCase().includes(keyword) ||
+                        model.id.toLowerCase().includes(keyword) ||
+                        group.providerName.toLowerCase().includes(keyword)
+                    )
+                }),
+            }))
+            .filter((group) => group.models.length > 0)
+    }, [modelGroups, modelMenuQuery])
     const modelValue = models.some((model) => `${model.provider_id}/${model.id}` === selectedModel)
         ? selectedModel
         : ''
@@ -462,23 +481,23 @@ export function AiChat({
         maxWidth: compact ? 168 : 200,
     }
     const sendButtonSx = {
-        backgroundColor: 'transparent',
+        backgroundColor: palette.accent,
         border: 'none',
-        borderRadius: 0,
-        color: palette.accent,
-        height: 32,
-        width: 32,
-        '&:hover': { backgroundColor: palette.panelSoft, color: palette.accent },
-        '&.Mui-disabled': { backgroundColor: 'transparent', color: palette.placeholderText },
+        borderRadius: '6px',
+        color: palette.accentContrast,
+        height: 30,
+        width: 30,
+        '&:hover': { backgroundColor: palette.accent, filter: 'brightness(0.94)' },
+        '&.Mui-disabled': { backgroundColor: palette.panelSoft, color: palette.placeholderText },
     }
     const stopButtonSx = {
-        backgroundColor: 'transparent',
-        border: 'none',
-        borderRadius: 0,
-        color: palette.subtleText,
-        height: 32,
-        width: 32,
-        '&:hover': { backgroundColor: palette.panelSoft, color: palette.text },
+        backgroundColor: palette.panelSoft,
+        border: `1px solid ${palette.border}`,
+        borderRadius: '6px',
+        color: palette.text,
+        height: 30,
+        width: 30,
+        '&:hover': { backgroundColor: palette.panelHover },
     }
     const messageActionSx = {
         borderRadius: 0,
@@ -2140,7 +2159,7 @@ export function AiChat({
                         sx={{
                             display: 'flex',
                             flexDirection: 'column',
-                            gap: 2,
+                            gap: 2.25,
                             minHeight: messages.length === 0 ? '100%' : undefined,
                             mx: 'auto',
                             maxWidth: compact ? 'none' : 900,
@@ -2244,11 +2263,11 @@ export function AiChat({
                                             alignSelf: 'flex-end',
                                             backgroundColor: palette.accentSoft,
                                             border: `1px solid ${palette.border}`,
-                                            borderRadius: 0,
+                                            borderRadius: '10px',
                                             color: palette.text,
-                                            maxWidth: { xs: '86%', sm: '72%' },
-                                            px: 1.5,
-                                            py: 1,
+                                            maxWidth: { xs: '88%', sm: '72%' },
+                                            px: 1.75,
+                                            py: 1.25,
                                             whiteSpace: 'pre-wrap',
                                             wordBreak: 'break-word',
                                         }}
@@ -2305,7 +2324,7 @@ export function AiChat({
                                                 })}
                                             </Stack>
                                         ) : null}
-                                        <Typography sx={{ color: 'inherit', fontSize: 14, lineHeight: 1.7 }}>
+                                        <Typography sx={{ color: 'inherit', fontSize: 14.5, lineHeight: 1.72 }}>
                                             {message.text}
                                         </Typography>
                                     </Box>
@@ -2325,15 +2344,15 @@ export function AiChat({
                                         sx={{
                                             alignItems: 'center',
                                             backgroundColor: palette.accentSoft,
-                                            border: `1px solid ${palette.border}`,
-                                            borderRadius: 0,
+                                            border: 'none',
+                                            borderRadius: '8px',
                                             color: palette.accent,
                                             display: 'flex',
                                             flexShrink: 0,
-                                            height: 28,
+                                            height: 26,
                                             justifyContent: 'center',
-                                            mt: 0.25,
-                                            width: 28,
+                                            mt: 0.15,
+                                            width: 26,
                                         }}
                                     >
                                         <Sparkles size={14} />
@@ -2468,10 +2487,17 @@ export function AiChat({
                                     onDrop={handleComposerDrop}
                                     sx={{
                                         backgroundColor: dragActive ? palette.accentSoft : palette.panelBg,
-                                        border: `1px solid ${dragActive ? palette.accent : palette.border}`,
-                                        borderRadius: 0,
-                                        '&:hover': { borderColor: dragActive ? palette.accent : palette.borderStrong },
-                                        '&:focus-within': { borderColor: palette.accent },
+                                        border: `1px solid ${dragActive ? palette.accent : palette.borderStrong}`,
+                                        borderRadius: '10px',
+                                        boxShadow:
+                                            colorMode === 'dark'
+                                                ? 'none'
+                                                : '0 6px 20px rgba(15, 23, 42, 0.06)',
+                                        '&:hover': { borderColor: dragActive ? palette.accent : palette.subtleText },
+                                        '&:focus-within': {
+                                            borderColor: palette.accent,
+                                            boxShadow: `0 0 0 3px ${palette.accentSoft}`,
+                                        },
                                     }}
                                 >
                                     <input
@@ -2776,10 +2802,23 @@ export function AiChat({
                                                     <Menu
                                                         anchorEl={modelMenuAnchor}
                                                         anchorOrigin={{ horizontal: 'left', vertical: 'top' }}
-                                                        onClose={() => setModelMenuAnchor(null)}
+                                                        onClose={() => {
+                                                            setModelMenuAnchor(null)
+                                                            setModelMenuQuery('')
+                                                        }}
                                                         open={Boolean(modelMenuAnchor)}
                                                         sx={{ zIndex: 1800 }}
                                                         slotProps={{
+                                                            list: {
+                                                                sx: {
+                                                                    display: 'flex',
+                                                                    flex: 1,
+                                                                    flexDirection: 'column',
+                                                                    minHeight: 0,
+                                                                    overflow: 'hidden',
+                                                                    p: 0,
+                                                                },
+                                                            },
                                                             paper: {
                                                                 sx: {
                                                                     backgroundColor: palette.panelBg,
@@ -2792,7 +2831,7 @@ export function AiChat({
                                                                     color: palette.text,
                                                                     display: 'flex',
                                                                     flexDirection: 'column',
-                                                                    maxHeight: 'min(420px, calc(100vh - 120px))',
+                                                                    maxHeight: 'min(460px, calc(100vh - 120px))',
                                                                     maxWidth: 'calc(100vw - 24px)',
                                                                     overflow: 'hidden',
                                                                     overscrollBehavior: 'contain',
@@ -2804,13 +2843,73 @@ export function AiChat({
                                                     >
                                                         <Box
                                                             sx={{
-                                                                maxHeight: 320,
+                                                                borderBottom: `1px solid ${palette.border}`,
+                                                                flexShrink: 0,
+                                                                p: 1,
+                                                            }}
+                                                        >
+                                                            <TextField
+                                                                autoFocus
+                                                                fullWidth
+                                                                onChange={(event) => setModelMenuQuery(event.target.value)}
+                                                                placeholder={t('aiAssistant.settings.searchModelPlaceholder')}
+                                                                size="small"
+                                                                slotProps={{
+                                                                    input: {
+                                                                        startAdornment: (
+                                                                            <InputAdornment position="start">
+                                                                                <Search
+                                                                                    size={14}
+                                                                                    style={{ color: palette.subtleText }}
+                                                                                />
+                                                                            </InputAdornment>
+                                                                        ),
+                                                                        endAdornment: modelMenuQuery ? (
+                                                                            <InputAdornment position="end">
+                                                                                <IconButton
+                                                                                    aria-label={t('aiAssistant.settings.clearSearch')}
+                                                                                    onClick={() => setModelMenuQuery('')}
+                                                                                    size="small"
+                                                                                    sx={{
+                                                                                        borderRadius: 0,
+                                                                                        color: palette.subtleText,
+                                                                                        height: 22,
+                                                                                        width: 22,
+                                                                                    }}
+                                                                                >
+                                                                                    <X size={12} />
+                                                                                </IconButton>
+                                                                            </InputAdornment>
+                                                                        ) : null,
+                                                                    },
+                                                                }}
+                                                                sx={{ ...getSurfaceFieldSx(palette, { borderRadius: 0, minHeight: 34 }) }}
+                                                                value={modelMenuQuery}
+                                                            />
+                                                        </Box>
+                                                        <Box
+                                                            sx={{
+                                                                flex: 1,
+                                                                minHeight: 0,
                                                                 overflowY: 'auto',
                                                                 scrollbarWidth: 'none',
                                                                 '&::-webkit-scrollbar': { display: 'none' },
                                                             }}
                                                         >
-                                                            {modelGroups.map((group) => (
+                                                            {modelMenuGroups.length === 0 ? (
+                                                                <Typography
+                                                                    sx={{
+                                                                        color: palette.subtleText,
+                                                                        fontSize: 13,
+                                                                        px: 1.5,
+                                                                        py: 2.5,
+                                                                        textAlign: 'center',
+                                                                    }}
+                                                                >
+                                                                    {t('aiAssistant.settings.noMatchingModels')}
+                                                                </Typography>
+                                                            ) : null}
+                                                            {modelMenuGroups.map((group) => (
                                                                 <Fragment key={group.providerId}>
                                                                     <ListSubheader
                                                                         disableSticky
@@ -2836,6 +2935,7 @@ export function AiChat({
                                                                                     if (!selected) {
                                                                                         void handleModelChange(value)
                                                                                     }
+                                                                                    setModelMenuQuery('')
                                                                                 }}
                                                                                 selected={selected}
                                                                                 sx={{
@@ -2924,6 +3024,7 @@ export function AiChat({
                                                         <MenuItem
                                                             onClick={() => {
                                                                 setModelMenuAnchor(null)
+                                                                setModelMenuQuery('')
                                                                 navigateToSettings()
                                                             }}
                                                             sx={{
@@ -2944,24 +3045,40 @@ export function AiChat({
                                             ) : null}
                                         </Stack>
                                         {isStreaming ? (
-                                            <IconButton
-                                                aria-label={t('aiAssistant.stop')}
-                                                onClick={stop}
-                                                size="small"
-                                                sx={stopButtonSx}
+                                            <Tooltip
+                                                placement="top"
+                                                slotProps={chatTooltipSlotProps}
+                                                title={t('aiAssistant.stop')}
                                             >
-                                                <Square fill="currentColor" size={13} />
-                                            </IconButton>
+                                                <span>
+                                                    <IconButton
+                                                        aria-label={t('aiAssistant.stop')}
+                                                        onClick={stop}
+                                                        size="small"
+                                                        sx={stopButtonSx}
+                                                    >
+                                                        <Square fill="currentColor" size={12} />
+                                                    </IconButton>
+                                                </span>
+                                            </Tooltip>
                                         ) : (
-                                            <IconButton
-                                                aria-label={t('aiAssistant.send')}
-                                                disabled={!canSubmit}
-                                                onClick={handleSend}
-                                                size="small"
-                                                sx={sendButtonSx}
+                                            <Tooltip
+                                                placement="top"
+                                                slotProps={chatTooltipSlotProps}
+                                                title={t('aiAssistant.send')}
                                             >
-                                                <Send size={17} />
-                                            </IconButton>
+                                                <span>
+                                                    <IconButton
+                                                        aria-label={t('aiAssistant.send')}
+                                                        disabled={!canSubmit}
+                                                        onClick={handleSend}
+                                                        size="small"
+                                                        sx={sendButtonSx}
+                                                    >
+                                                        <Send size={16} />
+                                                    </IconButton>
+                                                </span>
+                                            </Tooltip>
                                         )}
                                     </Stack>
                                 </Box>
